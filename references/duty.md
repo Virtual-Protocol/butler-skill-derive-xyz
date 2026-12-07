@@ -372,12 +372,15 @@ paragraph where a bullet will do.
    aside plus 2%, at most $2):
 
    ```sh
-   python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/make_duty.py" --name 'Derive ETH put income' --spec '<THEIR ASK>' \
+   python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/make_duty.py" --name 'Derive ETH put income' --spec '<THE OFFER>' \
      --preset put-income --risk <RISK> --wallet-label <name> --set-aside <USD> --need <min_collateral_usd> \
      --end-at <YYYY-MM-DD> --max-loss <USD> --param UNDERLYING=ETH
    ```
 
-   `--risk`, `--end-at` and `--max-loss` are required. It stops only on its end date, the loss
+   `<THE OFFER>` is what they said yes to, in one sentence, never their first words alone:
+   "Sell one ETH put a week on Derive, Aggressive (at least 4% below the price), with $500
+   set aside, until 8 Mar or $100 lost". It is the duty's description and what the filing's
+   intent check reads. `--risk`, `--end-at` and `--max-loss` are required. It stops only on its end date, the loss
    limit, `STOP` or the owner's close-out, never on a count of trades: a week with no tradeable
    quote, or a put paying under the floor, is skipped and the calendar still runs to the end
    date. It carries `WEEKS` (the weeks to `--end-at`) for its wording only; `--times` is ignored.
