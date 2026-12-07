@@ -1,0 +1,1483 @@
+"""What every derive.py command shares: Butler's own commands, Derive's keyless reads, signing,
+the trading key in Butler's vault, the owner's approval card and the run that finishes it.
+
+Funding: work out Derive's own deposit address for the owner's account, then file one
+`acp trade` that gathers their stablecoins from any chain and delivers USDC there, on
+Ethereum. One approval card. It files only what cannot arrive short: Derive gives a deposit
+that arrives under $10 to its security module, so the preview's guaranteed arrival (or its
+estimate less the slippage) must clear it. A duty passes --plan and files the trade itself.
+
+The trading key: a Derive session key the owner's wallet registers once (a login card and
+the key's card), scoped to option orders, option RFQs and moving USDC between the owner's
+own subaccounts. It cannot withdraw. It lives in Butler's vault as `derive.<wallet>`
+(session.mjs), never in a file.
+
+The approval card: each trade, cancel or withdrawal is typed data (`VenueAction`) the
+owner's wallet signs on a card. It is signed by nothing on-chain; this skill checks the
+signature recovers to the wallet over exactly the action it stored before acting.
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import hashlib
+import hmac
+import http.client
+import io
+import ssl
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+
+#: Derive's edge refuses a request with no User-Agent, and urllib's own.
+USER_AGENT = "butler-derive-xyz/0.1"
+DERIVE_DEPOSIT_URL = "https://api.derive.xyz/v3/public/register_deposit_address"
+#: The standard manager: a first deposit creates the owner's PRIME subaccount under it.
+DERIVE_PRIME_MANAGER_ID = 1
+BASE, ETHEREUM = 8453, 1
+MIN_DEPOSIT_USD = 11
+#: Derive keeps a deposit that lands under this.
+DERIVE_ARRIVAL_FLOOR_USD = 10
+#: A USDC-to-USDC move: anything wider is a bad route, not slippage.
+SLIPPAGE_PCT = 0.5
+#: Gathering keeps this much headroom; under it the bot cuts the trade to what the chains fund.
+GATHER_HEADROOM_USD = 0.5
+ADDRESS = re.compile(r"^0x[0-9a-fA-F]{40}$")
+#: Set by --auto-execute: a duty's own wallet signs its cards hands-free.
+AUTO_EXECUTE = False
+
+
+class Unreadable(RuntimeError):
+    """A read failed; nothing was filed."""
+
+
+class Refused(RuntimeError):
+    """This deposit cannot be filed as asked; nothing was filed."""
+
+
+class Unsigned(Refused):
+    """The owner's card was rejected or expired unsigned: nothing was done, and nobody needs telling."""
+
+
+_URLOPEN = urllib.request.urlopen
+_IDLE = {}
+_IDLE_LOCK = threading.Lock()
+#: A connection idle longer than this is not reused for a request that is not a GET: the venue may have
+#: dropped it, and a request that fails on a dropped connection is never sent twice.
+REUSE_SEND_SEC = 5
+
+
+class _Answer(io.BytesIO):
+    def __init__(self, body, status, headers):
+        super().__init__(body)
+        self.status, self.headers = status, headers
+
+
+def urlopen(req, timeout=20):
+    """`urllib.request.urlopen` over kept-alive HTTPS connections: a venue's TLS handshake once a run,
+    not once a call (about 0.45 s a call cold, half that warm)."""
+    if urllib.request.urlopen is not _URLOPEN or not req.full_url.startswith("https://"):
+        # A test's fake, or a plain-HTTP harness.
+        return urllib.request.urlopen(req, timeout=timeout)
+    parts = urllib.parse.urlsplit(req.full_url)
+    path = (parts.path or "/") + ("?" + parts.query if parts.query else "")
+    method = req.get_method()
+    headers = dict(req.header_items())
+    for attempt in (0, 1):
+        with _IDLE_LOCK:
+            idle = _IDLE.setdefault(parts.netloc, [])
+            conn, used = idle.pop() if idle else (None, 0)
+        if conn is not None and method != "GET" and time.time() - used > REUSE_SEND_SEC:
+            conn.close()
+            conn = None
+        reused = conn is not None
+        if conn is None:
+            conn = http.client.HTTPSConnection(parts.netloc, timeout=timeout, context=ssl.create_default_context())
+        try:
+            conn.timeout = timeout
+            conn.request(method, path, body=req.data, headers=headers)
+            answer = conn.getresponse()
+            body = answer.read()
+        except (http.client.HTTPException, OSError) as exc:
+            conn.close()
+            if reused and method == "GET":
+                continue
+            raise urllib.error.URLError(exc)
+        if answer.will_close:
+            conn.close()
+        else:
+            with _IDLE_LOCK:
+                _IDLE[parts.netloc].append((conn, time.time()))
+        if answer.status >= 400:
+            raise urllib.error.HTTPError(req.full_url, answer.status, answer.reason, answer.headers, io.BytesIO(body))
+        return _Answer(body, answer.status, answer.headers)
+
+
+def run_json(argv, what):
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Unreadable("could not run %s: %s" % (what, exc))
+    if done.returncode != 0:
+        raise Unreadable("%s failed: %s" % (what, (done.stderr or done.stdout).strip()[:300]))
+    # `bevo-read request` prints a status line ("approval 7: approved and done") before its JSON.
+    text = done.stdout
+    start = text.find("{") if not text.lstrip().startswith("{") else 0
+    try:
+        return json.loads(text[start:] if start >= 0 else text)
+    except ValueError:
+        raise Unreadable("%s did not answer JSON" % what)
+
+
+def http_json(url, body=None, headers=None, not_found=None):
+    """One keyless call: GET, or POST `body` as JSON."""
+    sent = {"User-Agent": USER_AGENT, "Accept": "application/json", **(headers or {})}
+    if body is not None:
+        sent["Content-Type"] = "application/json"
+    request = urllib.request.Request(url, headers=sent, data=None if body is None else json.dumps(body).encode())
+    host = urllib.parse.urlsplit(url).netloc
+    try:
+        with urlopen(request, timeout=20) as response:
+            text = response.read().decode()
+            return json.loads(text) if text.strip() else {}
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode(errors="replace")[:300]
+        exc.close()
+        if exc.code == 404 and not_found is not None:
+            return not_found
+        raise Unreadable("%s answered HTTP %d: %s" % (host, exc.code, detail))
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise Unreadable("could not reach %s: %s" % (host, exc))
+
+
+def derive_prime(wallet):
+    """(PRIME subaccount id or None when Derive has none yet, None, the account view): deposits go to
+    the original PRIME, one per wallet. Naming it reads the account, which takes the trading key."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import account
+    body = account.read_derive(wallet)
+    if body.get("action") == "setup":
+        raise Refused("Derive holds an account for this wallet, and finding where a deposit goes reads it with "
+                      "the trading key: run `setup` first, on the owner's yes; nothing was filed")
+    return body["account"].get("subaccountId"), None, body["account"]
+
+
+#: Circle's USDC and Tether's USDT on the chains a deposit gathers from, by chain id: the rows a
+#: fallback counts, so a token that only calls itself USDC never does.
+STABLECOINS = {
+    1: {"0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", "0xdac17f958d2ee523a2206206994597c13d831ec7"},
+    8453: {"0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"},
+    42161: {"0xaf88d065e77c8cc2239327c5edb3a432268e5831", "0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9"},
+    10: {"0x0b2c639c533813f4aa9d7837caf62653d097ff85", "0x94b008aa00579c1307b0ef2c499ad98a8ce58e58"},
+    137: {"0x3c499c542cef5e3811e1192ce70d8cc03d5c3359", "0xc2132d05d31c914a87c6611c10748aeb04b58e8f"},
+    56: {"0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d", "0x55d398326f99059ff775485246999027b3197955"},
+    999: {"0xb88339cb7199b77e23db6e890353e22632ba630f"},
+}
+#: Like bevo-server's Cash line: a stablecoin off Base under $2 cannot pay for its own move.
+OFF_BASE_DUST_USD = 2.0
+
+
+def wallet_stablecoins():
+    """The owner's spendable stablecoins on every chain (`cashUsd`), what a trade gathers from. The
+    headline counts only rows the token registry verified, so when that lookup fails it reads $0 with
+    the money still there (live 2026-12-07: $35.94 USDC on Arbitrum read as $0); then the wallet's
+    own USDC and USDT rows are added up instead. The trade's dry run still decides what it can gather."""
+    body = run_json(["bevo-read", "assets"], "bevo-read assets")
+    cash = body.get("cashUsd")
+    if isinstance(cash, bool) or not isinstance(cash, (int, float)):
+        raise Unreadable("bevo-read assets gave no cashUsd")
+    if cash > 0:
+        return float(cash)
+    held = 0.0
+    for t in (body.get("spot") or {}).get("tokens") or []:
+        chain, address = t.get("chainId"), str(t.get("tokenAddress") or "").lower()
+        try:
+            balance = float(t.get("balance") or 0)
+        except (TypeError, ValueError):
+            continue
+        if address in STABLECOINS.get(chain, ()) and (chain == BASE or balance >= OFF_BASE_DUST_USD):
+            held += balance
+    return max(float(cash), held)
+
+
+def trade_argv(amount, chain_out, key, recipient=None):
+    argv = ["acp", "trade", "--token-in", "usdc", "--chain-in", str(BASE), "--amount-in", amount,
+            "--token-out", "usdc", "--chain-out", str(chain_out)]
+    if recipient:
+        argv += ["--recipient", recipient]
+    return argv + ["--slippage", str(SLIPPAGE_PCT), "--idempotency-key", key]
+
+
+def preview(argv):
+    """The trade's dry run, and the least it lands: a route the bot would refuse is never filed."""
+    body = run_json(argv[:-2] + ["--dry-run", "--json"], "acp trade --dry-run")
+    summary = str(body.get("summary") or "")
+    if "would fail" in summary.lower():
+        raise Refused("the trade would fail, so nothing was filed: %s" % summary.strip()[:300])
+    guaranteed = re.search(r"receive ~?\s*([\d,.]+)\s+USDC\s*\(min ([\d,.]+)", summary, re.I)
+    if guaranteed:
+        return summary, float(guaranteed.group(2).replace(",", ""))
+    estimate = re.search(r"receive ~?\s*([\d,.]+)\s+USDC", summary, re.I)
+    if estimate:
+        return summary, float(estimate.group(1).replace(",", "")) * (1 - SLIPPAGE_PCT / 100)
+    return summary, None
+
+
+def file_trade(argv, amount, floor=None):
+    """Check the wallet covers it and the route lands enough, then file it (unless a dry run)."""
+    cash = wallet_stablecoins()
+    if cash < amount + GATHER_HEADROOM_USD:
+        raise Refused("your wallet holds $%.2f of stablecoins, under the $%.2f this needs "
+                      "($%.2f margin for gathering it); nothing was filed"
+                      % (cash, amount + GATHER_HEADROOM_USD, GATHER_HEADROOM_USD))
+    summary, lands = preview(argv)
+    if floor is not None:
+        if lands is None:
+            raise Refused("the route gave no arrival to check against $%d, so nothing was filed: %s"
+                          % (floor, summary.strip()[:200]))
+        if lands < floor:
+            need = amount + (floor - lands)
+            raise Refused("this route lands as little as $%.2f, under $%d; deposit at least $%d"
+                          % (lands, floor, int(need) + 1))
+    return summary, lands
+
+
+def derive_address(wallet, sub):
+    """Derive's own deposit address for the PRIME subaccount, or the one a first deposit creates."""
+    params = {"wallet": wallet, "subaccount_id": sub} if sub else {
+        "wallet": wallet, "subaccount_id": 0, "manager_id": DERIVE_PRIME_MANAGER_ID}
+    body = http_json(DERIVE_DEPOSIT_URL, params)
+    if body.get("error"):
+        error = body["error"]
+        raise Unreadable("Derive gave no deposit address: %s" % (error.get("data") or error.get("message")))
+    result = body.get("result") or {}
+    address = str(result.get("deposit_address") or "")
+    # Derive echoes what it registered: an answer for another wallet or subaccount is not this owner's.
+    if (not ADDRESS.match(address) or str(result.get("wallet") or "").lower() != wallet.lower()
+            or int(result.get("subaccount_id") or 0) != (sub or 0)):
+        raise Unreadable("Derive's deposit address answer did not match this account")
+    return address
+
+
+def deposit_derive(amount, text, key, mode):
+    wallet = wallet_of_owner()
+    sub, waiting, account = derive_prime(wallet)
+    if waiting:
+        return {"venue": "derive", "filed": False, "amount_usd": amount, **waiting}
+    if sub is not None and (isinstance(sub, bool) or not isinstance(sub, int) or sub <= 0):
+        raise Unreadable("Derive gave subaccount id %r" % (sub,))
+    address = derive_address(wallet, sub)
+    argv = trade_argv(text, ETHEREUM, key, address)
+    summary, lands = file_trade(argv, amount, DERIVE_ARRIVAL_FLOOR_USD)
+    out = {"venue": "derive", "amount_usd": amount, "deposit_address": address, "wallet": wallet,
+           "subaccount_id": sub, "creates_account": sub is None, "lands_at_least_usd": round(lands, 2),
+           "preview": summary,
+           "card_line": "The card sends $%s of your stablecoins as USDC to %s: your Derive account's own "
+                        "deposit address on Ethereum, which Derive gave for your wallet. Derive credits "
+                        "what lands there a few minutes after the bridge." % (text, address)}
+    out = finish(out, argv, mode)
+    if out["filed"]:
+        deposit_filed(wallet, account)
+        watch_balance(wallet, deposit=True, usdc=(account or {}).get("usdc"), deposit_key=key)
+    return out
+
+
+def finish(out, argv, mode):
+    """`mode`: "file" files the trade, "dry" previews it, "plan" hands it to the caller to file."""
+    out["filed"] = mode == "file"
+    if mode == "file":
+        try:
+            out["trade"] = run_json(argv + ["--json"], "acp trade")
+        except Unreadable:
+            # A card filed for manual signing answers in plain text: the ledger says what was filed.
+            key = argv[argv.index("--idempotency-key") + 1]
+            read = read_request(key, "trade")
+            if not read.get("approvalId"):
+                raise
+            out["trade"] = {"status": "pending_approval", "approvalId": read["approvalId"]}
+    elif mode == "plan":
+        flag = lambda name: argv[argv.index(name) + 1] if name in argv else None
+        out["plan"] = {"amount_in": flag("--amount-in"), "chain_out": int(flag("--chain-out")),
+                       "recipient": flag("--recipient"), "slippage": flag("--slippage")}
+    return out
+
+
+def deposit(amount, key, mode="file"):
+    if amount < MIN_DEPOSIT_USD:
+        raise Refused("Derive's minimum deposit is $%d; nothing was filed" % MIN_DEPOSIT_USD)
+    text = ("%.2f" % amount).rstrip("0").rstrip(".")
+    return deposit_derive(float(text), text, key, mode)
+
+
+# --- the trading key, in Butler's vault ----------------------------------------------------
+
+#: What this skill keeps on disk: approvals waiting for the owner and their locks. Never a key.
+STATE_DIR = os.environ.get("DERIVE_XYZ_HOME") or os.path.expanduser("~/.derive-xyz")
+#: Where options-trading kept the key before this skill; read once, moved into the vault, deleted.
+LEGACY_CRED_DIR = os.path.expanduser("~/.options-trading")
+SESSION_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "session.mjs")
+#: In a duty, the vault item is labelled as a duty wallet's.
+IN_DUTY = False
+VAULT_REFUSALS = {
+    "signer_missing": "this Butler's vault cannot be reached (no BEVO_SIGNER); nothing was done",
+    "signer_outdated": "this Butler's image keeps no venue credentials in its vault; it must be redeployed. "
+                       "Nothing was done",
+    "vault_forbidden": "Butler's vault refused it here (a teardown reads only); nothing was done",
+    "vault_full": "Butler's vault is full; nothing was done",
+}
+DERIVE_API = "https://api.derive.xyz/v3"
+#: Derive's action domain (the v2 Matching contract, on every network) and its key module.
+DERIVE_MATCHING = "0xeB8d770ec18DB98Db922E9D83260A585b9F0DeAD"
+DERIVE_SET_SESSION_KEY_MODULE = "0xe330CF64ff6EbF41699aad344Cb21d78db1D2bb6"
+#: As Butler's server keeps its own read key: 90 days, renewed inside the last 30.
+DERIVE_KEY_DAYS, RENEW_WITHIN_DAYS = 90, 30
+
+_RC = [0x0000000000000001, 0x0000000000008082, 0x800000000000808A, 0x8000000080008000,
+       0x000000000000808B, 0x0000000080000001, 0x8000000080008081, 0x8000000000008009,
+       0x000000000000008A, 0x0000000000000088, 0x0000000080008009, 0x000000008000000A,
+       0x000000008000808B, 0x800000000000008B, 0x8000000000008089, 0x8000000000008003,
+       0x8000000000008002, 0x8000000000000080, 0x000000000000800A, 0x800000008000000A,
+       0x8000000080008081, 0x8000000000008080, 0x0000000080000001, 0x8000000080008008]
+_ROT = [[0, 36, 3, 41, 18], [1, 44, 10, 45, 2], [62, 6, 43, 15, 61], [28, 55, 25, 21, 56], [27, 20, 39, 8, 14]]
+_M = (1 << 64) - 1
+
+
+def _rol(v, n):
+    return ((v << n) | (v >> (64 - n))) & _M if n else v
+
+
+def _keccak_f(a):
+    for rc in _RC:
+        c = [a[x][0] ^ a[x][1] ^ a[x][2] ^ a[x][3] ^ a[x][4] for x in range(5)]
+        d = [c[(x - 1) % 5] ^ _rol(c[(x + 1) % 5], 1) for x in range(5)]
+        a = [[a[x][y] ^ d[x] for y in range(5)] for x in range(5)]
+        b = [[0] * 5 for _ in range(5)]
+        for x in range(5):
+            for y in range(5):
+                b[y][(2 * x + 3 * y) % 5] = _rol(a[x][y], _ROT[x][y])
+        a = [[b[x][y] ^ ((~b[(x + 1) % 5][y]) & b[(x + 2) % 5][y]) for y in range(5)] for x in range(5)]
+        a[0][0] ^= rc
+    return a
+
+
+def keccak256(data):
+    rate = 136
+    msg = bytearray(data) + b"\x01"
+    msg += b"\x00" * ((-len(msg)) % rate)
+    msg[-1] |= 0x80
+    a = [[0] * 5 for _ in range(5)]
+    for off in range(0, len(msg), rate):
+        block = msg[off:off + rate]
+        for i in range(rate // 8):
+            x, y = i % 5, i // 5
+            a[x][y] ^= int.from_bytes(block[8 * i:8 * i + 8], "little")
+        a = _keccak_f(a)
+    out = b"".join(a[i % 5][i // 5].to_bytes(8, "little") for i in range(4))
+    return out
+
+
+P = 2 ** 256 - 2 ** 32 - 977
+N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
+G = (0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798,
+     0x483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8)
+
+
+def _add(p, q):
+    if p is None:
+        return q
+    if q is None:
+        return p
+    if p[0] == q[0] and (p[1] + q[1]) % P == 0:
+        return None
+    if p == q:
+        lam = 3 * p[0] * p[0] * pow(2 * p[1], P - 2, P) % P
+    else:
+        lam = (q[1] - p[1]) * pow(q[0] - p[0], P - 2, P) % P
+    x = (lam * lam - p[0] - q[0]) % P
+    return x, (lam * (p[0] - x) - p[1]) % P
+
+
+def _jdouble(p):
+    x, y, z = p
+    if not y:
+        return (0, 0, 0)
+    ysq = y * y % P
+    s = 4 * x * ysq % P
+    m = 3 * x * x % P
+    nx = (m * m - 2 * s) % P
+    return nx, (m * (s - nx) - 8 * ysq * ysq) % P, 2 * y * z % P
+
+
+def _jadd(p, q):
+    if not p[2]:
+        return q
+    if not q[2]:
+        return p
+    z1z1, z2z2 = p[2] * p[2] % P, q[2] * q[2] % P
+    u1, u2 = p[0] * z2z2 % P, q[0] * z1z1 % P
+    s1, s2 = p[1] * q[2] * z2z2 % P, q[1] * p[2] * z1z1 % P
+    if u1 == u2:
+        return _jdouble(p) if s1 == s2 else (0, 0, 0)
+    h, r = (u2 - u1) % P, (s2 - s1) % P
+    h2 = h * h % P
+    h3 = h * h2 % P
+    nx = (r * r - h3 - 2 * u1 * h2) % P
+    return nx, (r * (u1 * h2 - nx) - s1 * h3) % P, h * p[2] * q[2] % P
+
+
+def _mul(k, point=G):
+    """k x point, in Jacobian coordinates (one inversion, not one per step); None at infinity."""
+    out, add = (0, 0, 0), (point[0], point[1], 1)
+    while k:
+        if k & 1:
+            out = _jadd(out, add)
+        add = _jdouble(add)
+        k >>= 1
+    if not out[2]:
+        return None
+    zinv = pow(out[2], P - 2, P)
+    return out[0] * zinv * zinv % P, out[1] * zinv * zinv * zinv % P
+
+
+def checksummed(address):
+    """EIP-55: a SIWE message names its address only so."""
+    raw = address[2:].lower()
+    digest = keccak256(raw.encode()).hex()
+    return "0x" + "".join(c.upper() if c.isalpha() and int(digest[i], 16) >= 8 else c for i, c in enumerate(raw))
+
+
+def address_of(key):
+    """The checksummed address of a private key (int)."""
+    x, y = _mul(key)
+    return checksummed("0x" + keccak256(x.to_bytes(32, "big") + y.to_bytes(32, "big"))[-20:].hex())
+
+
+def _nonce(key, digest):
+    """RFC 6979 with HMAC-SHA256: the same k every signer uses for this key and hash."""
+    x = key.to_bytes(32, "big")
+    h = (int.from_bytes(digest, "big") % N).to_bytes(32, "big")
+    k, v = b"\x00" * 32, b"\x01" * 32
+    k = hmac.new(k, v + b"\x00" + x + h, hashlib.sha256).digest()
+    v = hmac.new(k, v, hashlib.sha256).digest()
+    k = hmac.new(k, v + b"\x01" + x + h, hashlib.sha256).digest()
+    v = hmac.new(k, v, hashlib.sha256).digest()
+    while True:
+        v = hmac.new(k, v, hashlib.sha256).digest()
+        n = int.from_bytes(v, "big")
+        if 1 <= n < N:
+            return n
+        k = hmac.new(k, v + b"\x00", hashlib.sha256).digest()
+        v = hmac.new(k, v, hashlib.sha256).digest()
+
+
+def eip191_digest(text):
+    data = text.encode()
+    return keccak256(b"\x19Ethereum Signed Message:\n" + str(len(data)).encode() + data)
+
+
+def sign_digest(key, digest):
+    """ECDSA over a 32-byte digest by a private key (int): 0x + r, s, v (27/28), low-s."""
+    k = _nonce(key, digest)
+    rx, ry = _mul(k)
+    r = rx % N
+    s = pow(k, N - 2, N) * (int.from_bytes(digest, "big") + r * key) % N
+    recid = (ry & 1) | (2 if rx >= N else 0)
+    if s > N // 2:
+        s, recid = N - s, recid ^ 1
+    return "0x" + r.to_bytes(32, "big").hex() + s.to_bytes(32, "big").hex() + "%02x" % (27 + recid)
+
+
+def sign_message(key, text):
+    """EIP-191 personal_sign of `text` by a private key (int)."""
+    return sign_digest(key, eip191_digest(text))
+
+
+def recover_address(digest, signature):
+    """The checksummed address that made `signature` over `digest`, or None when it recovers nothing."""
+    raw = str(signature or "")
+    if not re.match(r"^0x[0-9a-fA-F]{130}$", raw):
+        return None
+    r, s, v = int(raw[2:66], 16), int(raw[66:130], 16), int(raw[130:], 16)
+    v = v - 27 if v >= 27 else v
+    if not (0 < r < N and 0 < s < N) or v not in (0, 1):
+        return None
+    y2 = (pow(r, 3, P) + 7) % P
+    y = pow(y2, (P + 1) // 4, P)
+    if y * y % P != y2:
+        return None
+    if y & 1 != v:
+        y = P - y
+    e = int.from_bytes(digest, "big") % N
+    r_inv = pow(r, N - 2, N)
+    point = _add(_mul(s * r_inv % N, (r, y)), _mul((-e * r_inv) % N))
+    if point is None:
+        return None
+    x, y = point
+    return checksummed("0x" + keccak256(x.to_bytes(32, "big") + y.to_bytes(32, "big"))[-20:].hex())
+
+
+def _word(value):
+    return (value % (1 << 256)).to_bytes(32, "big")
+
+
+DERIVE_ACTION_FIELDS = [("subaccountId", "uint256"), ("nonce", "uint256"), ("module", "address"),
+                        ("data", "bytes"), ("expiry", "uint256"), ("owner", "address"), ("signer", "address")]
+
+
+def derive_action(subaccount, nonce, module, data, expiry, owner, signer):
+    """Derive's EIP-712 `Action`, as `acp wallet sign-typed-data` takes it (numbers as strings)."""
+    return {
+        "domain": {"name": "Matching", "version": "1.0", "chainId": 1, "verifyingContract": DERIVE_MATCHING},
+        "types": {"Action": [{"name": n, "type": t} for n, t in DERIVE_ACTION_FIELDS]},
+        "primaryType": "Action",
+        "message": {"subaccountId": str(subaccount), "nonce": str(nonce), "module": checksummed(module),
+                    "data": data, "expiry": str(expiry), "owner": checksummed(owner), "signer": checksummed(signer)},
+    }
+
+
+def derive_action_digest(typed):
+    """The EIP-712 digest of a `derive_action`: domain "Matching" 1.0 on chain 1."""
+    domain = typed["domain"]
+    domain_type = keccak256(b"EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)")
+    separator = keccak256(domain_type + keccak256(domain["name"].encode()) + keccak256(domain["version"].encode())
+                          + _word(int(domain["chainId"])) + _word(int(domain["verifyingContract"], 16)))
+    action_type = keccak256(("Action(%s)" % ",".join("%s %s" % (t, n) for n, t in DERIVE_ACTION_FIELDS)).encode())
+    m = typed["message"]
+    struct = keccak256(action_type + _word(int(m["subaccountId"])) + _word(int(m["nonce"]))
+                       + _word(int(m["module"], 16)) + keccak256(bytes.fromhex(m["data"][2:]))
+                       + _word(int(m["expiry"])) + _word(int(m["owner"], 16)) + _word(int(m["signer"], 16)))
+    return keccak256(b"\x19\x01" + separator + struct)
+
+
+#: A Butler wallet other than the owner's main one (a duty's own), set by --wallet.
+WALLET = {"override": None}
+
+
+#: How long the owner's wallet, read once from `bevo-read me`, is reused: a stale one fails safe,
+#: since every approval is checked against the wallet that signed it.
+OWNER_TTL_SEC = 24 * 3600
+
+
+def wallet_of_owner():
+    """The owner's own EVM wallet, the one Derive knows them by, or --wallet's."""
+    if WALLET["override"]:
+        return checksummed(WALLET["override"])
+    path = os.path.join(STATE_DIR, "owner.json")
+    try:
+        with open(path) as fh:
+            kept = json.load(fh)
+        if time.time() - kept["at"] < OWNER_TTL_SEC and ADDRESS.match(kept["wallet"]):
+            return checksummed(kept["wallet"])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    body = run_json(["bevo-read", "me"], "bevo-read me")
+    wallet = str((body.get("user") or {}).get("agentWalletAddress") or "")
+    if not ADDRESS.match(wallet):
+        raise Unreadable("bevo-read me named no wallet")
+    try:
+        os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+        with open(path, "w") as fh:
+            json.dump({"wallet": wallet, "at": time.time()}, fh)
+    except OSError:
+        pass
+    return checksummed(wallet)
+
+
+def parallel(*calls):
+    """Each zero-argument call at once, in threads; their answers in order. The first to raise
+    raises here, after all have finished."""
+    import concurrent.futures
+    if len(calls) < 2:
+        return [c() for c in calls]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(calls))) as pool:
+        futures = [pool.submit(c) for c in calls]
+    return [f.result() for f in futures]
+
+
+def _vault(cmd, wallet, send=None):
+    """One call to session.mjs, which keeps the trading key in Butler's vault; its JSON answer.
+    The answer comes back on a pipe of its own, never stdout, so no key is ever printed."""
+    r, w = os.pipe()
+    with os.fdopen(r) as answer:
+        try:
+            done = subprocess.run(["node", SESSION_SCRIPT, cmd, "--owner", wallet.lower(), "--fd", str(w)]
+                                  + (["--duty"] if IN_DUTY and cmd == "set" else []),
+                                  input=send or "", capture_output=True, text=True, timeout=60, pass_fds=(w,))
+        except FileNotFoundError:
+            raise Refused("this Butler has no `node` command, so its vault cannot be reached; nothing was done")
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise Unreadable("Butler's vault did not answer (%s); nothing was done" % exc)
+        finally:
+            os.close(w)
+        text = answer.read()
+    try:
+        reply = json.loads(text)
+    except ValueError:
+        reply = None
+    if not isinstance(reply, dict):
+        raise Unreadable("Butler's vault did not answer (%s); nothing was done"
+                         % ((done.stderr or "").strip()[-200:] or "no reply"))
+    if not reply.get("ok"):
+        code = str(reply.get("code") or "no answer")
+        raise Refused(VAULT_REFUSALS.get(code) or "Butler's vault could not be used (%s: %s); nothing was done"
+                      % (code, reply.get("error")))
+    return reply
+
+
+_SESSIONS = {}
+
+
+def _legacy_cred(wallet):
+    """The trading key options-trading kept in a file, if it is still good: moved into the vault, so
+    an owner who set it up there signs no new cards."""
+    path = os.path.join(LEGACY_CRED_DIR, "derive-trade-%s.json" % wallet.lower())
+    try:
+        with open(path) as fh:
+            old = json.load(fh)
+    except (OSError, ValueError):
+        return None, path
+    good = (isinstance(old, dict) and old.get("header") and old.get("key") and old.get("session_key")
+            and old.get("expiry_sec", 0) - time.time() > RENEW_WITHIN_DAYS * 86400)
+    return (old if good else None), path
+
+
+def load_cred(wallet):
+    """The trading key for `wallet` as the vault holds it, in the shape the commands use:
+    {wallet, session_key, key, expiry_sec, header} once set up, else {} or {pending}. Read once a run."""
+    key = wallet.lower()
+    if key not in _SESSIONS:
+        got = _vault("read", wallet).get("session") or {}
+        cred = {}
+        if got.get("pending"):
+            cred["pending"] = got["pending"]
+        if got.get("key") and got.get("address") and got.get("header"):
+            cred.update(wallet=checksummed(wallet), session_key=got["address"], key=got["key"],
+                        expiry_sec=int(got.get("expirySec") or 0), header=got["header"])
+        elif not cred.get("pending"):
+            old, path = _legacy_cred(wallet)
+            if old:
+                cred = {"wallet": checksummed(wallet), "session_key": old["session_key"], "key": old["key"],
+                        "expiry_sec": int(old["expiry_sec"]), "header": old["header"]}
+                try:
+                    save_cred(wallet, cred)
+                except Refused:
+                    # A vault that takes no writes here (a teardown): use the key, keep the file.
+                    path = None
+                if path:
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass
+        _SESSIONS[key] = cred
+    return _SESSIONS[key]
+
+
+def save_cred(wallet, cred):
+    """Writes `cred` (load_cred's shape) over what the vault holds for `wallet`."""
+    patch = {"key": cred.get("key"), "address": cred.get("session_key"), "expirySec": cred.get("expiry_sec"),
+             "header": cred.get("header"), "pending": cred.get("pending")}
+    _vault("set", wallet, json.dumps(patch))
+    _SESSIONS[wallet.lower()] = cred
+
+
+def read_request(key, route):
+    """The ledger's answer for one idempotency key. `bevo-read request` exits non-zero for a key
+    nothing was filed under, with `{"state": "not_found"}` as its answer: that is an answer (a card
+    the server refused to file), not an unreadable ledger."""
+    try:
+        done = subprocess.run(["bevo-read", "request", key, "--route", route], capture_output=True, text=True,
+                              timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Unreadable("could not run bevo-read request: %s" % exc)
+    for text in (done.stdout or "", done.stderr or ""):
+        start = text.find("{")
+        try:
+            body = json.loads(text[start:]) if start >= 0 else None
+        except ValueError:
+            continue
+        if isinstance(body, dict) and (done.returncode == 0 or body.get("state") == "not_found"):
+            return body
+    raise Unreadable("bevo-read request failed: %s" % (done.stderr or done.stdout).strip()[:300])
+
+
+def card_result(key):
+    """("signed", outcome), ("waiting", None) or ("refused", why) for one sign card."""
+    for attempt in range(16):
+        read = read_request(key, "execute")
+        outcome = read.get("approvalOutcome") or {}
+        if outcome.get("signature"):
+            return "signed", outcome
+        status = read.get("approvalStatus")
+        # Approved but not yet signed: the signature lands a moment after the tap.
+        if status not in ("approved", "signing", "executing") or attempt == 15:
+            break
+        time.sleep(0.5)
+    if read.get("state") == "not_found" or status in ("rejected", "failed", "expired"):
+        return "refused", read.get("approvalFailureReason") or status or "not found"
+    return "waiting", None
+
+
+def file_signature(argv, what):
+    """File one sign card (or sign hands-free in a duty); its JSON answer."""
+    return run_json(argv + (["--auto-execute"] if AUTO_EXECUTE else []) + ["--json"], what)
+
+
+def abi_session_key_data(address, expiry_sec, scopes=()):
+    """SET_SESSION_KEY's data: (address key, uint256 expiry, uint256[] scopes, uint256[] subaccounts),
+    subaccounts empty: on every subaccount. No scopes is a read-only key."""
+    words = [int(address, 16), expiry_sec, 0x80, 0xA0 + 32 * len(scopes), len(scopes), *scopes, 0]
+    return "0x" + "".join(w.to_bytes(32, "big").hex() for w in words)
+
+
+def derive_headers(wallet, timestamp, signature):
+    return {"X-DeriveWallet": wallet, "X-DeriveTimestamp": timestamp, "X-DeriveSignature": signature}
+
+
+def derive_private(method, params, headers):
+    body = http_json("%s/%s" % (DERIVE_API, method), params, headers)
+    if body.get("error"):
+        error = body["error"]
+        raise Unreadable("Derive %s: %s" % (method, error.get("data") or error.get("message")))
+    return body.get("result") or {}
+
+
+def waiting(venue, keys, line):
+    return {"venue": venue, "ready": False, "waiting_for": "signature", "sign_keys": keys, "card_line": line}
+
+
+#: The trading key's scopes, as Derive's own `private/set_session_key_debug` encodes them: option
+#: orders, option RFQs, and moving USDC between the owner's own subaccounts. Withdraw (1), admin (0)
+#: and transfer:all (11) are never granted.
+TRADE_SCOPES = [6, 10, 12, 13]
+TRADE_PROTOCOL_SCOPES = ["trade:orderbook:option", "trade:rfq:option", "transfer:existing_subaccount",
+                         "transfer:new_subaccount"]
+SETUP_CARD_LINE = ("Two cards ask you, once, to let Butler trade options on your Derive account: a login with "
+                   "your wallet, and a trading key that cannot withdraw or send money out of Derive. Each trade "
+                   "still waits for your own approval. Approve both within 15 minutes.")
+
+
+def derive_session_key(wallet):
+    """The trading key for `wallet`: ready, or the owner's two cards to approve.
+
+    Setting it up: the owner's Derive login (their wallet's signature of a timestamp) and their
+    SET_SESSION_KEY action for a new key with TRADE_SCOPES, on every subaccount. Then the key
+    signs its own login once; Derive holds a session key's login to no freshness window, so that
+    one header reads the account until the key expires."""
+    cred = load_cred(wallet)
+    now = time.time()
+    if cred.get("header") and cred.get("expiry_sec", 0) - now > RENEW_WITHIN_DAYS * 86400:
+        return cred
+    pending = cred.get("pending")
+    if not pending:
+        key = int.from_bytes(os.urandom(32), "big") % (N - 1) + 1
+        address = address_of(key)
+        expiry = int(now) + DERIVE_KEY_DAYS * 86400
+        stamp = str(int(now * 1000))
+        tag = "drv:key:%s:%s" % (wallet[2:10].lower(), stamp)
+        typed = derive_action(0, int(now * 1000) * 1_000_000 + int.from_bytes(os.urandom(2), "big"),
+                              DERIVE_SET_SESSION_KEY_MODULE, abi_session_key_data(address, expiry, TRADE_SCOPES),
+                              int(now) + 3600, wallet, wallet)
+        pending = {"key": hex(key), "address": address, "expiry": expiry, "stamp": stamp, "typed": typed,
+                   "tag": tag}
+        # Kept before the cards are filed: a run killed in between finds the same key, not a new one.
+        save_cred(wallet, {**cred, "pending": pending})
+        file_signature(["acp", "wallet", "sign-message", "--message", stamp, "--purpose",
+                        "Set up option trading on your Derive account", "--idempotency-key", tag + ":login"],
+                       "acp wallet sign-message")
+        file_signature(["bevo-wallet", "sign-typed-data", "--data", json.dumps(typed), "--chain-id", "1",
+                        "--purpose", "Let Butler trade options on your Derive account (trading key)",
+                        "--reading", json.dumps({
+                            "Allows": "option orders you approve, and moving USDC between your own Derive accounts",
+                            "Cannot": "withdraw, or send money out of your Derive accounts",
+                            "Key": address, "Expires": time.strftime("%Y-%m-%d", time.gmtime(expiry))}),
+                        "--idempotency-key", tag + ":key"], "bevo-wallet sign-typed-data")
+    states = [card_result(pending["tag"] + suffix) for suffix in (":login", ":key")]
+    if any(state == "refused" for state, _ in states):
+        save_cred(wallet, {k: v for k, v in cred.items() if k != "pending"})
+        why = "; ".join(str(v) for state, v in states if state == "refused")
+        raise Refused("the Derive key cards were not signed (%s); run it again to ask anew" % why)
+    if any(state == "waiting" for state, _ in states):
+        return waiting("derive", [pending["tag"] + ":login", pending["tag"] + ":key"], SETUP_CARD_LINE)
+    login, action = states[0][1], states[1][1]
+    message = pending["typed"]["message"]
+    derive_private("private/set_session_key", {
+        "wallet": wallet, "public_session_key": pending["address"], "expiry_sec": pending["expiry"],
+        "protocol_scopes": TRADE_PROTOCOL_SCOPES, "offchain_scopes": ["account_info"], "label": "butler-derive-xyz",
+        "module": DERIVE_SET_SESSION_KEY_MODULE, "nonce": message["nonce"], "signer": wallet,
+        "signature": action["signature"], "signature_expiry_sec": int(message["expiry"])},
+        derive_headers(wallet, pending["stamp"], login["signature"]))
+    key = int(pending["key"], 16)
+    stamp = str(int(time.time() * 1000))
+    header = {"timestamp": stamp, "signature": sign_message(key, stamp)}
+    derive_private("private/get_subaccounts", {"wallet": wallet}, derive_headers(wallet, stamp, header["signature"]))
+    cred = {"wallet": wallet, "session_key": pending["address"], "key": pending["key"],
+            "expiry_sec": pending["expiry"], "header": header}
+    save_cred(wallet, cred)
+    return cred
+
+
+# --- the owner's approval card: their signed yes to one action taken with the trading key --------
+# Typed data no contract ever executes (bevo-server docs/butler-sign.md, "A skill's own off-chain
+# action"): the card is titled "derive.xyz asks: {summary}" and shows every signed row.
+
+APPROVAL_TYPE = "VenueAction"
+APPROVAL_CHAIN = 8453
+APPROVAL_DOMAIN = {"name": "derive.xyz", "version": "1", "chainId": APPROVAL_CHAIN}
+#: 16 zero bytes, where no contract can be deployed, then this skill's own tag ("deri"): how
+#: bevo-server tells a skill's own action from a contract's.
+APPROVAL_ADDRESS = "0x" + "0" * 32 + "64657269"
+APPROVAL_ROW = re.compile(r"^[A-Z][A-Za-z0-9 ()%.,'/-]{0,39}$")
+#: The card holds at most 12 fields: the summary, these rows, and the three that bind it.
+APPROVAL_ROWS = (2, 8)
+APPROVAL_BINDING = (("key", "string"), ("detailsHash", "bytes32"), ("deadline", "uint64"))
+#: The card is swept after 30 minutes; this leaves room for clock skew.
+APPROVAL_TTL_SEC = 25 * 60
+
+
+def _field_name(label):
+    words = re.findall(r"[A-Za-z0-9]+", label)
+    return words[0].lower() + "".join(w[:1].upper() + w[1:].lower() for w in words[1:])
+
+
+def approval_fields(rows):
+    """The typed data's fields for `rows` [(label, value)]: the first row, "Action", is the summary."""
+    return [("summary", "string")] + [(_field_name(label), "string") for label, _ in rows[1:]] + list(APPROVAL_BINDING)
+
+
+def approval_typed(rows, key, details_hash, deadline):
+    """The card's typed data, refused unless bevo-server would file it."""
+    if not APPROVAL_ROWS[0] <= len(rows) <= APPROVAL_ROWS[1] or rows[0][0] != "Action":
+        raise Refused("an approval has %d to %d rows, Action first, not %d"
+                      % (APPROVAL_ROWS[0], APPROVAL_ROWS[1], len(rows)))
+    seen = set()
+    for label, value in rows:
+        value = str(value)
+        if not APPROVAL_ROW.match(label) or not 0 < len(value) <= 80 or "\n" in value or "\r" in value:
+            raise Refused("approval row %r is not one the card can show" % ("%s: %s" % (label, value))[:60])
+        name = _field_name(label)
+        if name in seen or name in ("summary", "key", "detailsHash", "deadline"):
+            raise Refused("approval row %r appears twice" % label)
+        seen.add(name)
+    message = {"summary": str(rows[0][1])}
+    message.update({_field_name(label): str(value) for label, value in rows[1:]})
+    message.update(key=key, detailsHash=details_hash, deadline=str(deadline))
+    return {"domain": {**APPROVAL_DOMAIN, "verifyingContract": APPROVAL_ADDRESS},
+            "types": {"EIP712Domain": [{"name": "name", "type": "string"}, {"name": "version", "type": "string"},
+                                       {"name": "chainId", "type": "uint256"},
+                                       {"name": "verifyingContract", "type": "address"}],
+                      APPROVAL_TYPE: [{"name": n, "type": t} for n, t in approval_fields(rows)]},
+            "primaryType": APPROVAL_TYPE, "message": message}
+
+
+def approval_digest(typed):
+    """The EIP-712 digest the owner's wallet signs for `approval_typed`'s answer."""
+    domain = typed["domain"]
+    separator = keccak256(keccak256(b"EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)")
+                          + keccak256(domain["name"].encode()) + keccak256(domain["version"].encode())
+                          + _word(int(domain["chainId"])) + _word(int(domain["verifyingContract"], 16)))
+    fields = [(f["name"], f["type"]) for f in typed["types"][APPROVAL_TYPE]]
+    kind = keccak256(("%s(%s)" % (APPROVAL_TYPE, ",".join("%s %s" % (t, n) for n, t in fields))).encode())
+    words = []
+    for name, kind_of in fields:
+        value = typed["message"][name]
+        if kind_of == "string":
+            words.append(keccak256(str(value).encode()))
+        elif kind_of == "bytes32":
+            words.append(bytes.fromhex(value[2:]))
+        else:
+            words.append(_word(int(value)))
+    return keccak256(b"\x19\x01" + separator + keccak256(kind + b"".join(words)))
+
+
+def details_hash(rows, payload):
+    """Binds the signature to the exact action stored beside it, not only to what the card shows."""
+    return "0x" + keccak256(json.dumps({"rows": rows, "payload": payload}, sort_keys=True,
+                                       separators=(",", ":")).encode()).hex()
+
+
+def approval_path(key):
+    return os.path.join(STATE_DIR, "approval-%s.json" % hashlib.sha256(key.encode()).hexdigest()[:32])
+
+
+def load_approval(key):
+    try:
+        with open(approval_path(key)) as fh:
+            state = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return state if state.get("key") == key else None
+
+
+def save_approval(state):
+    os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+    path = approval_path(state["key"])
+    with open(path, "w") as fh:
+        json.dump(state, fh)
+    os.chmod(path, 0o600)
+
+
+def drop_approval(key):
+    try:
+        os.remove(approval_path(key))
+    except OSError:
+        pass
+
+
+def request_approval(key, rows, payload, purpose, now=None):
+    """File the owner's approval card for `rows`, keeping `payload`, the exact action it approves,
+    beside it. The waiting answer."""
+    now = time.time() if now is None else now
+    expires = int(now) + APPROVAL_TTL_SEC
+    rows = [[label, str(value)] for label, value in rows]
+    typed = approval_typed(rows, key, details_hash(rows, payload), expires)
+    card_key = "%s:approve:%s" % (key, os.urandom(4).hex())
+    filed = file_signature(["bevo-wallet", "sign-typed-data", "--data", json.dumps(typed),
+                            "--chain-id", str(APPROVAL_CHAIN), "--purpose", purpose[:140],
+                            "--reading", json.dumps({label: value for label, value in rows[1:]}),
+                            "--idempotency-key", card_key], "bevo-wallet sign-typed-data")
+    state = {"key": key, "card_key": card_key, "rows": rows, "typed": typed, "expires_sec": expires,
+             "payload": payload, "status": "filed", "filed": filed if filed.get("status") == "signed" or filed.get("signature") else None}
+    save_approval(state)
+    return approval_waiting(state, filed.get("approvalId"))
+
+
+def approval_waiting(state, approval_id=None):
+    rows = ["%s: %s" % (label, value) for label, value in state["rows"]]
+    return {"ready": False, "waiting_for": "approval", "sign_key": state["card_key"], "approval_id": approval_id,
+            "approval": rows,
+            "card_line": "An approval card shows exactly what I will do: %s. Approve it before %s and "
+                         "run the same command again; nothing happens until then."
+                         % (state["rows"][0][1], time.strftime("%H:%M UTC", time.gmtime(state["expires_sec"])))}
+
+
+def verify_approval(state, wallet, outcome, now=None):
+    """Refused unless `outcome` is `wallet`'s signature of exactly the typed data built, binding exactly
+    the stored action, still in time."""
+    now = time.time() if now is None else now
+    typed = state["typed"]
+    if typed["message"].get("detailsHash") != details_hash(state["rows"], state["payload"]):
+        raise Refused("the stored action is not the one the card showed; nothing was done")
+    signer = recover_address(approval_digest(typed), outcome.get("signature"))
+    if signer is None or signer.lower() != wallet.lower():
+        raise Refused("the approval was not signed by your wallet %s; nothing was done" % wallet)
+    if now >= state["expires_sec"]:
+        raise Refused("the approval expired at %s before it was used; nothing was done"
+                      % time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(state["expires_sec"])))
+
+
+def approve(rows, key, wallet, payload=None, purpose="Approve this action", now=None):
+    """The owner's yes to one action. ("waiting", answer) until the card is signed; then
+    ("approved", state) with the stored payload, verified to be `wallet`'s signature of exactly
+    this message and unexpired. A refused, expired or forged approval is dropped and refused,
+    so the next run asks anew. ("done", state) once `consume_approval` spent it."""
+    state = load_approval(key)
+    if state is None:
+        return "waiting", request_approval(key, rows, payload, purpose, now)
+    raise_if_ended(state)
+    if state["status"] in ("done", "executing"):
+        return state["status"], state
+    if state.get("filed"):
+        result, value = "signed", state["filed"]
+    else:
+        result, value = card_result(state["card_key"])
+    if result == "waiting":
+        if (time.time() if now is None else now) >= state["expires_sec"]:
+            why = "the approval card expired unsigned; nothing was done"
+            end_approval(key, why, unsigned=True)
+            raise Unsigned(why)
+        return "waiting", approval_waiting(state)
+    if result == "refused":
+        why = "the approval card was not signed (%s); nothing was done" % value
+        end_approval(key, why, unsigned=True)
+        raise Unsigned(why)
+    try:
+        verify_approval(state, wallet, value, now)
+    except Refused as exc:
+        end_approval(key, exc)
+        raise
+    return "approved", state
+
+
+ENDED_NOTE = ("this key already ended that way, and it is never filed again: a new attempt is a new quote, "
+              "a new yes and a new key")
+
+
+def end_approval(key, why, unsigned=False):
+    """Keep how a key's approval ended (refused, unsigned, lapsed, not filled) instead of forgetting it,
+    so running the same command again says so rather than filing a new card for the owner."""
+    state = load_approval(key)
+    if state is not None and state.get("status") != "done":
+        mark_approval(state, "ended", why=str(why), unsigned=bool(unsigned))
+
+
+def raise_if_ended(state):
+    if state and state.get("status") == "ended":
+        why = "%s (%s)" % (str(state.get("why") or "it ended").rstrip(". "), ENDED_NOTE)
+        raise (Unsigned if state.get("unsigned") else Refused)(why)
+
+
+def mark_approval(state, status, **extra):
+    """Single use: "executing" before the action runs (never run twice), "done" with its outcome."""
+    state.update(status=status, **extra)
+    save_approval(state)
+    return state
+
+
+class key_lock:
+    """One run at a time for one idempotency key, across processes: the background run that finishes an
+    approved card and a run the owner asked for wait their turn, so the second reads the first's outcome."""
+
+    def __init__(self, key):
+        self.key, self.fh = key, None
+
+    def __enter__(self):
+        if self.key:
+            import fcntl
+            os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+            self.fh = open(approval_path(self.key)[:-5] + ".lock", "a")
+            fcntl.flock(self.fh, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *exc):
+        if self.fh:
+            self.fh.close()
+
+
+#: The background run's pace reading the card, (seconds since the card was filed, seconds between reads):
+#: the status reads share 60 a minute with every other read Butler makes.
+WATCH_PACE = ((90, 1.5), (600, 5), (None, 15))
+WATCH_MAX_SEC = APPROVAL_TTL_SEC + 60
+WATCH_ENV = "DERIVE_XYZ_WATCH"
+#: Unreadable answers in a row before the background run gives up and says so.
+WATCH_FAILS = 5
+
+
+def _attempt(run, args, anomaly):
+    """(exit code, JSON out, stderr line, whether the owner's card went unsigned)."""
+    try:
+        return 0, run(args), None, False
+    except anomaly as exc:
+        return 3, getattr(exc, "out", None), "anomaly: %s" % exc, False
+    except (Refused, ValueError) as exc:
+        return 2, None, "refused: %s" % exc, isinstance(exc, Unsigned)
+    except Unreadable as exc:
+        return 1, None, "error: %s" % exc, False
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def watch(out, key):
+    """Start (once) the background run that finishes `out`'s card the moment the owner signs it and tells
+    them the outcome, so nothing waits for Butler's next turn. `out` unchanged when it cannot start."""
+    if AUTO_EXECUTE or os.environ.get(WATCH_ENV) or not shutil.which("bevo-notify"):
+        return out
+    pid_path = approval_path(key)[:-5] + ".watch"
+    try:
+        with open(pid_path) as fh:
+            pid = int(fh.read().strip())
+        if _alive(pid):
+            return {**out, "watch_pid": pid}
+    except (OSError, ValueError):
+        pass
+    try:
+        log = open(approval_path(key)[:-5] + ".log", "a")
+        child = subprocess.Popen([sys.executable, os.path.abspath(sys.argv[0]), *sys.argv[1:]],
+                                 env={**os.environ, WATCH_ENV: "1"}, stdin=subprocess.DEVNULL, stdout=log,
+                                 stderr=log, start_new_session=True, close_fds=True)
+        with open(pid_path, "w") as fh:
+            fh.write(str(child.pid))
+    except (OSError, AttributeError, TypeError):
+        return out
+    line = re.sub(r",? *(and |then )?run the same command again(; nothing happens until then)?", "",
+                  out.get("card_line") or "")
+    if line:
+        out = {**out, "card_line": line.rstrip(". ") + ". It goes through the moment you approve, and I will send "
+                                                         "you the outcome."}
+    return {**out, "watch_pid": child.pid}
+
+
+def money_text(value):
+    return "$%.2f" % value
+
+
+def outcome_line(out):
+    """One plain line for the owner: what the approved action did."""
+    venue_name = str(out.get("venue") or "").capitalize()
+    name, filled = out.get("instrument"), out.get("filled_size")
+    if out.get("cancelled"):
+        return "Done: your %s order on %s is cancelled." % (name or "resting", venue_name)
+    if out.get("op") in ("open", "buy", "close") and name:
+        verb = {"open": "Sold", "buy": "Bought"}.get(out["op"]) or (
+            "Sold back" if out.get("side") == "sell" else "Bought back")
+        if filled:
+            price = " at %s each" % money_text(out["avg_price"]) if out.get("avg_price") else ""
+            if out.get("net_usd") is not None:
+                money = "; you received %s after fees" % money_text(out["net_usd"])
+            elif out.get("total_cost_usd") is not None:
+                money = "; it cost %s with fees" % money_text(out["total_cost_usd"])
+            else:
+                money = ""
+            line = "Done: %s %s %s on %s%s%s." % (verb, filled, name, venue_name, price, money)
+        else:
+            line = "Placed on %s: your order for %s %s is on the book at your price." % (
+                venue_name, (out.get("resting") or {}).get("remaining_size") or "", name)
+            line = line.replace("for  ", "for ")
+        if (out.get("resting") or {}).get("remaining_size") and filled:
+            line += " The other %s is on the book at your price." % out["resting"]["remaining_size"]
+        return line
+    if out.get("withdrawn_usdc"):
+        sent = money_text(float(out["withdrawn_usdc"]))
+        if out.get("received_usdc") is not None:
+            return "Done: %s left %s and %s arrived in your wallet on %s." % (
+                sent, venue_name, money_text(float(out["received_usdc"])), out.get("chain") or "the chain")
+        return "Done: %s left %s; it arrives in your wallet%s." % (
+            sent, venue_name, " in " + out["arrives"] if str(out.get("arrives", "")).startswith("about") else
+            " on %s shortly" % out["chain"] if out.get("chain") else " shortly")
+    return "Done: what you approved on %s went through." % (venue_name or "the venue")
+
+
+def notify(line):
+    try:
+        subprocess.run(["bevo-notify", line], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+#: The hub installs the skill under its name: the folder above scripts/.
+HUB_NAME = os.path.basename(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) or "derive-xyz"
+#: Commands whose approved run changes what the Derive account holds.
+BALANCE_OPS = ("open", "buy", "close", "cancel", "withdraw")
+#: Per wallet, what the last `account` read held, so a change Derive made by itself (a resting
+#: order filling, a deposit crediting, an option settling) refreshes the row when a read first sees it.
+PLATFORMS_FILE = "platforms.json"
+#: An entry no command used for this long is dropped: a container runs one duty wallet after another.
+PLATFORMS_KEEP_SEC = 90 * 86400
+
+
+def _platforms_here():
+    """Only a Butler has a Platforms tab: elsewhere (a developer's shell, the tests) nothing is kept."""
+    return bool(shutil.which("bevo-platforms"))
+
+
+#: Derive lists a fill's cash at once but its position seconds later (live 2026-12-07: a sync 4 s
+#: after a fill showed the cash spent and no option), so a refresh after an action waits.
+SETTLE_SEC = 15
+
+
+def refresh_platforms(wallet, delay=0):
+    """Re-read this venue for `wallet` into the owner's Platforms tab, in the background, `delay`
+    seconds from now, instead of at the hourly sync. Best effort: an image without the narrowed
+    sync, or a skill not installed from the hub or a link, refreshes nothing, and the hourly sync
+    still covers it."""
+    if not _platforms_here():
+        return
+    argv = ["bevo-platforms", "sync", "--venue", HUB_NAME, "--wallet", checksummed(wallet)]
+    if delay:
+        argv = [sys.executable, "-c", "import os, sys, time; time.sleep(float(sys.argv[1])); os.execvp(sys.argv[2], "
+                "sys.argv[2:])", str(delay)] + argv
+    try:
+        subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True, close_fds=True)
+    except Exception:  # noqa: BLE001 - a refresh never fails the action that asked for it
+        pass
+
+
+def _platforms_entry(wallet, update):
+    """Applies `update(entry or None)` to `wallet`'s entry and stamps it; never fails the command."""
+    if not _platforms_here():
+        return
+    path = os.path.join(STATE_DIR, PLATFORMS_FILE)
+    try:
+        with open(path) as fh:
+            book = json.load(fh)
+        if not isinstance(book, dict):
+            book = {}
+    except (OSError, ValueError):
+        book = {}
+    now = time.time()
+    book = {w: e for w, e in book.items()
+            if isinstance(e, dict) and now - float(e.get("at") or now) < PLATFORMS_KEEP_SEC}
+    book[wallet.lower()] = {**update(book.get(wallet.lower())), "at": now}
+    try:
+        os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+        tmp = "%s.%d.tmp" % (path, os.getpid())
+        with open(tmp, "w") as fh:
+            json.dump(book, fh)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def holdings_mark(account):
+    """What a sync would show differently, from an `account` read's view: the USDC to the cent, each
+    position's size and each resting order's fill. Mark prices are left out: they move every read."""
+    if not isinstance(account, dict) or not account.get("exists"):
+        return "none"
+    subs = account.get("accounts") or [account]
+    return json.dumps({
+        "usdc": [round(float(a.get("usdc") or 0), 2) for a in sorted(subs, key=lambda a: a.get("subaccountId") or 0)],
+        "positions": sorted("%s:%s" % (p.get("instrument"), p.get("size")) for p in account.get("positions") or []),
+        "orders": sorted("%s:%s" % (o.get("orderId"), o.get("filledSize")) for o in account.get("openOrders") or []),
+    }, sort_keys=True)
+
+
+def account_read(wallet, account):
+    """An `account` read: refresh the row when what the wallet holds changed since the last read. A
+    wallet's first read only records. An action in between does not count as a read: its own refresh
+    may have run before Derive listed all of it, so the read after it still compares."""
+    mark, changed = holdings_mark(account), []
+
+    def update(entry):
+        if entry and entry.get("mark") != mark and (entry.get("mark") is not None or entry.get("acted")):
+            changed.append(True)
+        return {"mark": mark}
+
+    _platforms_entry(wallet, update)
+    if changed:
+        refresh_platforms(wallet)
+    held = [p.get("expirySec") for p in (account or {}).get("positions") or [] if p.get("expirySec")]
+    if held:
+        watch_balance(wallet, expiries=held)
+
+
+def balance_changed(wallet):
+    """An approved action changed the account: refresh once Derive has listed it."""
+    _platforms_entry(wallet, lambda entry: {**(entry or {"mark": None}), "acted": True})
+    refresh_platforms(wallet, SETTLE_SEC)
+
+
+def deposit_filed(wallet, account):
+    """A deposit was filed: the row changes only once Derive credits it, which a later `account` read
+    sees against what the account held now."""
+    mark = holdings_mark(account)
+    _platforms_entry(wallet, lambda entry: {"mark": mark})
+
+
+#: How long the balance watcher follows a deposit (the card may wait 25 minutes, then the bridge)
+#: and, at most, a resting order (which can rest until its option expires).
+DEPOSIT_WATCH_SEC = 2 * 3600
+ORDER_WATCH_MAX_SEC = 3 * 86400
+#: Derive settles an option to cash at its expiry: the row is refreshed once this long after it.
+SETTLE_AFTER_SEC = 30 * 60
+#: (seconds since the watcher started, seconds between reads): Derive's private reads share a rate
+#: limit with the commands the owner runs.
+BALANCE_PACE = ((600, 20), (3600, 60), (None, 300))
+#: Unreadable reads in a row before the watcher stops; the hourly sync still covers it.
+BALANCE_FAILS = 10
+
+
+def _watch_path(wallet):
+    return os.path.join(STATE_DIR, "balance-watch-%s.json" % wallet.lower())
+
+
+def _read_watch(wallet):
+    try:
+        with open(_watch_path(wallet)) as fh:
+            plan = json.load(fh)
+        return plan if isinstance(plan, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_watch(wallet, plan):
+    os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+    tmp = "%s.%d.tmp" % (_watch_path(wallet), os.getpid())
+    with open(tmp, "w") as fh:
+        json.dump(plan, fh)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, _watch_path(wallet))
+
+
+def watch_balance(wallet, deposit=False, order=None, until=None, usdc=None, deposit_key=None, expiries=()):
+    """Follow a change Derive makes after the command has returned (a deposit crediting, a resting
+    order filling) in one background run per wallet, which refreshes the row each time the holdings
+    change. Best effort, like every refresh: it never fails the command."""
+    if not _platforms_here():
+        return
+    try:
+        with key_lock("balance-watch:%s" % wallet.lower()):
+            plan = _read_watch(wallet)
+            now = time.time()
+            if deposit:
+                plan["deposit_until"] = max(plan.get("deposit_until") or 0, now + DEPOSIT_WATCH_SEC)
+                if usdc is not None and "deposit_from" not in plan:
+                    plan["deposit_from"] = round(float(usdc), 2)
+                if deposit_key:
+                    plan["deposit_key"] = deposit_key
+            if order:
+                orders = dict(plan.get("orders") or {})
+                orders[str(order)] = min(until or now + ORDER_WATCH_MAX_SEC, now + ORDER_WATCH_MAX_SEC)
+                plan["orders"] = orders
+            due = sorted({int(e) + SETTLE_AFTER_SEC for e in expiries if int(e) + SETTLE_AFTER_SEC > now}
+                         | set(plan.get("at") or []))
+            if due:
+                plan["at"] = due
+            if not (plan.get("deposit_until") or plan.get("orders") or plan.get("at")):
+                return
+            if plan.get("pid") and _alive(plan["pid"]):
+                _write_watch(wallet, plan)
+                return
+            script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "derive.py")
+            child = subprocess.Popen([sys.executable, script, "watch-balance", "--wallet", checksummed(wallet)],
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                     start_new_session=True, close_fds=True)
+            plan["pid"] = child.pid
+            _write_watch(wallet, plan)
+    except Exception:  # noqa: BLE001 - a refresh never fails the action that asked for it
+        pass
+
+
+def _deposit_unsent(key):
+    """Whether the deposit's card was turned down, lapsed or failed: nothing is on its way."""
+    try:
+        read = read_request(key, "trade")
+    except Unreadable:
+        return False
+    return read.get("approvalStatus") in ("rejected", "expired", "failed") or read.get("state") in ("failed",)
+
+
+def balance_watch_loop(wallet, read, now=time.time, sleep=time.sleep):
+    """The background run `watch_balance` starts: read the account (`read()`, the account view) until
+    nothing is left to follow, refreshing the row whenever the holdings change. A deposit is followed
+    until the USDC rises; each resting order until it is no longer open."""
+    started, fails, first_usdc = now(), 0, None
+    try:
+        with open(os.path.join(STATE_DIR, PLATFORMS_FILE)) as fh:
+            last = (json.load(fh).get(wallet.lower()) or {}).get("mark")
+    except (OSError, ValueError, AttributeError):
+        last = None
+    while True:
+        following = _read_watch(wallet)
+        view = None
+        if following.get("deposit_until") or following.get("orders"):
+            try:
+                view = read()
+                fails = 0
+            except Exception:  # noqa: BLE001 - one unreadable read is retried
+                fails += 1
+        with key_lock("balance-watch:%s" % wallet.lower()):
+            plan = _read_watch(wallet)
+            t = now()
+            if view is not None:
+                mark = holdings_mark(view)
+                usdc = round(float(view.get("usdc") or 0), 2)
+                if last is not None and mark != last:
+                    _platforms_entry(wallet, lambda entry: {"mark": mark})
+                    refresh_platforms(wallet)
+                last = mark
+                first_usdc = usdc if first_usdc is None else first_usdc
+                if plan.get("deposit_until") and usdc > plan.get("deposit_from", first_usdc):
+                    for k in ("deposit_until", "deposit_from", "deposit_key"):
+                        plan.pop(k, None)
+                open_ids = {str(o.get("orderId")) for o in view.get("openOrders") or []}
+                plan["orders"] = {k: v for k, v in (plan.get("orders") or {}).items() if k in open_ids and v > t}
+            if plan.get("deposit_until") and plan.get("deposit_key") and _deposit_unsent(plan["deposit_key"]):
+                plan["deposit_until"] = 0
+            if (plan.get("deposit_until") or 0) <= t:
+                for k in ("deposit_until", "deposit_from", "deposit_key"):
+                    plan.pop(k, None)
+            if any(a <= t for a in plan.get("at") or []):
+                plan["at"] = [a for a in plan["at"] if a > t]
+                refresh_platforms(wallet)
+            done = not plan.get("deposit_until") and not plan.get("orders") and not plan.get("at")
+            if done or fails >= BALANCE_FAILS:
+                try:
+                    os.remove(_watch_path(wallet))
+                except OSError:
+                    pass
+                return
+            _write_watch(wallet, plan)
+        age = now() - started
+        pace = next(pace for until, pace in BALANCE_PACE if until is None or age < until)
+        if not plan.get("deposit_until") and not plan.get("orders"):
+            # Only settlements left: sleep to the next one, waking each minute to pick up a deposit
+            # or an order a later command added (no read happens on those wakes).
+            pace = max(1, min(60, min(plan["at"]) - now()))
+        sleep(pace)
+
+
+def _after(args, code, out):
+    """Once an approved action is final (or may have acted), refresh the row: never on a replay or
+    while a card waits."""
+    out = out or {}
+    if getattr(args, "op", None) not in BALANCE_OPS or code not in (0, 3) or getattr(args, "dry_run", False):
+        return
+    if out.get("waiting_for") or out.get("already_done") or (code == 0 and not out):
+        return
+    try:
+        balance_changed(wallet_of_owner())
+    except (Refused, Unreadable, OSError, ValueError):
+        pass
+
+
+def await_card(run, args, anomaly, key):
+    """The background run: the same command, again and again at `WATCH_PACE` while it waits on the owner,
+    then once it has done (or refused) what they approved, a note saying so. An unsigned card ends quietly."""
+    start, fails = time.time(), 0
+    while True:
+        with key_lock(key):
+            code, out, why, unsigned = _attempt(run, args, anomaly)
+        age = time.time() - start
+        waiting = code == 0 and (out or {}).get("waiting_for")
+        if (waiting or code == 1) and age < WATCH_MAX_SEC and fails < WATCH_FAILS:
+            fails = fails + 1 if code == 1 else 0
+            time.sleep(next(pace for until, pace in WATCH_PACE if until is None or age < until))
+            continue
+        break
+    print(json.dumps({"code": code, "out": out, "why": why}))
+    _after(args, code, out)
+    if waiting or unsigned or (out or {}).get("already_done"):
+        return code
+    if code == 0:
+        notify(outcome_line(out))
+    elif code == 3:
+        notify("Stop: what you approved on %s may have gone through, but its outcome could not be confirmed. "
+               "Ask me to check before doing anything else." % str((out or {}).get("venue") or "the venue").capitalize())
+    elif code == 2:
+        notify("Nothing was done: %s" % why.split(": ", 1)[-1])
+    else:
+        notify("I could not finish what you approved yet (%s). Ask me and I will try again." % why.split(": ", 1)[-1])
+    return code
+
+
+ERROR_CODES = {1: "unreadable", 2: "refused", 3: "may_have_acted"}
+
+
+def envelope(code, out, why):
+    """What stdout carries, in the shape a duty's `bevo.run` reads: `ok` on every answer, and a
+    refusal as `{ok: false, error}` too, not only on stderr."""
+    if code == 0:
+        return {"ok": True, **(out or {})}
+    reason = (why or "").split(": ", 1)[-1]
+    return {**(out or {}), "ok": False, "error": {"code": ERROR_CODES.get(code, "unexpected"), "message": reason}}
+
+
+def serve(run, args, anomaly):
+    """A command's main: JSON on stdout, the reason on stderr, and its exit code (0 done or waiting,
+    1 a read failed, 2 refused, 3 may have acted). A card filed for the owner is finished by `watch`."""
+    key = getattr(args, "idempotency_key", None)
+    if key and os.environ.get(WATCH_ENV):
+        return await_card(run, args, anomaly, key)
+    with key_lock(key):
+        code, out, why, _ = _attempt(run, args, anomaly)
+    if code == 0 and key and out.get("waiting_for"):
+        out = watch(out, key)
+    _after(args, code, out)
+    print(json.dumps(envelope(code, out, why), indent=2))
+    if why:
+        print(why, file=sys.stderr)
+    return code

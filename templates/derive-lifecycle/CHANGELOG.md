@@ -1,0 +1,15 @@
+# Changelog
+
+A template takes its skill's version (`derive-lifecycle@<derive-xyz version>`).
+
+## derive-xyz 0.1.0
+
+- **From options-trading's `options-lifecycle@13`, Derive only.** Paradex and Rysk are gone,
+  along with Rysk's paid-out outcome. Reads go through the derive-xyz skill's `derive.py`
+  (`account --full`, `ticker`, `settlement`) in `DERIVE_SCRIPTS`, or
+  `DERIVE_SCRIPTS` when given.
+- **Butler wallets are found by their Derive Platforms row**, which the skill's portfolio
+  sync writes, in place of the `serverKept` rows options-account wrote. The main wallet's own
+  row is not read twice.
+- An account Butler holds no trading key for answers `action: setup` and is unread: nothing
+  changes, as with `needs_login` before.

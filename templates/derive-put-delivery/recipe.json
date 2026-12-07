@@ -1,0 +1,100 @@
+{
+  "id": "derive-put-delivery",
+  "description": "Watch one sold Derive put to expiry and, if it is assigned, buy the asset it agreed to buy.",
+  "keywords": [
+    "assigned",
+    "buy the dip",
+    "cash secured put",
+    "delivery",
+    "derive",
+    "derive options",
+    "expiry",
+    "own the asset",
+    "put option",
+    "settlement",
+    "yield note"
+  ],
+  "triggers": [
+    "timer"
+  ],
+  "keys": [
+    "note:<duty>:deliver"
+  ],
+  "params": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "DERIVE_SCRIPTS",
+      "INSTRUMENT",
+      "UNDERLYING",
+      "TOKEN_ID",
+      "STRIKE",
+      "SIZE",
+      "PREMIUM_USD",
+      "COLLATERAL_USD"
+    ],
+    "properties": {
+      "INSTRUMENT": {
+        "type": "string",
+        "description": "Derive's own name for the put, exactly as it was filled, such as ETH-20261030-2450-P. The expiry is read back out of this, so it must match the fill.",
+        "minLength": 8,
+        "maxLength": 64
+      },
+      "UNDERLYING": {
+        "type": "string",
+        "description": "The asset ticker, the prefix of INSTRUMENT: ETH, BTC or any other currency Derive lists options on. Used for the settlement read.",
+        "minLength": 2,
+        "maxLength": 12
+      },
+      "TOKEN_ID": {
+        "type": "string",
+        "minLength": 8,
+        "maxLength": 80,
+        "description": "The token the delivery buy trades, pinned from the /token-search row for UNDERLYING when the duty is filed: native:<chainId> for a chain's coin (ETH on Base is native:8453), <address>:<chainId> for a token such as cbBTC."
+      },
+      "STRIKE": {
+        "type": "number",
+        "description": "The price the owner agreed to buy at.",
+        "minimum": 1e-08
+      },
+      "SIZE": {
+        "type": "number",
+        "description": "Contracts sold, in units of the underlying.",
+        "minimum": 1e-08
+      },
+      "PREMIUM_USD": {
+        "type": "number",
+        "minimum": 0,
+        "description": "What the owner kept at open, net of Derive's fee (the open's net_usd). Quoted back at expiry."
+      },
+      "COLLATERAL_USD": {
+        "type": "number",
+        "minimum": 0,
+        "description": "USDC locked behind the put, as the open reported it (collateral). The most an assigned buy can cost, so the pocket is sized from it."
+      },
+      "HEADS_UP_HOURS": {
+        "type": "number",
+        "minimum": 1,
+        "maximum": 168,
+        "default": 24,
+        "description": "How long before expiry to send the heads-up. Sent once."
+      },
+      "DERIVE_SCRIPTS": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Full path of the derive-xyz skill's scripts folder: what `echo \"${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts\"` prints in the chat that files it (a duty's HOME is its run directory)."
+      }
+    }
+  },
+  "status": {
+    "starting": "First check {next}",
+    "days": "Settles in {days} days · next check {next}",
+    "hours": "Settles in {hours} hours · next check {next}",
+    "unseen": "Position not found · next check {next}",
+    "settling": "Waiting for settlement · next check {next}",
+    "closed": "Bought back before expiry",
+    "paused": "Paused: the settings need fixing",
+    "done": "Settled at ${price}",
+    "soon": "Settles within 2 hours · next check {next}"
+  }
+}

@@ -1,0 +1,152 @@
+# The Derive account: checking it and withdrawing from it
+
+## Where the numbers come from
+
+`account` (step 1) is the only source of the Derive account, read straight from Derive
+under the trading key in Butler's vault. Each Derive position carries the `subaccountId` of
+the account holding it, so `accounts` lists only each account's own figures. Read it fresh
+for every check and before every withdrawal; never reuse an earlier turn's figures.
+
+`action: setup` means Derive holds an account for this wallet but Butler has no trading
+key for it yet, so nothing was read: say so. The key is set up with their first trade, or
+`setup` on their yes. A wallet with no Derive account at all needs
+no key: `account.exists` is `false`.
+
+`bevo-read assets` knows nothing about Derive. Its `perps` block, `futuresUsd` and
+`hlAccountUsd` are the owner's **Hyperliquid** account, and its `cashUsd` is spendable
+cash in their wallet. A `perps.accountValueUsd` of 0 says nothing about Derive. Read it
+only to see what a deposit can draw on (step 4).
+
+An account that could not be read carries `error` (its line says "This is NOT an empty
+account"), and exits 1: say Butler cannot see Derive now. Never fall back to `bevo-read
+assets`, and never report an unreadable account as empty.
+
+## The fields
+
+| Field | Meaning |
+| --- | --- |
+| `account.exists` | `false`: no Derive account yet. The first deposit creates it. |
+| `account.usdc` | All USDC on Derive, across every account below: free plus locked. |
+| `account.lockedForPutsUsd` | USDC backing sold puts. It cannot leave until the put settles or is bought back. |
+| `account.freeForNewPutsUsd` | **Free USDC**, across every account: what can be withdrawn, or spent on a new sell or buy. |
+| `account.accounts` | Each Derive account on its own (below): `universe`, `usdc`, `freeForNewPutsUsd`, and its positions (the ones whose `subaccountId` is its own). Only for a question about one of them; answer totals from the fields above. |
+| `account.positions` | One row per open option, from every account. `size` positive = bought, negative = sold, in the asset: 0.16 is 0.16 ETH (`sizeUnit`; `contractSize` is 1: one contract is 1 ETH). |
+| `positions[].summary` | The position in one owner-ready line: size, strike, expiry and how long is left, what it cost, its worth at mark, up or down. Relay it as written. |
+| `positions[].valueUsd`, `costUsd`, `pnlUsd` | Worth at mark, what it cost (or received, if sold), and up (positive) or down. |
+| `positions[].markPerUnitUsd`, `entryPricePerUnitUsd` | Prices **per 1 ETH**, never what the position is worth: that is `valueUsd`. |
+| `positions[].expiresIn` | "in 10 days": never work a date out yourself. |
+| `account.openOrders` | Resting orders (`references/resting.md`): `orderId`, `side`, `size`, `limitPricePerUnitUsd`, `filledSize`. What they hold back is out of `freeForNewPutsUsd` already. |
+| `ethereum.usdc` | USDC already in the owner's wallet on Ethereum, such as a withdrawal that has arrived. |
+
+## A check
+
+Answer from the fields above and stop: free USDC first, then each position's `summary`,
+as written. Asked whether they are up or down: each position's `pnlUsd` as written; that
+is at mark, while a close quote says what selling back now would fetch, a different
+question. Never work out a value, cost, profit or date yourself; each is a field.
+
+Every figure comes from this turn's read, never from your memory or profile. A stored
+note that disagrees with the read, such as a size or a unit conversion, is wrong: answer
+from the read and correct the note.
+
+A position is not cash. A bought option turns into USDC only when it is sold back (Close)
+or settles in the money; a sold put's collateral frees up only when it settles or is
+bought back.
+
+## More than one Derive account
+
+Derive keeps its markets in separate groups ("risk universes"), and an account trades only
+its own group. Deposits land in **PRIME**. Which group an option needs is Derive's call,
+and the card names the account under `Account`: say the name it gives, never one from
+memory.
+
+The trade script handles this itself once the owner approves, never you:
+
+- If that account holds less free USDC than the trade needs, `derive.py` moves **only
+  the gap** into it from their other Derive accounts, largest first, then trades. The
+  first time, it opens the account. The card says so under `Moves first` ("up to $N"),
+  and it never moves more than that.
+- What is left over stays where it is; the next trade, or a withdrawal, moves it again.
+  So free USDC is the total across accounts: never ask the owner to move it, and never
+  deposit just because one account is short while the total covers the trade.
+- The fill's `moved_first` (`usd`, `created_subaccount`, `account`) says what moved and
+  whether it opened one. Tell the owner.
+- A move that has not shown up within a minute trades nothing; the reason says the USDC
+  is still theirs. Re-read the account before anything else.
+
+## The Platforms row
+
+The wallet page shows Derive as one row on its Platforms tab, written by Butler's own
+hourly sync from `scripts/portfolio.py`, never by the model: no `bevo-platforms set`. After
+a trade, deposit or withdrawal the row can lag; a row behind this turn's read is that
+delay, not a discrepancy: answer from the read.
+
+## A withdrawal
+
+"Withdraw my free USDC" means out of Derive, to the owner's wallet. It is `derive.py
+withdraw` (step 8), never an `acp trade` from the wallet to the owner's own address: that
+moves nothing and still costs a fee.
+
+- The amount is at most this turn's `freeForNewPutsUsd` (the total across accounts; the
+  script gathers it into one before paying out, `Gathers first` on the card), rounded
+  down to the cent. "All of it" is that figure. More is refused with what is free:
+  nothing is filed.
+- The first run files two cards from the owner's own wallet: a Derive login and the
+  withdrawal itself. Both within 15 minutes; it withdraws once, the moment both are signed, and
+  sends the owner a note.
+- It pays to the owner's wallet on **Ethereum** in about 15 to 30 minutes, less Derive's
+  fee, capped at $1 and about $1 whatever the size (seen: $2 withdrawn, $0.99986
+  arrived). Say that before filing: on a small amount the fee is most of it.
+- Bringing it to Base is the `:home` card, filed once it shows in `ethereum.usdc`, for the
+  amount that arrived. Under $2 arrived, file no `:home`: the trade refuses less, so the
+  USDC stays in their Ethereum wallet; say so. The trade also has its own fee
+  (`references/venue.md`); if it refuses an amount, give the reason as written.
+
+## A duty's own wallet
+
+A duty that trades (an order manager, or one from `references/duty.md`) always trades from
+a wallet of its own, and keeps its money in that wallet's Derive account, apart
+from the main one. "Bring my
+duty's money home" is these steps, never `:home`, and works whether the duty runs or not.
+`<ADDRESS>` is that wallet's address (`bevo-wallet list`, by its label):
+
+1. **Read it:** `account --wallet <ADDRESS>`. Free is `freeForNewPutsUsd`.
+2. **Still running:** stop it first (`STOP` for an order manager, else pause it), or its
+   code may deposit what lands straight back.
+3. **An order resting:** `cancel --order <id> --wallet <ADDRESS>
+   --idempotency-key <KEY>:cancel`, a card. Money backing an open position stays until
+   it is closed or settles.
+4. **Withdraw:** `withdraw --all --wallet <ADDRESS>
+   --idempotency-key <KEY>:withdraw`, its cards: all its free USDC, to the last cent and
+   below, so nothing is left to show as a Platforms row. It lands in **the
+   duty's wallet** on Ethereum, not the owner's, less Derive's fee: about $1 a withdrawal, whatever the size. Say so first.
+5. **Home, once it has landed** (about 15 to 30 minutes on Derive):
+   `bevo-wallet withdraw --wallet <LABEL> --all --idempotency-key <KEY>:home`, a card,
+   into the main wallet. `holds nothing to withdraw` means it has not landed yet: wait
+   and try again, never call it done.
+6. `duty_delete`, if they asked for it. Deleting a duty also closes its Derive account
+   out by itself (`scripts/venue.py`): resting orders cancelled and free USDC withdrawn to
+   the duty's wallet. An open option is never sold at the market there; it settles to
+   cash at expiry, and the delete says it is still held.
+
+A duty built with `--withdraw-on-finish` does all of this itself on `STOP`
+(`references/duty.md` § Stopping it).
+
+## Say to the owner
+
+Check: "On Derive you have $1.62 free USDC. Bought 0.16 ETH of the $2,700 call expiring 23
+Oct 2026 (in 10 days), paid $5.49, worth $3.31 at mark, down $2.18; …"
+
+Nothing free: "All $250 on Derive is backing your ETH put until it settles on 30 October.
+Buying it back would free it now."
+
+Moved first: "To buy the SOL call, $45 moved from your main Derive account into a new SOL
+account. Bought 0.5 SOL-20261106-116-C for $5.63."
+
+A duty's wallet: "Taking $<amount> out of Derive into the order's own wallet first: Derive
+keeps about $1 of it, and it lands in 15 to 30 minutes. Then a second card sends it to
+your main wallet."
+
+Withdraw: "Withdrawing $<amount> from Derive: two cards, a Derive login and the
+withdrawal. It reaches your wallet on Ethereum in about 15 to 30 minutes, less Derive's
+fee of about $1, which is most of a small amount."

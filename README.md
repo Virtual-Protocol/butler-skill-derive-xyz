@@ -1,0 +1,247 @@
+# derive-xyz
+
+The `derive-xyz` skill for [Butler](https://github.com/Virtual-Protocol/butler-skills):
+options on [Derive](https://www.derive.xyz) (sell a cash-secured put for income, buy a
+call or a put, close early, rest an order at the owner's price, deposit, check and
+withdraw), and duties that trade options by themselves. This README is for the people
+maintaining the repo. A butler receives `SKILL.md`, `references/**/*.md`,
+`scripts/**/*.py` and `scripts/**/*.mjs`.
+
+- **Version:** 0.1.0 (`SKILL.md`). What changed in each release: `CHANGELOG.md`.
+- **Registry name:** `derive-xyz`. Not listed in the hub's `skills.json` yet.
+- **Split from** `options-trading` 2.19.0, which served Derive, Paradex and Rysk from one
+  skill. Paradex and Rysk become `paradex-trade` and `rysk-finance`. This skill fires only
+  when the owner names Derive.
+
+## Where things live
+
+This skill talks to Derive's API (`api.derive.xyz/v3`) itself. **Butler's server holds no
+Derive code.** Every Derive detail (quotes, the account read, the trading key, orders,
+RFQs, subaccount transfers, withdrawals) is `scripts/derive.py <command>`. The rails it
+uses are generic:
+
+| Rail | Used for |
+| --- | --- |
+| `bevo-read assets`, `request` | their USDC per chain, a card's outcome |
+| `acp trade` | the deposit (to the account's own deposit address on Ethereum), and home to Base after a withdrawal |
+| `acp wallet sign-message` | the wallet's Derive login (a key's registration and every withdrawal) |
+| `bevo-wallet sign-typed-data` | the owner's approval card for every trade, cancel and withdrawal (`VenueAction`), the trading key's registration, and the Derive withdrawal itself |
+| `bevo-wallet signer` | which wallet signs here |
+| The Butler's vault (`BEVO_SIGNER`'s `getSecret` / `updateSecret`) | the trading key: one venue credential per wallet, `derive.<wallet>` |
+
+The skills contract says a signing skill should not need `acp`; this one declares it, as
+`aster-dex`, `ondoperps-xyz` and `outcome-xyz` do, for the deposit and the login.
+
+## The trading key
+
+Derive accepts orders signed by a session key the wallet registers. The skill holds one
+per wallet, made by `derive.py setup` (or the first trade): an `acp wallet sign-message`
+login card and a `bevo-wallet sign-typed-data` card that registers the key with scopes 6,
+10, 12 and 13 (order book and RFQ for options, transfers between the wallet's own
+subaccounts) plus `account_info`. **It cannot withdraw**: a withdrawal is a fresh login
+and a Derive action signed by the wallet itself.
+
+The key lives in the vault item `derive.<wallet>`, labelled `Derive trading key (trading
+wallet)` or `(duty wallet)`. `scripts/session.mjs` is the only code that touches it; it
+answers on a descriptor `rail.py` opens, never on stdout, so the model cannot print the
+key by running it. A key `options-trading` left in
+`~/.options-trading/derive-trade-<wallet>.json` is moved into the vault the first time it
+is read, and the file deleted.
+
+| If this leaks | It can |
+| --- | --- |
+| The trading key (until it expires or is revoked) | trade options and move USDC between the wallet's own subaccounts; never withdraw |
+
+A read never files a card. A wallet whose Derive account exists but whose key is not in
+the vault reads as `action: setup`; one with no Derive account at all reads as
+`exists: false`, keyless.
+
+## The approval card
+
+Every trade, cancel and withdrawal is two runs of one command. Run 1 reads the account,
+works out the exact order and files a `bevo-wallet sign-typed-data` card of it:
+
+- domain `derive.xyz`, version 1, chain 8453, `verifyingContract` `0x` + 32 zeros +
+  `64657269` (`deri`: a tag naming the skill, not a contract);
+- primary type `VenueAction`: `summary` (the action), up to eight rows as named string
+  fields, and the binding fields `key`, `detailsHash` (keccak of the rows and the exact
+  order payload) and `deadline` (25 minutes).
+
+Run 2, once the owner's signature over exactly those fields verifies, signs the order with
+the trading key and prints the fill. A watcher started by run 1 does run 2 the moment the
+card is signed. In a duty, `--auto-execute` files the card from the duty's own wallet,
+which signs at once.
+
+## Duties
+
+Templates, each a complete folder in `templates/` (`recipe.json`, `duty.py`,
+`README.md`, `CHANGELOG.md`, `tests/`). A template's version is the skill's. Each takes
+`DERIVE_SCRIPTS`, the skill's scripts folder, since a duty's HOME is its run directory.
+
+- **`derive-lifecycle`:** one per owner, filed unasked after the first confirmed trade.
+  Watches every option held in the main wallet's and every Butler wallet's Derive
+  accounts: a heads-up the day before expiry and the outcome once it settles. Runs no
+  money command, so it asks for no spending limit. A duty wallet is found from its Derive
+  platforms row, so a new one is watched after the next portfolio sync.
+- **`derive-put-delivery`:** one per sold put whose owner asked, before the open, to end
+  up owning the asset; buys it with `acp trade` if assigned. Separate so the lifecycle
+  duty stays free of money commands.
+- **`derive-order-manager`:** works one order for a better price than the book from the
+  duty's own wallet (`references/order-manager.md`). Its settings are a quote's
+  `worked.params`.
+
+A duty that trades on a rule (`references/duty.md`) is built by `scripts/make_duty.py`
+from `scripts/duty_program.py`, with the rule between its marks; `--preset auto-roll`
+sells a put a week.
+
+**Deleting a duty** closes its Derive account out through `metadata.butler.venue`
+(`scripts/venue.py`, virtuals-agent `docs/skills-contract.md`):
+
+- `precheck` reports free USDC, each option (never closable there), resting orders and
+  what they hold back. A balance no larger than Derive's $1 withdrawal fee is a `held`
+  row. A wallet with no Derive account is empty; one whose key is not in the vault is
+  unreadable, never empty.
+- `withdraw` cancels every resting order and withdraws the free USDC to the duty's own
+  wallet on Ethereum with `derive.py withdraw --all` (USDC's 6 decimals, no sub-cent dust),
+  reported `pending`. **It never sells an option at the market**, with
+  `--all` or without: each is `kept`, and settles to cash at expiry for a later run to
+  withdraw. It runs only for the wallet the Butler pinned (`BEVO_SIGNER_ADDRESS`).
+
+## The platforms row
+
+`scripts/portfolio.py` answers Butler's hourly sync (`portfolio/v1`): the wallet's Derive
+worth, one position per option (`subaccount:instrument`) and each resting order. It
+never files a card or writes the vault: no key is `NO_CREDENTIAL`, no account is
+`not_used`. It replaces the `options-account` duty, whose alert on a resting order left
+behind the market is gone. `icon` is `assets/icon.png`, Derive's mark on an opaque tile.
+
+The row is refreshed between hourly syncs (`bevo-platforms sync --venue derive-xyz
+--wallet <wallet>`, in the background, never failing the command):
+
+- when an approved `open`, `buy`, `close`, `cancel` or `withdraw` is carried out (or may
+  have been: exit 3), whether by the run the owner asked for or the background run that
+  finishes their card. Never on a replay of a key that already ran.
+- when an `account` read (chat, or a duty's every run) first sees the wallet hold something
+  different from the last read: USDC to the cent, a position's size, a resting order's fill.
+  That covers what Derive does by itself: a deposit crediting, a resting order filling, an
+  option settling at expiry. Mark prices are not compared. A wallet's first read, and the
+  first read after one of the refreshes above, only record.
+
+What each wallet held is kept in `$DERIVE_XYZ_HOME/platforms.json`, an entry dropped after 90
+days unused. Outside a Butler (no `bevo-platforms` on `PATH`) nothing is kept or run.
+
+## Open before release
+
+- `bevo-wallet sign-typed-data` from chat and `acp wallet sign-message` must be released
+  on every butler that installs this skill.
+- An options ask that names no venue: this skill runs nothing and asks which venue; no skill
+  takes it by default.
+- Card summaries are English only; `options-trading`'s Korean and Chinese lines were not
+  carried over.
+- **Needs a Butler server from 2026-12-07 or later**, which signs a skill's typed data with long
+  `bytes` fields (Derive's `Action`: the trading key's registration and every withdrawal) and
+  takes this skill's Platforms rows for derive.xyz once its venue-sync switch is on, retiring
+  the rows the server and `options-trading` wrote before.
+- A duty's own wallet deposits with `acp trade --recipient` (Derive's deposit address); the
+  dApp SOP (rule 5) says such a trade files a card even from a duty's own wallet unless the
+  owner locked that recipient. Not yet checked with a live duty.
+- Ran live 2026-12-07 on a test owner's main wallet: `setup`, `account`, `quote`, `buy`,
+  `close`, resting orders and `cancel`, RFQ buy and sell-back (each finished by the background
+  run once the card was approved), `deposit`, `withdraw --all`, `venue.py precheck`, and the
+  Platforms sync and refreshes. Not yet run live: duties on their own wallets.
+
+## Safety model
+
+- **The model never picks a number.** It passes an intent to the helper and offers only
+  the fields of a quote that is `tradeable: true`. A refused quote's `reasons` are told
+  as written.
+- **Four checks before anything is filed** (`SKILL.md`): the owner chose it, they hold
+  what they are closing, they said yes to the dollar figure, and the quote was taken
+  after their last answer.
+- **One idempotency key per trade**: the same key never trades twice. Exit 3 or an
+  unclear answer is never re-run: read the account.
+- **Full collateral.** A put's size is what the collateral fully covers.
+
+A quote sorts what stands in a trade's way three ways: venue limits (`reasons`), which
+nothing waives; safeguards (`safeguards`, `waivable: true`), held until the owner's yes
+and re-quoted with `--waive <ids>`; and warnings, said as written.
+
+| Check | Warns past | Safeguard past | Side |
+| --- | --- | --- | --- |
+| spread (`1 - bid/mark`, `ask/mark - 1`) | 10% | 20% (`spread`) | sell, buy |
+| fees / premium | 15% | 30% (`fees`) | sell, buy |
+| premium | under $1 | - | sell |
+| depth < size | yes | - | all |
+
+## Measurements
+
+Derive v3 mainnet, October to November 2026. Re-measure before relying on a spread or a
+depth; nothing a butler reads states these figures except the $11 minimum deposit.
+
+- **Fees:** $0.50 + min(0.03% of index notional, 12.5% of mark value) per order. The
+  Virtuals platform fee goes as Derive's `extra_fee` (`PLATFORM_FEE_RATE`, 0 for now).
+- **Minimums:** ETH 0.1 contracts on a 0.01 step, BTC 0.01 on 0.00001.
+- **Funding:** $11 minimum deposit (Derive keeps one arriving under $10), credited about
+  2 minutes after it is mined. A withdrawal takes 15 to 30 minutes, less a fee capped at
+  $1; the `:home` trade has a $2 minimum.
+- **Reference fixture:** `ETH-20261030-2300-P` (bid 26.7, mark 28.6, index 2578.7) sells
+  2.17 contracts on $5,000 for $57.94 gross, $2.18 fee, $55.76 net, about 17.8% a year.
+
+## Testing
+
+```sh
+python3 scripts/derive.py chain
+python3 scripts/derive.py screen --collateral 5000
+python3 scripts/derive.py quote --product cash_secured_put --underlying ETH --collateral 5000
+python3 scripts/derive.py quote --side buy --product call --underlying ETH --budget 200
+python3 scripts/derive.py quote --side close --instrument ETH-20261127-2600-C --size 1
+python3 scripts/derive.py ticker ETH-20261127-2600-C
+```
+
+Run `account`, `portfolio.py` or `venue.py` only in a fake home (`HOME=$(mktemp -d)`):
+a first read moves a legacy key into the vault.
+
+```sh
+python3 -m unittest discover -s tests
+for t in templates/*/; do python3 -m unittest discover -s "$t/tests"; done
+curl -sSLO https://virtual-protocol.github.io/butler-skills/tools/validate.py
+python3 validate.py --standalone .
+```
+
+`SKILL.md`'s body is capped at 12,000 characters and its description at 200. A template
+`README.md` is loaded into the model's context on every `recipe_show`; keep it under
+4,096 bytes.
+
+## Releasing
+
+1. Bump `version` in `SKILL.md` and add the `CHANGELOG.md` entry. Templates take it.
+2. Merge to `main` and tag `vX.Y.Z`. A published `name@version` is immutable.
+3. In `butler-skills`, point `skills.json` (`derive-xyz`) at the new tag.
+
+## Layout
+
+```
+SKILL.md                    the procedure a butler follows
+references/
+  account.md                the account read, subaccounts, withdrawals, a duty's wallet
+  selling.md, buying.md     what to say and ask for each kind of trade
+  resting.md                a resting order at the owner's price, and cancelling it
+  rfq.md                    an RFQ to the market makers, when the owner asks for one
+  duty.md                   a duty whose own code trades
+  order-manager.md          an order worked for a better price
+  helper.md                 the helper's commands, lines and fields
+  venue.md                  Derive's facts, deposit and withdrawal
+scripts/
+  derive.py                 the one entry point: reads, setup, deposit, orders, withdraw
+  quote.py, market.py       quotes and market reads (run through derive.py)
+  account.py                the account read
+  rail.py                   the trading key, the vault, the approval card, deposits
+  session.mjs               the only code that touches the vault item
+  portfolio.py              the hourly platforms sync
+  venue.py                  a duty wallet's teardown
+  make_duty.py, duty_program.py   a duty that trades on a rule
+templates/
+  derive-lifecycle/         watch every option held to its outcome
+  derive-put-delivery/      watch one sold put, buying the asset if assigned
+  derive-order-manager/     work one order for a better price
+```

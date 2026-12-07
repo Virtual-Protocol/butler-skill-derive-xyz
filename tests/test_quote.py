@@ -1,0 +1,331 @@
+"""`scripts/quote.py`, offline: a poor price warns, a very poor one is a safeguard the owner may
+waive, only the venue's own limits refuse outright, and every Derive quote carries the
+Virtuals platform fee the skill sets (derive.py PLATFORM_FEE_RATE).
+"""
+import contextlib
+import io
+import json
+import pathlib
+import sys
+import time
+import types
+import unittest
+from unittest import mock
+
+SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / "scripts"
+
+
+def helper(name):
+    mod = types.ModuleType(name)
+    path = SCRIPTS / ("%s.py" % name)
+    mod.__file__ = str(path)
+    exec(compile(path.read_text(), str(path), "exec"), mod.__dict__)
+    return mod
+
+
+def inst(name, strike, minimum, step):
+    return {"instrument_name": name, "minimum_amount": minimum, "amount_step": step,
+            "base_fee": "0.5", "taker_fee_rate": "0.0003", "mark_price_fee_rate_cap": "0.125",
+            "option_details": {"strike": strike, "expiry": 0, "option_type": "P"}}
+
+
+def ticker(index, bid, bid_sz, ask, ask_sz, mark):
+    return {"I": index, "b": bid, "B": bid_sz, "a": ask, "A": ask_sz, "M": mark,
+            "option_pricing": {"bi": 0.7, "ai": 0.8, "i": 0.75, "d": -0.2}}
+
+
+NVDA_150 = (inst("NVDA-20261125-150-P", 150, 1, 1), ticker(161.16, 2.74, 14, 3.84, 36, 3.26))
+
+
+class DeriveQuoteTest(unittest.TestCase):
+    def setUp(self):
+        self.q = helper("quote")
+        self.expiry = int(time.time()) + 30 * 86400
+
+    def chain(self, i, t):
+        self.q.load_chain = lambda *a, **k: (self.expiry, [i], {i["instrument_name"]: t})
+
+    def test_a_bid_thinner_than_the_note_only_warns(self):
+        # BTC, 2026-11-11: the best bid fell to 0.01 under a 0.01538 note at the same price.
+        self.chain(inst("BTC-20261225-65000-P", 65000, 0.01, 0.00001),
+                   ticker(73609, 999, 0.01, 1100, 2, 1034))
+        q = self.q.build_quote("cash_secured_put", "BTC", 1000, strike=65000)
+        self.assertTrue(q["tradeable"])
+        self.assertEqual((q["reasons"], q["safeguards"]), ([], []))
+        self.assertIn("the best bid is only 0.01 contracts and this note is 0.01538 - "
+                      "it may fill part-way", q["warnings"])
+
+    def test_a_thin_or_wide_book_carries_the_rfq_offer(self):
+        self.chain(inst("BTC-20261225-65000-P", 65000, 0.01, 0.00001),
+                   ticker(73609, 999, 0.01, 1100, 2, 1034))
+        thin = self.q.offer_rfq(self.q.build_quote("cash_secured_put", "BTC", 1000, strike=65000))
+        self.assertEqual(thin["rfq_offer"], self.q.RFQ_OFFER)
+        self.chain(inst("ZEC-20261127-900-P", 900, 1, 0.1), ticker(975.1, 47.6, 42.1, 70, 5, 57.2))
+        wide = self.q.offer_rfq(self.q.build_quote("cash_secured_put", "ZEC", 1000, strike=900))
+        self.assertIn("rfq_offer", wide)
+        self.chain(inst("ZEC-20261204-800-P", 800, 1, 0.1), ticker(975, 72, 40, 110, 5, 100))
+        held = self.q.offer_rfq(self.q.build_quote("cash_secured_put", "ZEC", 1600, strike=800))
+        self.assertTrue(held["waivable"])
+        self.assertIn("rfq_offer", held)
+
+    def test_no_rfq_offer_for_a_clean_quote_the_smallest_order_or_a_refusal(self):
+        # Fees alone are not a reason to ask the makers.
+        self.chain(*NVDA_150)
+        fees = self.q.offer_rfq(self.q.build_quote("cash_secured_put", "NVDA", 296, strike=150))
+        self.assertTrue(fees["warnings"])
+        self.assertNotIn("rfq_offer", fees)
+        self.chain(inst("ETH-20261225-1500-P", 1500, 0.1, 0.01), ticker(1750, 40, 50, 41, 50, 40.5))
+        clean = self.q.offer_rfq(self.q.build_quote("cash_secured_put", "ETH", 3000, strike=1500))
+        self.assertEqual((clean["warnings"], clean["safeguards"]), ([], []))
+        self.assertNotIn("rfq_offer", clean)
+        # One contract of a wide market: the smallest order, which makers may not quote.
+        self.chain(inst("ZEC-20261127-900-P", 900, 1, 0.1), ticker(975.1, 47.6, 42.1, 70, 5, 57.2))
+        smallest = self.q.offer_rfq(self.q.build_quote("cash_secured_put", "ZEC", 900, strike=900))
+        self.assertEqual(smallest["size"], smallest["min_size"])
+        self.assertTrue(any("wide" in w for w in smallest["warnings"]))
+        self.assertNotIn("rfq_offer", smallest)
+        self.chain(inst("ZEC-20261127-900-P", 900, 1, 0.1), ticker(975.1, 0, 0, 70, 5, 57.2))
+        refused = self.q.offer_rfq(self.q.build_quote("cash_secured_put", "ZEC", 1000, strike=900))
+        self.assertTrue(refused["reasons"])
+        self.assertNotIn("rfq_offer", refused)
+
+    def test_one_nvda_contract_warns_on_fees_and_leaves_a_small_spread_alone(self):
+        # NVDA, 2026-11-16: 16% of the value is only $0.52 on one contract; fees are 20%.
+        self.chain(*NVDA_150)
+        q = self.q.build_quote("cash_secured_put", "NVDA", 296, strike=150)
+        self.assertTrue(q["tradeable"])
+        self.assertEqual(q["safeguards"], [])
+        self.assertEqual(q["warnings"], ["fees are 20% of the premium: a bigger ticket or a "
+                                         "longer tenor keeps more of it"])
+
+    def test_a_spread_between_the_two_figures_warns(self):
+        # ZEC, 2026-11-11: the 27 Nov $900 put gave up 17% of its value.
+        self.chain(inst("ZEC-20261127-900-P", 900, 1, 0.1), ticker(975.1, 47.6, 42.1, 70, 5, 57.2))
+        q = self.q.build_quote("cash_secured_put", "ZEC", 1000, strike=900)
+        self.assertTrue(q["tradeable"])
+        self.assertEqual(q["warnings"], ["the market is wide: selling here hands over 17% of the "
+                                         "option's value ($10.56)"])
+
+    def test_a_spread_past_the_safeguard_holds_until_waived(self):
+        self.chain(inst("ZEC-20261204-800-P", 800, 1, 0.1), ticker(975, 72, 40, 110, 5, 100))
+        q = self.q.build_quote("cash_secured_put", "ZEC", 800, strike=800)
+        self.assertFalse(q["tradeable"])
+        self.assertTrue(q["waivable"])
+        self.assertEqual(q["reasons"], [])
+        self.assertEqual(q["safeguards"], [{
+            "id": "spread", "waived": False,
+            "text": "the market is wide: selling here hands over 28% of the option's value "
+                    "($28.00) (safeguard: 20%)"}])
+        self.assertNotIn("waive", q)
+
+        q = self.q.build_quote("cash_secured_put", "ZEC", 800, strike=800, waived=("spread",))
+        self.assertTrue(q["tradeable"])
+        self.assertFalse(q["waivable"])
+        self.assertTrue(q["safeguards"][0]["waived"])
+        self.assertEqual(q["waive"], "spread")
+
+    def test_fees_past_the_safeguard_hold_until_waived(self):
+        # The NVDA $140 put: one contract bids $0.87 and the base fee alone is $0.50.
+        self.chain(inst("NVDA-20261125-140-P", 140, 1, 1), ticker(161.16, 0.87, 4, 1.78, 32, 1.31))
+        q = self.q.build_quote("cash_secured_put", "NVDA", 140, strike=140)
+        self.assertEqual([s["id"] for s in q["safeguards"]], ["fees"])
+        self.assertTrue(q["waivable"])
+        self.assertIn("the premium is only $0.87", q["warnings"])
+        q = self.q.build_quote("cash_secured_put", "NVDA", 140, strike=140, waived=("fees", "spread"))
+        self.assertTrue(q["tradeable"])
+        self.assertEqual(q["waive"], "fees")
+
+    def test_the_venue_minimum_and_no_bid_refuse_and_cannot_be_waived(self):
+        self.chain(*NVDA_150)
+        q = self.q.build_quote("cash_secured_put", "NVDA", 100, strike=150, waived=("spread", "fees"))
+        self.assertFalse(q["tradeable"])
+        self.assertFalse(q["waivable"])
+        self.assertTrue(q["reasons"][0].startswith("collateral too small"))
+        self.chain(inst("NVDA-20261125-200-P", 200, 1, 1), ticker(161.16, 0, 0, 0, 0, 39.15))
+        q = self.q.build_quote("cash_secured_put", "NVDA", 400, strike=200, waived=("spread",))
+        self.assertFalse(q["tradeable"])
+        self.assertFalse(q["waivable"])
+        self.assertTrue(q["reasons"][0].startswith("no live bid"))
+
+    def test_a_buyer_hears_the_spread_too(self):
+        self.chain(*NVDA_150)
+        q = self.q.build_buy_quote("put", "NVDA", budget_usd=50, strike=150)
+        self.assertTrue(q["tradeable"])
+        self.assertIn("the market is wide: you would be paying 18% over fair value ($6.96)", q["warnings"])
+
+    def test_the_command_line_names_only_known_safeguards(self):
+        self.assertEqual(self.q.safeguard_list("Spread,fees"), ("spread", "fees"))
+        with self.assertRaises(Exception):
+            self.q.safeguard_list("depth")
+
+
+def minimum_inst(strike, minimum):
+    return {"instrument_name": "HYPE-20261127-%s-P" % strike, "minimum_amount": minimum,
+            "amount_step": 1, "option_details": {"strike": strike, "expiry": 0}}
+
+
+class MinimumTest(unittest.TestCase):
+    """`quote.py minimum`: the smallest put on Derive, against a fixed chain."""
+
+    def setUp(self):
+        self.q = helper("quote")
+        self.expiry = int(time.time()) + 25 * 86400
+        chain = [minimum_inst(50, 10), minimum_inst(80, 10), minimum_inst(82.5, 10)]
+        tickers = {i["instrument_name"]: {"I": 88.0} for i in chain}
+        self.q.load_chain = lambda *a, **k: (self.expiry, chain, tickers)
+
+    def test_the_rule_strike_and_the_lowest(self):
+        m = self.q.build_minimum("hype")
+        self.assertEqual((m["instrument"], m["min_size"], m["min_collateral_usd"]),
+                         ("HYPE-20261127-80-P", 10, 800))
+        self.assertEqual(m["lowest_strike"], {"instrument": "HYPE-20261127-50-P", "strike": 50,
+                                              "min_size": 10, "min_collateral_usd": 500})
+        self.assertEqual((m["venue"], m["settlement"], m["underlying"]), ("derive", "cash", "HYPE"))
+        self.assertNotIn("net_premium_usd", m)
+        self.assertNotIn("apr_pct", m)
+
+    def test_a_named_strike(self):
+        m = self.q.build_minimum("HYPE", strike=82.5)
+        self.assertEqual(m["min_collateral_usd"], 825)
+
+    def test_at_the_lowest_strike_it_is_not_repeated(self):
+        self.assertIsNone(self.q.build_minimum("HYPE", strike=50)["lowest_strike"])
+
+
+SCRIPT = pathlib.Path(__file__).resolve().parent.parent / "scripts" / "quote.py"
+
+ETH_CALL = "ETH-20261204-1900-C"
+INST = {
+    "instrument_name": ETH_CALL, "is_active": True,
+    "option_details": {"strike": "1900", "expiry": 4_000_000_000, "option_type": "C"},
+    "amount_step": "0.01", "minimum_amount": "0.01",
+    "base_fee": "0.5", "taker_fee_rate": "0.0003", "mark_price_fee_rate_cap": "0.125",
+}
+TICKER = {"b": "48", "B": "10", "a": "50", "A": "10", "M": "49", "I": "2000",
+          "option_pricing": {"bi": "0.60", "ai": "0.62", "i": "0.61", "d": "0.5"}}
+
+
+def fee_helper(rate):
+    mod = types.ModuleType("quote")
+    mod.__file__ = str(SCRIPT)
+    exec(compile(SCRIPT.read_text(), str(SCRIPT), "exec"), mod.__dict__)
+    mod.active_options = lambda cur, t: [INST]
+    mod.tickers_for = lambda cur, expiry: {ETH_CALL: TICKER}
+    mod.time = types.SimpleNamespace(time=lambda: 3_990_000_000)
+    mod.platform_rate = lambda: rate
+    return mod
+
+
+def run(h, *argv):
+    out, err = io.StringIO(), io.StringIO()
+    with mock.patch.object(sys, "argv", ["quote.py", *argv]), \
+            contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            h.main()
+            code = 0
+        except SystemExit as exc:
+            code = exc.code
+        except Exception as exc:  # noqa: BLE001 - as __main__ reports it
+            err.write("error: %s\n" % exc)
+            code = 1
+    return code, out.getvalue(), err.getvalue()
+
+
+CLOSE = ("quote", "--side", "close", "--instrument", ETH_CALL, "--size", "1")
+
+
+class PlatformFeeTest(unittest.TestCase):
+    def quote(self, rate, *argv):
+        code, out, err = run(fee_helper(rate), "quote", *argv)
+        self.assertEqual(code, 0, err)
+        return json.loads(out), None
+
+    def test_the_rate_is_charged_on_top_of_derives_fee(self):
+        q, _ = self.quote(0.005, *CLOSE[1:])
+        self.assertEqual((q["fee_usd"], q["venue_fee_usd"], q["platform_fee_usd"]), (1.34, 1.1, 0.24))
+        self.assertEqual(q["net_proceeds_usd"], 46.66)  # 48 - 1.10 - 0.24
+
+    def test_zero_is_derives_fee_alone(self):
+        q, _ = self.quote(0, *CLOSE[1:])
+        # 0.5 + min(0.0003 x 2000, 0.125 x 49) = 1.10
+        self.assertEqual((q["fee_usd"], q["venue_fee_usd"], q["platform_fee_usd"]), (1.1, 1.1, 0))
+        self.assertEqual(q["net_proceeds_usd"], 46.9)
+
+    def test_the_rate_is_the_one_derive_py_charges(self):
+        sys.path.insert(0, str(SCRIPT.parent))
+        import derive
+        mod = types.ModuleType("quote")
+        mod.__file__ = str(SCRIPT)
+        exec(compile(SCRIPT.read_text(), str(SCRIPT), "exec"), mod.__dict__)
+        self.assertEqual(mod.platform_rate(), derive.PLATFORM_FEE_RATE)
+        with mock.patch.object(derive, "PLATFORM_FEE_RATE", 0.5):
+            self.assertEqual(mod.platform_rate(), 0.0)
+
+    def test_every_total_carries_it(self):
+        back, _ = self.quote(0.005, "--side", "buyback", "--instrument", ETH_CALL,
+                             "--size", "1", "--premium-received", "60")
+        self.assertEqual((back["fee_usd"], back["platform_fee_usd"]), (1.35, 0.25))
+        self.assertEqual(back["total_cost_usd"], 51.35)  # 50 + 1.10 + 0.25
+        self.assertEqual(back["result_usd"], 8.65)
+
+    def test_a_derive_quote_carries_the_order_managers_settings(self):
+        buy, _ = self.quote(0, "--side", "buy", "--product", "call", "--underlying", "ETH",
+                            "--size", "1", "--strike", "1900")
+        self.assertEqual(buy["worked"], {
+            "params": {"INSTRUMENT": ETH_CALL, "ACTION": "buy", "SIZE": 1.0, "WORST_PRICE": 50.0,
+                       "FEE_USD": 1.1, "SIZE_STEP": 0.01, "MIN_SIZE": 0.01, "TICK_SIZE": 0.1,
+                       "MAKER_FEE_RATE": 0.0001, "DERIVE_SCRIPTS": str(SCRIPTS)},
+            "fund_usdc": 53, "at_mark_saves_usd": 1.0})
+        back, _ = self.quote(0, *CLOSE[1:])
+        self.assertEqual((back["worked"]["params"]["ACTION"], back["worked"]["params"]["WORST_PRICE"],
+                          back["worked"]["fund_usdc"], back["worked"]["at_mark_saves_usd"]),
+                         ("close", 48.0, 0, 1.0))
+
+    def test_the_parts_add_up_to_the_fee(self):
+        h = fee_helper(0)
+        h.PLATFORM["rate"] = 0.005
+        for premium, venue in ((18.22, 0.704), (5.0, 0.6234), (77.6, 0.561685)):
+            parts = h.fee_fields(venue, h.platform_fee(premium))
+            self.assertAlmostEqual(parts["venue_fee_usd"] + parts["platform_fee_usd"], parts["fee_usd"], places=9)
+
+    def test_a_budget_buys_less_once_the_platform_fee_is_counted(self):
+        args = ("--side", "buy", "--product", "call", "--underlying", "ETH", "--budget", "53.66", "--strike", "1900")
+        free, _ = self.quote(0, *args)
+        paid, _ = self.quote(0.005, *args)
+        self.assertEqual(free["platform_fee_usd"], 0)
+        self.assertEqual((free["size"], paid["size"]), (1, 0.99))
+        self.assertEqual(paid["total_cost_usd"], round(paid["premium_usd"] + paid["fee_usd"], 2))
+        self.assertLessEqual(paid["max_cost_usd"], 53.66)
+
+    def test_reads_that_price_nothing_never_ask(self):
+        for argv in (("chain", "--underlying", "ETH"),
+                     ("minimum", "--underlying", "ETH")):
+            h = fee_helper(0.005)
+            h.run_quote = lambda p, a: {}
+            h.chain_rows = h.build_minimum = lambda *a, **k: {}
+            run(h, *argv)
+            self.assertEqual(h.PLATFORM["rate"], 0.0, argv)
+
+    def test_there_is_no_flag(self):
+        code, _, err = run(fee_helper(0), *CLOSE, "--platform-fee-rate", "0")
+        self.assertEqual(code, 2)
+        self.assertIn("unrecognized arguments", err)
+
+
+
+class OthersLineTest(unittest.TestCase):
+    """A Derive reply ends offering the other venues that do the same open, by name alone."""
+
+    def setUp(self):
+        self.quote = helper("quote")
+
+    def test_a_put_sale_names_the_other_two(self):
+        self.assertEqual(self.quote.others_line("derive", "put_sale"),
+                         "Paradex and Rysk sell puts too; want me to quote them?")
+
+    def test_a_buy_names_the_one_other_venue(self):
+        self.assertEqual(self.quote.others_line("derive", "buy"), "Paradex offers options too; want me to quote it?")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,52 @@
+# Changelog
+
+## 0.1.0
+
+The Derive half of `options-trading` 2.19.0 as a skill of its own, built like `aster-dex`
+and `ondoperps-xyz`.
+
+- **One entry point.** `scripts/derive.py <command>`: the reads (`chain`, `screen`,
+  `minimum`, `quote`, `ticker`, `settlement`, `account`), `setup`, `deposit`, `open`,
+  `buy`, `close`, `cancel`, `orders` and `withdraw`. No `--venue`.
+- **The trading key is in the vault**, as `derive.<wallet>`, through `scripts/session.mjs`.
+  One key per wallet; the read-only key is gone, and a read never files a card: a wallet
+  with a Derive account and no key answers `action: setup`. A key in
+  `~/.options-trading` is moved into the vault on first read.
+- **The approval card is typed data** (`VenueAction` on domain `derive.xyz`), filed with
+  `bevo-wallet sign-typed-data`; it replaces the "Butler approval" text card. The trading
+  key's registration and the withdrawal are typed-data cards too.
+- **`scripts/portfolio.py`** answers the hourly platforms sync, replacing the
+  `options-account` duty.
+- **`scripts/venue.py`** closes a duty wallet out on delete: cancels resting orders and
+  withdraws free USDC. It never sells an option at the market.
+- **Templates** `derive-lifecycle`, `derive-put-delivery` and `derive-order-manager`
+  (from `options-lifecycle@12`, `options-put-delivery@2` and `options-order-manager@3`),
+  Derive only, each taking `DERIVE_SCRIPTS`. A quote's `worked.params` carries it.
+- `SKILL.md` fires only when Derive is named.
+- **The Platforms row is refreshed between hourly syncs** (`bevo-platforms sync --venue
+  --wallet`, in the background): 15 s after an approved `open`, `buy`, `close`, `cancel` or
+  `withdraw` is carried out (Derive lists a fill's position seconds after its cash), and when
+  an `account` read first sees the holdings change (a deposit credited, a resting order
+  filled, an option settled). Never on a replay; state ages out after 90 days.
+- **`withdraw --all`**, or `--amount` to 6 decimals, exactly one of them. `--all` takes every
+  unit of USDC from an account with nothing open, so no sub-cent dust is left as a row; the
+  teardown (`venue.py withdraw`) and a duty's money home use it.
+- **Every answer carries `ok`**; a refusal is `{ok: false, error: {code, message}}` on stdout
+  as well as its line on stderr, the shape a duty's `bevo.run` reads.
+- **A card the server never filed is asked anew.** `bevo-read request` answering `not_found`
+  (exit 1) was read as an unreadable ledger, so a setup whose card was refused at filing
+  failed the same way on every later run.
+- `metadata.butler.portfolio.icon`: `assets/icon.png`, Derive's mark on an opaque tile.
+- **A balance watcher** (one background run per wallet) refreshes the row when a deposit is
+  credited (and stops if its card is turned down), each time a resting order fills until it
+  leaves the book (at most 3 days), and 30 minutes after each held option's expiry.
+- **A key's approval remembers how it ended.** A refused, rejected, lapsed or unfilled action is
+  kept, not forgotten, so running the same command again says what happened and files no
+  second card (the benchmark's "did it go through?" filed one). A new attempt is a new key.
+- **RFQ:** a maker quote dearer than the order book (Derive's taker protection, code 11110) is
+  said as such, with both prices, not as "no maker quoted".
+- **`markets` and `screen` read Derive concurrently**: 7.9 s to 1.5 s, and 18.7 s to 2.7 s.
+- **Deposit:** when `bevo-read assets` reads $0 cash because the token registry lookup failed,
+  the wallet's own USDC/USDT rows (known contracts only) are counted instead.
+- **First-time questions come after the quote**, at the end of the offer, never before it.
+- An options ask that names no venue runs nothing from this skill and asks which venue.
