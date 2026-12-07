@@ -38,6 +38,33 @@ PUT = {
 }
 
 
+NOTES = json.loads((ROOT / "recipe.json").read_text())["notes"]
+SEPARATOR = " · "
+
+
+def fill(template, values):
+    """The container's fill: a " · " part that names a missing value is left out, and numbers
+    are written en-US with at most 2 decimals."""
+    out = []
+    for part in template.split(SEPARATOR):
+        missing = False
+
+        def value(match):
+            nonlocal missing
+            v = values.get(match.group(1))
+            if v is None or v == "":
+                missing = True
+                return ""
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                return format(v, ",") if float(v).is_integer() else format(round(v, 2), ",")
+            return str(v)
+
+        text = re.sub(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", value, part)
+        if not missing and text.strip():
+            out.append(text.strip())
+    return SEPARATOR.join(out)
+
+
 class BevoError(Exception):
     pass
 
@@ -54,21 +81,33 @@ class FakeBevo:
         self.state = dict(state)
         self.now = None
         self.logs, self.notes, self.fails, self.dones = [], [], [], []
+        self.pushes, self.named = [], []
         self.lines = []
         self.read_calls, self.acp_calls = [], []
 
     def log(self, message):
         self.logs.append(str(message))
 
-    def notify(self, text, quiet=False, push=None):
+    def render(self, name, values):
+        """A named note, rendered the way the container renders it, in English."""
+        self.named.append(name)
+        note = NOTES[name]
+        return fill(note["text"], values), fill(note.get("push") or "", values) or None
+
+    def notify(self, text, quiet=False, push=None, **values):
+        if values:
+            text, push = self.render(text, values)
         self.notes.append(str(text))
-        self.__dict__.setdefault("pushes", []).append(push)
+        self.pushes.append(push)
         return {"ok": True}
 
     def fail(self, reason):
         self.fails.append(str(reason))
 
-    def done(self, summary=None):
+    def done(self, summary=None, **values):
+        if values:
+            summary, push = self.render(summary, values)
+            self.pushes.append(push)
         self.dones.append(summary)
         raise SystemExit(0)
 
@@ -169,15 +208,15 @@ class HeadsUp(unittest.TestCase):
     def test_once_inside_the_window(self):
         fake = run(PUT, [EXPIRY - hours(30), EXPIRY - hours(20), EXPIRY - hours(19)], dict(priced("2705.5"), **SOLD))
         self.assertEqual(len(fake.notes), 1)
-        self.assertIn("ETH is at $2,706. That is above your $2,450: if it ends there you keep the whole premium",
-                      fake.notes[0])
+        self.assertEqual(fake.notes, ["ETH note · ETH-20261030-2450-P: ETH is at $2,706, above your $2,450: if it "
+                                      "ends there you keep the whole premium and your collateral is free again · "
+                                      "It settles in about 20 hours."])
 
-    def test_the_push_says_which_side_and_what_it_will_do(self):
+    def test_the_push_says_which_side(self):
         above = run(PUT, [EXPIRY - hours(20)], dict(priced("2705.5"), **SOLD))
-        self.assertEqual(above.pushes, ["ETH note settles in about 20 hours: ETH at $2,706, above your strike"])
+        self.assertEqual(above.pushes, ["ETH-20261030-2450-P settles in ~20 h: ETH $2,706, above your strike"])
         under = run(PUT, [EXPIRY - hours(5)], dict(priced("2300"), **SOLD))
-        self.assertEqual(under.pushes, ["ETH note settles in about 5 hours: ETH at $2,300, under your strike; "
-                                        "I will buy the ETH if it ends there"])
+        self.assertEqual(under.pushes, ["ETH-20261030-2450-P settles in ~5 h: ETH $2,300, under your strike"])
 
     def test_under_the_strike_says_it_will_buy(self):
         fake = run(PUT, [EXPIRY - hours(5)], dict(priced("2300"), **SOLD))
@@ -366,6 +405,34 @@ class Boundary(unittest.TestCase):
         for fake in worlds:
             for text in fake.notes + [d for d in fake.dones if d]:
                 self.assertIsNone(ASKS.search(text), text)
+
+
+class Translatable(unittest.TestCase):
+    """Every notice is a named note: its words are translated in the container, its values are not."""
+
+    def test_every_notice_is_named_and_every_name_is_used(self):
+        source = (ROOT / "duty.py").read_text()
+        self.assertEqual(set(re.findall(r'bevo\.(?:notify|done)\("([a-z_]+)"', source)), set(NOTES))
+        self.assertNotRegex(source, r'bevo\.(?:notify|done)\((?!")')
+
+    def test_the_outcome_push_says_what_it_did(self):
+        for world, acp, says in (
+                (settled("2600"), [], "ETH-20261030-2450-P settled above your strike: you kept the premium"),
+                (settled("2200"), [answer(executed=True)],
+                 "ETH-20261030-2450-P settled under your strike: bought 2.04 ETH for you"),
+                (settled("2200"), [answer(asked=True)],
+                 "ETH-20261030-2450-P settled under your strike: approve the ETH buy")):
+            fake = run(PUT, [SETTLED_AT], world, acp=acp)
+            self.assertEqual(fake.pushes, [says])
+            self.assertLessEqual(len(says), 80)
+
+    def test_an_assignment_reads_whole(self):
+        fake = run(PUT, [SETTLED_AT], settled("2200"), acp=[answer(executed=True)])
+        self.assertEqual(fake.dones, ["ETH note · ETH-20261030-2450-P: ETH settled at $2,200, under your $2,450. "
+                                      "You agreed to buy 2.04 ETH at $2,450, which is $510.00 more than they are "
+                                      "worth today · After the $55.17 premium: -$454.83 · I have bought the ETH "
+                                      "for you, so you now own about 2.04 ETH · The rest of your collateral is "
+                                      "free cash in your Derive account."])
 
 
 if __name__ == "__main__":

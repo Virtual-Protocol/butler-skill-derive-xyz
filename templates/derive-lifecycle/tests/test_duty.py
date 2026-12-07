@@ -16,6 +16,7 @@ A test changes the world between runs and carries `fake.state` across them.
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -32,8 +33,35 @@ DERIVE_PY = "/skills/derive-xyz/scripts/derive.py"
 EXPIRY = 1793347200
 
 
+NOTES = json.loads((ROOT / "recipe.json").read_text())["notes"]
+SEPARATOR = " · "
+
+
 class BevoError(Exception):
     pass
+
+
+def fill(template, values):
+    """The container's fill: a " · " part that names a missing value is left out, and numbers
+    are written en-US with at most 2 decimals."""
+    out = []
+    for part in template.split(SEPARATOR):
+        missing = False
+
+        def value(match):
+            nonlocal missing
+            v = values.get(match.group(1))
+            if v is None or v == "":
+                missing = True
+                return ""
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                return format(v, ",") if float(v).is_integer() else format(round(v, 2), ",")
+            return str(v)
+
+        text = re.sub(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", value, part)
+        if not missing and text.strip():
+            out.append(text.strip())
+    return SEPARATOR.join(out)
 
 
 def position(instrument, size, cost=None, **fields):
@@ -113,14 +141,19 @@ class FakeBevo:
         self.world = world
         self.state = dict(state)
         self.now = self.times[0]
-        self.logs, self.notes, self.statuses = [], [], []
+        self.logs, self.notes, self.statuses, self.pushes, self.named = [], [], [], [], []
 
     def log(self, message):
         self.logs.append(str(message))
 
-    def notify(self, text, quiet=False, push=None):
+    def notify(self, text, quiet=False, push=None, **values):
+        """A named note is rendered the way the container renders it, in English."""
+        if values:
+            note = NOTES[text]
+            self.named.append(text)
+            text, push = fill(note["text"], values), fill(note.get("push") or "", values) or None
         self.notes.append(str(text))
-        self.__dict__.setdefault("pushes", []).append(push)
+        self.pushes.append(push)
         return {"ok": True}
 
     def status(self, next, last=None, next_at=None, **values):
@@ -240,24 +273,24 @@ class WhatItWatches(unittest.TestCase):
 class TheDayBefore(unittest.TestCase):
     def test_a_sold_put_above_its_strike(self):
         fake = run([EVE, EVE + QUARTER], World(derive=[put()]))
-        self.assertEqual(fake.notes, ["ETH $2,450 put, 30 Oct: ETH is at $2,500. That is above your $2,450: if it "
-                                      "ends there you keep the whole premium and your collateral is free again. "
-                                      "It settles in about 20 hours."])
+        self.assertEqual(fake.notes, ["ETH-20261030-2450-P: ETH is at $2,500, above your $2,450: if it ends there "
+                                      "you keep the whole premium and your collateral is free again · It settles "
+                                      "in about 20 hours."])
+        self.assertEqual(fake.named, ["heads_up_put_above"])
 
     def test_a_sold_put_under_its_strike(self):
         fake = run([EVE], World(derive=[put()], index={"ETH": 2400.0}))
-        self.assertIn("ETH is at $2,400. That is under your $2,450: if it ends there you pay the difference, about "
-                      "$25.00, out of your collateral.", fake.notes[0])
+        self.assertIn("ETH is at $2,400, under your $2,450: if it ends there you pay the difference, about "
+                      "$25.00, out of your collateral", fake.notes[0])
         self.assertNotIn("note", fake.notes[0])
 
     def test_a_bought_call_out_of_the_money(self):
         fake = run([EVE], World(derive=[call()]))
-        self.assertIn("Your call is out of the money: it pays nothing unless ETH ends above $2,600.", fake.notes[0])
+        self.assertIn("so it is out of the money: it pays nothing unless ETH ends past $2,600", fake.notes[0])
 
     def test_a_bought_call_in_the_money(self):
         fake = run([EVE], World(derive=[call()], index={"ETH": 2700.0}))
-        self.assertIn("Your call is in the money: if it ends here it pays about $20.00, against the $4.00 it cost.",
-                      fake.notes[0])
+        self.assertIn("so it is in the money: if it ends here it pays about $20.00 · It cost $4.00", fake.notes[0])
 
     def test_no_index_waits_and_tells_on_the_next_run(self):
         world = World(derive=[put()], index={})
@@ -284,9 +317,9 @@ class Settlement(unittest.TestCase):
     def test_a_sold_put_that_expires_worthless(self):
         first = run([EARLY], World(derive=[put()]))
         fake = self.after(first, {("ETH", EXPIRY): 2500.0})
-        self.assertEqual(fake.notes, ["ETH $2,450 put, 30 Oct: ETH settled at $2,500, above your $2,450. You kept "
-                                      "your $1,225.00 and the $20.50 premium. What is left of your collateral is "
-                                      "free cash in your Derive account."])
+        self.assertEqual(fake.notes, ["ETH-20261030-2450-P: ETH settled at $2,500, above your $2,450. Your $1,225.00 "
+                                      "of collateral is free cash in your Derive account again · You keep the "
+                                      "$20.50 premium."])
         self.assertEqual(held(fake), [])
         self.assertEqual(fake.statuses[-1], ("none", {}))
 
@@ -294,33 +327,32 @@ class Settlement(unittest.TestCase):
         first = run([EARLY], World(derive=[put()]))
         fake = self.after(first, {("ETH", EXPIRY): 2350.0})
         self.assertIn("under your $2,450. You agreed to buy 0.5 ETH at $2,450, which is $50.00 more than they "
-                      "are worth today. After the $20.50 premium you are down $29.50. Derive settles in cash, so "
-                      "you are holding the loss in cash, not the ETH.", fake.notes[0])
+                      "are worth today · After the premium: -$29.50 · Derive settles in cash, so you hold the loss "
+                      "in cash, not the ETH", fake.notes[0])
 
     def test_a_bought_call_that_pays(self):
         first = run([EARLY], World(derive=[call()]))
         fake = self.after(first, {("ETH", EXPIRY): 2700.0})
-        self.assertIn("ETH settled at $2,700, above your $2,600: your call paid $20.00 into your Derive account. "
-                      "After the $4.00 it cost, you are up $16.00.", fake.notes[0])
+        self.assertIn("ETH settled at $2,700, past your $2,600: it paid $20.00 into your Derive account · "
+                      "Against the $4.00 it cost: +$16.00.", fake.notes[0])
 
     def test_a_bought_call_that_expires_worthless(self):
         first = run([EARLY], World(derive=[call()]))
         fake = self.after(first, {("ETH", EXPIRY): 2500.0})
-        self.assertIn("at or under your $2,600: the call expired worthless, so the $4.00 you paid is lost.",
-                      fake.notes[0])
+        self.assertIn("short of your $2,600: it expired worthless · You paid $4.00 for it.", fake.notes[0])
 
     def test_a_sold_call(self):
         first = run([EARLY], World(derive=[call(size=-1.0, cost=30.0)]))
         fake = self.after(first, {("ETH", EXPIRY): 2700.0})
-        self.assertIn("Your 1 ETH was sold at $2,600. You gave up $100.00 of further upside, and kept the $30.00 "
+        self.assertIn("Your 1 ETH was sold at $2,600, giving up $100.00 of further upside · You keep the $30.00 "
                       "premium.", fake.notes[0])
 
     def test_a_butler_wallets_position_names_its_account(self):
         world = World(wallets=[dict(WALLET, positions=[put(size=0.1, cost=1.12, strike=1300)])])
         first = run([EARLY], world)
         fake = self.after(first, {("ETH", EXPIRY): 1200.0})
-        self.assertIn("your put paid $10.00 into your “eth-put-order” wallet's Derive account. After the "
-                      "$1.12 it cost, you are up $8.88.", fake.notes[0])
+        self.assertTrue(fake.notes[0].startswith("eth-put-order · ETH-20261030-1300-P: "), fake.notes[0])
+        self.assertIn("it paid $10.00 into your Derive account · Against the $1.12 it cost: +$8.88.", fake.notes[0])
 
     def test_it_is_told_from_what_was_last_seen_even_if_the_wallet_row_is_gone(self):
         world = World(wallets=[dict(WALLET, positions=[put(size=0.1, cost=1.12, strike=1300)])])
@@ -353,7 +385,22 @@ class Settlement(unittest.TestCase):
     def test_the_cost_missing_from_the_account_is_left_out_not_guessed(self):
         first = run([EARLY], World(derive=[call(cost=None)]))
         fake = self.after(first, {("ETH", EXPIRY): 2500.0})
-        self.assertTrue(fake.notes[0].endswith("the call expired worthless."))
+        self.assertTrue(fake.notes[0].endswith("it expired worthless"), fake.notes[0])
+        self.assertEqual(fake.pushes, ["ETH-20261030-2600-C settled: expired worthless"])
+
+
+class Translatable(unittest.TestCase):
+    """Every notice is a named note: its words are translated in the container, its values are not."""
+
+    def test_every_notice_is_named_and_every_name_is_used(self):
+        source = (ROOT / "duty.py").read_text()
+        called = set(re.findall(r'bevo\.(?:notify|done)\("([a-z_]+)"', source))
+        self.assertEqual(called, set(NOTES))
+        self.assertNotRegex(source, r'bevo\.(?:notify|done)\((?!")')
+
+    def test_a_push_fits_the_lock_screen(self):
+        for name, note in NOTES.items():
+            self.assertLessEqual(len(note["push"]), 80, name)
 
 
 class PushLines(unittest.TestCase):
@@ -363,8 +410,7 @@ class PushLines(unittest.TestCase):
 
     def test_the_heads_up_says_which_side_of_the_strike(self):
         above = run([EVE], World(derive=[put()]))
-        self.assertEqual(above.pushes, ["ETH $2,450 put, 30 Oct settles in about 20 hours: ETH at $2,500, "
-                                        "above your strike"])
+        self.assertEqual(above.pushes, ["ETH-20261030-2450-P settles in ~20 h: ETH $2,500, above your strike"])
         under = run([EVE], World(derive=[put()], index={"ETH": 2400.0}))
         self.assertEqual(under.pushes[0][-17:], "under your strike")
         bought = run([EVE], World(derive=[call()]))
@@ -372,10 +418,10 @@ class PushLines(unittest.TestCase):
 
     def test_the_outcome_says_what_it_did(self):
         for held, price, says in (
-                (put(), 2350.0, "ETH $2,450 put, 30 Oct settled: you pay $50.00, down $29.50 overall"),
-                (put(), 2500.0, "ETH $2,450 put, 30 Oct settled: you kept the $20.50 premium"),
-                (call(), 2700.0, "ETH $2,600 call, 30 Oct settled: paid you $20.00, up $16.00 overall"),
-                (call(), 2500.0, "ETH $2,600 call, 30 Oct settled: expired worthless, down $4.00 overall")):
+                (put(), 2350.0, "ETH-20261030-2450-P settled: you pay $50.00 · -$29.50 overall"),
+                (put(), 2500.0, "ETH-20261030-2450-P settled: you kept the premium · $20.50"),
+                (call(), 2700.0, "ETH-20261030-2600-C settled: paid you $20.00 · +$16.00 overall"),
+                (call(), 2500.0, "ETH-20261030-2600-C settled: expired worthless · -$4.00 overall")):
             first = run([EARLY], World(derive=[held]))
             fake = self.after(first, {("ETH", EXPIRY): price})
             self.assertEqual(fake.pushes, [says])
@@ -383,7 +429,7 @@ class PushLines(unittest.TestCase):
     def test_the_alarm_says_it_is_still_watching(self):
         first = run([EARLY], World(derive=[put()]))
         fake = self.after(first, {}, times=[AFTER, EXPIRY + 7 * 3600])
-        self.assertEqual(fake.pushes, ["ETH $2,450 put, 30 Oct: no settlement price yet; still watching"])
+        self.assertEqual(fake.pushes, ["ETH-20261030-2450-P: no settlement price yet; still watching"])
 
 
 class ClosedOrUnreadable(unittest.TestCase):

@@ -135,5 +135,51 @@
     "paused_settings": "Paused: the settings need fixing",
     "stopped": "Stopped: the server refused its orders",
     "done": "Finished: {filled} of {size} filled"
+  },
+  "notes": {
+    "started_sell": {
+      "text": "{duty} · Working your order to sell {size} {option}, starting at Derive's mark and never under ${worst} each, until {until}.",
+      "push": "Selling {size} {option}, never under ${worst}, until {until}"
+    },
+    "started_buy": {
+      "text": "{duty} · Working your order to buy {size} {option}, starting at Derive's mark and never over ${worst} each, until {until}.",
+      "push": "Buying {size} {option}, never over ${worst}, until {until}"
+    },
+    "progress": {
+      "text": "{duty} · {option}: {done} of {size} filled so far.",
+      "push": "{option}: {done} of {size} filled so far"
+    },
+    "unfunded": {
+      "text": "{duty} · {option}: this order has not started. It needs ${need} free on Derive and its wallet is empty. Approve its funding card, or top it up.",
+      "push": "{option} order not started: needs ${need} on Derive"
+    },
+    "nothing_filled": {
+      "text": "{duty} · {option}: nothing filled, so nothing was traded · There is no {absent} position to close · No one would take the other side at ${unmatched} or better by the deadline · You stopped it at {stopped_at}.",
+      "push": "{option}: nothing filled, nothing traded"
+    },
+    "sold": {
+      "text": "{duty} · Sold {done} of {size} {option} · Average {avg} each before fees · {better} each against filling at once at ${fill_now} · {net} in all, fees included · {maker} filled by a maker's quote · {rested} filled on its resting order · {book} filled from the book · No one would take the other side at ${unmatched} or better by the deadline · You stopped it at {stopped_at}.",
+      "push": "{option}: sold {done} of {size} · avg {avg}"
+    },
+    "bought": {
+      "text": "{duty} · Bought {done} of {size} {option} · Average {avg} each before fees · {better} each against filling at once at ${fill_now} · {net} in all, fees included · {maker} filled by a maker's quote · {rested} filled on its resting order · {book} filled from the book · No one would take the other side at ${unmatched} or better by the deadline · You stopped it at {stopped_at}.",
+      "push": "{option}: bought {done} of {size} · avg {avg}"
+    },
+    "stopped_key": {
+      "text": "{duty} · {option}: this order stopped. Its wallet could not set up Derive's trading key, and that will not change by itself · Derive said: {detail} · An order it placed on {resting} still rests on Derive, until the option expires or this duty runs again and cancels it.",
+      "push": "{option} order stopped: no Derive trading key"
+    },
+    "stopped_unsigned": {
+      "text": "{duty} · {option}: this order stopped. Its own wallet's cards are not being signed hands-free, and that will not change by itself · An order it placed on {resting} still rests on Derive, until the option expires or this duty runs again and cancels it.",
+      "push": "{option} order stopped: its cards are not signed"
+    },
+    "stopped_no_wallet": {
+      "text": "{duty} · {option}: this order stopped. It trades from a wallet of its own, and no EVM wallet is bound to it, so that will not change by itself · An order it placed on {resting} still rests on Derive, until the option expires or this duty runs again and cancels it.",
+      "push": "{option} order stopped: it has no wallet"
+    },
+    "bad_settings": {
+      "text": "{duty} · This duty does nothing until its settings are fixed: {problem}.",
+      "push": "This duty's settings need fixing"
+    }
   }
 }

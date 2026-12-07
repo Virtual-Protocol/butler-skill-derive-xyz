@@ -46,7 +46,8 @@ PREMIUM_USD = float(PARAMS.get("PREMIUM_USD") or 0)
 COLLATERAL_USD = float(PARAMS.get("COLLATERAL_USD") or 0)
 HEADS_UP_HOURS = float(PARAMS.get("HEADS_UP_HOURS") or 24)
 
-NAME = os.environ.get("BEVO_SERVICE_NAME") or "your put"
+#: The owner's own name for this duty: a value, so never translated, and left out when unset.
+NAME = os.environ.get("BEVO_SERVICE_NAME") or None
 
 #: Settlement is published shortly after expiry, not at the stroke of it. Below this the duty waits quietly rather than reporting a
 #: missing price as a problem.
@@ -68,14 +69,20 @@ def fmt(number):
     return ("%.8f" % float(number)).rstrip("0").rstrip(".")
 
 
-def usd(number):
-    return "$%s" % format(round(float(number), 2), ",.2f")
+def money(number):
+    """A dollar value for a note, with its cents: the note writes the "$"."""
+    return format(round(float(number), 2), ",.2f")
 
 
-def price(number):
-    """Prices are read aloud, so trim them to something a person says."""
+def amount(number):
+    """A price for a note, trimmed to what a person says: the note writes the "$"."""
     n = float(number)
-    return "$%s" % format(round(n, 2 if n < 100 else 0), ",.2f" if n < 100 else ",.0f")
+    return format(round(n, 2 if n < 100 else 0), ",.2f" if n < 100 else ",.0f")
+
+
+def signed(number):
+    """A result with its sign, "+$1.77" or "-$10.73": no word to translate."""
+    return ("+$" if number >= 0 else "-$") + money(abs(number))
 
 
 def answer_of(text):
@@ -234,16 +241,13 @@ def heads_up():
     if spot is None:
         say("no index for %s this run; the heads-up waits for the next tick" % INSTRUMENT)
         return
-    hours = max(0, (EXPIRY - time.time()) / 3600.0)
-    leaning = ("That is above your %s: if it ends there you keep the whole premium and your collateral "
-               "is free again" % price(STRIKE) if spot >= STRIKE else
-               "That is under your %s, so you may end up buying %s at %s; if it settles there, "
-               "I will buy the %s for you" % (price(STRIKE), UNDERLYING, price(STRIKE), UNDERLYING))
-    bevo.notify("%s: %s is at %s. %s. It settles in about %d hours."
-                % (NAME, UNDERLYING, price(spot), leaning, round(hours)),
-                push="%s settles in about %d hours: %s at %s, %s your strike%s" % (
-                    NAME, round(hours), UNDERLYING, price(spot), "above" if spot >= STRIKE else "under",
-                    "" if spot >= STRIKE else "; I will buy the %s if it ends there" % UNDERLYING))
+    hours = round(max(0, (EXPIRY - time.time()) / 3600.0))
+    if spot >= STRIKE:
+        bevo.notify("heads_up_above", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, spot=amount(spot),
+                    strike=amount(STRIKE), hours=hours)
+    else:
+        bevo.notify("heads_up_under", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, spot=amount(spot),
+                    strike=amount(STRIKE), hours=hours)
     bevo.state["heads_up_sent"] = True
 
 
@@ -320,10 +324,7 @@ def settle():
         say("could not read settlement: %s" % exc)
         if late > SETTLE_ALARM_SECONDS and not bevo.state.get("settle_alarm"):
             bevo.state["settle_alarm"] = True
-            bevo.notify("%s: your put has expired and I cannot read what it settled at, so I "
-                        "will not guess, and I will buy nothing until I can. Your money is not "
-                        "at risk from this - it is my read that is broken. I will keep trying."
-                        % NAME, push="%s: settlement unreadable; buying nothing until it is" % NAME)
+            bevo.notify("settlement_unreadable", duty=NAME, option=INSTRUMENT)
         bevo.status("settling")
         bevo.fail("settlement unreadable: %s" % exc)
         return
@@ -331,40 +332,30 @@ def settle():
     if settled is None:
         if late > SETTLE_ALARM_SECONDS and not bevo.state.get("settle_alarm"):
             bevo.state["settle_alarm"] = True
-            bevo.notify("%s: your put expired %d hours ago and %s has not published a "
-                        "settlement price yet. Nothing is lost and I am still watching."
-                        % (NAME, round(late / 3600), VENUE_NAME),
-                        push="%s: no settlement price yet; still watching" % NAME)
+            bevo.notify("no_settlement", duty=NAME, option=INSTRUMENT, hours=round(late / 3600))
         else:
             say("settlement not published yet (%d min past expiry)" % round(late / 60))
         bevo.status("settling")
         return
 
     bevo.state["settled_price"] = settled
-    tail = " What is left of your collateral is free cash in your %s account." % VENUE_NAME
+    at, strike, premium = amount(settled), amount(STRIKE), money(PREMIUM_USD) if PREMIUM_USD else None
     if settled >= STRIKE:
-        kept = COLLATERAL_USD or (STRIKE * SIZE)
         bevo.status("done", price=settled)
-        bevo.done("%s: %s settled at %s, above your %s. You kept your %s and the %s premium, "
-                  "so there was nothing to buy.%s"
-                  % (NAME, UNDERLYING, price(settled), price(STRIKE), usd(kept), usd(PREMIUM_USD), tail))
+        bevo.done("expired_above", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
+                  collateral=money(COLLATERAL_USD or (STRIKE * SIZE)), premium=premium)
         return
 
     shortfall = (STRIKE - settled) * SIZE
-    net = PREMIUM_USD - shortfall
-    headline = ("%s settled at %s, under your %s. You agreed to buy "
-                "%s %s at %s, which is %s more than they are worth today. After the %s premium "
-                "you are %s %s."
-                % (UNDERLYING, price(settled), price(STRIKE), fmt(SIZE), UNDERLYING,
-                   price(STRIKE), usd(shortfall), usd(PREMIUM_USD),
-                   "down" if net < 0 else "up", usd(abs(net))))
+    size, owe = fmt(SIZE), money(shortfall)
+    net = signed(PREMIUM_USD - shortfall) if PREMIUM_USD else None
 
     # The last account read before expiry did not find the put, so it may have
     # been bought back in the final minutes: a buy now could be for a note the
     # owner no longer has.
+    other = None
     if int(bevo.state.get("not_held_reads") or 0) > 0:
-        bought = (" Your put was missing from your %s account at my last check before expiry, so "
-                  "I did not buy the %s; check your positions." % (VENUE_NAME, UNDERLYING))
+        result = "missing"
     else:
         try:
             twin = other_delivery()
@@ -373,25 +364,29 @@ def settle():
             bevo.status("settling")
             bevo.fail("duty list unreadable before delivery: %s" % exc)
             return
-        result = ("twin" if twin is not None else deliver(settled))
-        if result == "twin":
-            bought = (" Another duty (%s) is set to buy the %s for this same put, so I left it to that one "
-                      "and bought nothing, rather than buy it twice." % (twin.get("name") or "an older one",
-                                                                          UNDERLYING))
-        elif result == "done":
-            bought = " I have bought the %s for you, so you now own about %s %s." % (
-                UNDERLYING, fmt(SIZE), UNDERLYING)
-        elif result == "pending":
-            bought = (" Buying the %s is waiting on your approval; until it goes through "
-                      "you are holding the loss in cash, not the %s." % (UNDERLYING, UNDERLYING))
-        elif result == "refused":
-            bought = " I could not buy the %s, so you are holding the loss in cash." % UNDERLYING
-        else:
-            bought = (" I am not certain whether the %s purchase went through; check before "
-                      "buying again." % UNDERLYING)
+        result = "twin" if twin is not None else deliver(settled)
+        if twin is not None:
+            other = twin.get("name") or twin.get("id")
 
     bevo.status("done", price=settled)
-    bevo.done("%s: %s%s%s" % (NAME, headline, bought, tail))
+    if result == "missing":
+        bevo.done("assigned_missing", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
+                  size=size, owe=owe, premium=premium, net=net)
+    elif result == "twin":
+        bevo.done("assigned_twin", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
+                  size=size, owe=owe, premium=premium, net=net, other=other)
+    elif result == "done":
+        bevo.done("assigned_bought", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
+                  size=size, owe=owe, premium=premium, net=net)
+    elif result == "pending":
+        bevo.done("assigned_waiting", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
+                  size=size, owe=owe, premium=premium, net=net)
+    elif result == "refused":
+        bevo.done("assigned_refused", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
+                  size=size, owe=owe, premium=premium, net=net)
+    else:
+        bevo.done("assigned_unknown", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
+                  size=size, owe=owe, premium=premium, net=net)
 
 
 def fire():
@@ -401,8 +396,7 @@ def fire():
         seen = closed_early()
         if seen == "closed":
             bevo.status("closed")
-            bevo.done("%s: your %s was bought back before expiry, so there is nothing left to "
-                      "watch or buy." % (NAME, INSTRUMENT))
+            bevo.done("closed_early", duty=NAME, option=INSTRUMENT)
             return
         if seen == "unsure":
             say("%s is not in the account on this read; checking again next tick" % INSTRUMENT)
@@ -436,7 +430,7 @@ def fire():
 
 
 if PROBLEM:
-    bevo.notify("%s does nothing until its settings are fixed: %s." % (NAME, PROBLEM))
+    bevo.notify("bad_settings", duty=NAME, problem=PROBLEM)
     bevo.status("paused")
 
 for tick in bevo.ticks():

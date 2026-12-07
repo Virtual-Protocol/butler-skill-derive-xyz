@@ -71,3 +71,13 @@ and `ondoperps-xyz`.
 - **A trade turn reads one reference.** Each quote's line now sits in `selling.md` or
   `buying.md`, so `helper.md` is read for a listing, a safeguard or a field, not before every
   quote.
+- **`derive-lifecycle` is filed with the first trade's card**, in that turn, when no live one
+  watches the account, so the heads-up and the outcome reach an owner who never asked for them.
+- **Every duty notice is a named note in the owner's language.** `derive-lifecycle`,
+  `derive-put-delivery` and `derive-order-manager` call `bevo.notify` / `bevo.done` with a
+  note's name and its values; the words live in each `recipe.json` `notes` and are translated
+  where the duty runs, while the values (the option's Derive name, prices, sizes, the duty's
+  own name) are not. Results are signed (`+$16.00`, `-$29.50`) rather than "up"/"down", and a
+  part whose value is unknown (a cost Derive did not report) is left out, not guessed.
+- **Every notice has a lock-screen line** that says what happened (`ETH-20261030-2450-P
+  settled: you pay $50.00 · -$29.50 overall`), not the duty's name and "has an update".

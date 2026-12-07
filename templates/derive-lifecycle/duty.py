@@ -49,7 +49,6 @@ PARAMS = json.loads(os.environ.get("PARAMS", "{}"))
 HEADS_UP_SECONDS = float(PARAMS.get("HEADS_UP_HOURS") or 24) * 3600
 EXCEPT = {str(name).strip().upper() for name in PARAMS.get("EXCEPT") or []}
 
-VENUE_NAMES = {"derive": "Derive"}
 #: The derive-xyz skill's scripts, given at filing: a duty's HOME is its run directory.
 SKILL = str(PARAMS.get("DERIVE_SCRIPTS") or "")
 DERIVE_HOST = "derive.xyz"
@@ -95,14 +94,27 @@ def fmt(number):
     return ("%.8f" % float(number)).rstrip("0").rstrip(".")
 
 
-def usd(number):
-    return "$%s" % format(round(float(number), 2), ",.2f")
+def money(number):
+    """A dollar value for a note, with its cents: the note writes the "$"."""
+    return format(round(float(number), 2), ",.2f")
 
 
-def price(number):
-    """Prices are read aloud, so trim them to something a person says."""
+def amount(number):
+    """A price for a note, trimmed to what a person says: the note writes the "$"."""
     n = float(number)
-    return "$%s" % format(round(n, 2 if n < 100 else 0), ",.2f" if n < 100 else ",.0f")
+    return format(round(n, 2 if n < 100 else 0), ",.2f" if n < 100 else ",.0f")
+
+
+def signed(number):
+    """A result with its sign, "+$1.77" or "-$10.73": no word to translate."""
+    return ("+$" if number >= 0 else "-$") + money(abs(number))
+
+
+def values_of(rec):
+    """What every note about one option takes. The option by its Derive name, never a word: a note's
+    words are translated into the owner's language, its values are not."""
+    return {"wallet": rec["where"] or None, "option": rec["instrument"], "asset": rec["underlying"],
+            "strike": amount(rec["strike"]), "cost": money(rec["usd"]) if rec["usd"] is not None else None}
 
 
 def parse_name(venue, name):
@@ -211,17 +223,6 @@ def wallet_accounts(main_wallet):
     return out
 
 
-def label(rec):
-    day = datetime.datetime.fromtimestamp(rec["expiry"], datetime.timezone.utc)
-    return "%s %s %s, %d %s" % (rec["underlying"], price(rec["strike"]),
-                                "call" if rec["kind"] == "C" else "put", day.day, day.strftime("%b"))
-
-
-def account_name(rec):
-    venue = VENUE_NAMES.get(rec["venue"], rec["venue"])
-    return "“%s” wallet's %s account" % (rec["where"], venue) if rec["wallet"] else "%s account" % venue
-
-
 def intrinsic(rec, at):
     worth = at - rec["strike"] if rec["kind"] == "C" else rec["strike"] - at
     return max(0.0, worth) * abs(rec["size"])
@@ -238,99 +239,60 @@ def heads_up(rec, now):
     if spot <= 0:
         say("no index for %s this run; its heads-up waits" % rec["instrument"])
         return False
-    asset, strike, call = rec["underlying"], rec["strike"], rec["kind"] == "C"
-    kind = "call" if call else "put"
+    strike, call, hours = rec["strike"], rec["kind"] == "C", round(max(0, rec["expiry"] - now) / 3600.0)
+    v = values_of(rec)
     if rec["size"] > 0:
         worth = intrinsic(rec, spot)
         if worth > 0:
-            leaning = "Your %s is in the money: if it ends here it pays about %s" % (kind, usd(worth))
-            if rec["usd"] is not None:
-                leaning += ", against the %s it cost" % usd(rec["usd"])
+            bevo.notify("heads_up_bought_itm", wallet=v["wallet"], option=v["option"], asset=v["asset"],
+                        spot=amount(spot), pays=money(worth), cost=v["cost"], hours=hours)
         else:
-            leaning = "Your %s is out of the money: it pays nothing unless %s ends %s %s" % (
-                kind, asset, "above" if call else "below", price(strike))
+            bevo.notify("heads_up_bought_otm", wallet=v["wallet"], option=v["option"], asset=v["asset"],
+                        spot=amount(spot), strike=v["strike"], hours=hours)
+    elif not call and spot >= strike:
+        bevo.notify("heads_up_put_above", wallet=v["wallet"], option=v["option"], asset=v["asset"],
+                    spot=amount(spot), strike=v["strike"], hours=hours)
     elif not call:
-        leaning = ("That is above your %s: if it ends there you keep the whole premium and your collateral is "
-                   "free again" % price(strike) if spot >= strike else
-                   "That is under your %s: if it ends there you pay the difference, about %s, out of your "
-                   "collateral" % (price(strike), usd(intrinsic(rec, spot))))
+        bevo.notify("heads_up_put_under", wallet=v["wallet"], option=v["option"], asset=v["asset"],
+                    spot=amount(spot), strike=v["strike"], owe=money(intrinsic(rec, spot)), hours=hours)
+    elif spot <= strike:
+        bevo.notify("heads_up_call_under", wallet=v["wallet"], option=v["option"], asset=v["asset"],
+                    spot=amount(spot), strike=v["strike"], hours=hours)
     else:
-        leaning = ("That is under your %s: if it ends there you keep the premium and your %s" % (price(strike), asset)
-                   if spot <= strike else
-                   "That is above your %s: if it ends there your %s is sold at %s" % (price(strike), asset,
-                                                                                    price(strike)))
-    hours = round(max(0, rec["expiry"] - now) / 3600.0)
-    if rec["size"] > 0:
-        side = "in the money" if intrinsic(rec, spot) > 0 else "out of the money"
-    else:
-        side = "under your strike" if spot < strike else "above your strike"
-    bevo.notify("%s: %s is at %s. %s. It settles in about %d hours." % (
-        label(rec), asset, price(spot), leaning, hours),
-        push="%s settles in about %d hours: %s at %s, %s" % (label(rec), hours, asset, price(spot), side))
+        bevo.notify("heads_up_call_above", wallet=v["wallet"], option=v["option"], asset=v["asset"],
+                    spot=amount(spot), strike=v["strike"], hours=hours)
     return True
 
 
-def outcome_push(rec, settled):
-    """The lock-screen line for an outcome: what it did and where it leaves them, in a few words."""
-    size, call, cost = abs(rec["size"]), rec["kind"] == "C", rec["usd"]
-
-    def net(amount):
-        return "" if cost is None else ", %s %s overall" % ("down" if amount < 0 else "up", usd(abs(amount)))
-
+def tell_outcome(rec, settled):
+    """Tell the owner what a Derive option did at `settled`, as one of `notes`' outcomes."""
+    size, call, cost, strike = abs(rec["size"]), rec["kind"] == "C", rec["usd"], rec["strike"]
+    v = values_of(rec)
+    at = amount(settled)
     if rec["size"] > 0:
         paid = intrinsic(rec, settled)
         if paid > 0:
-            return "%s settled: paid you %s%s" % (label(rec), usd(paid), net(paid - (cost or 0)))
-        return "%s settled: expired worthless%s" % (label(rec), net(-(cost or 0)))
-    if not call and settled < rec["strike"]:
-        owed = (rec["strike"] - settled) * size
-        return "%s settled: you pay %s%s" % (label(rec), usd(owed), net((cost or 0) - owed))
-    if call and settled > rec["strike"]:
-        return "%s settled: your %s was sold at %s" % (label(rec), rec["underlying"], price(rec["strike"]))
-    return "%s settled: you kept the %spremium" % (label(rec), "" if cost is None else usd(cost) + " ")
-
-
-def after(rec, text, net):
-    """`text` with what the premium leaves the owner up or down, when the account said it."""
-    if rec["usd"] is None:
-        return ""
-    return text % (usd(rec["usd"]), "down" if net < 0 else "up", usd(abs(net)))
-
-
-def cash_outcome(rec, settled):
-    """What a Derive option did at `settled`, in the owner's terms."""
-    asset, strike, size, call = rec["underlying"], rec["strike"], abs(rec["size"]), rec["kind"] == "C"
-    kind, where = "call" if call else "put", account_name(rec)
-    head = "%s settled at %s, " % (asset, price(settled))
-    if rec["size"] > 0:
-        paid = intrinsic(rec, settled)
-        if paid > 0:
-            return (head + "%s your %s: your %s paid %s into your %s.%s" % (
-                "above" if call else "under", price(strike), kind, usd(paid), where,
-                after(rec, " After the %s it cost, you are %s %s.", paid - (rec["usd"] or 0))))
-        lost = ", so the %s you paid is lost" % usd(rec["usd"]) if rec["usd"] is not None else ""
-        return head + "%s your %s: the %s expired worthless%s." % (
-            "at or under" if call else "at or above", price(strike), kind, lost)
-    kept = " and the %s premium" % usd(rec["usd"]) if rec["usd"] is not None else ""
-    if not call:
-        if settled >= strike:
-            return (head + "above your %s. You kept your %s%s. What is left of your collateral is free "
-                    "cash in your %s." % (price(strike), usd(strike * size), kept, where))
-        shortfall = (strike - settled) * size
-        return (head + "under your %s. You agreed to buy %s %s at %s, which is "
-                "%s more than they are worth today.%s %s settles in cash, so you are holding the loss "
-                "in cash, not the %s. What is left of your collateral is free cash in your %s." % (
-                    price(strike), fmt(size), asset, price(strike), usd(shortfall),
-                    after(rec, " After the %s premium you are %s %s.", (rec["usd"] or 0) - shortfall),
-                    VENUE_NAMES.get(rec["venue"], rec["venue"]), asset, where))
-    if settled <= strike:
-        return (head + "under your %s. You kept your %s%s. Your %s collateral is free again in your %s." % (
-            price(strike), asset, kept, asset, where))
-    return (head + "above your %s. Your %s %s was sold at %s. You gave up %s of further upside%s. What "
-            "is left of your %s collateral is free again in your %s." % (
-                price(strike), fmt(size), asset, price(strike), usd((settled - strike) * size),
-                (", and kept the %s premium" % usd(rec["usd"])) if rec["usd"] is not None else "",
-                asset, where))
+            bevo.notify("settled_bought_paid", wallet=v["wallet"], option=v["option"], asset=v["asset"],
+                        settled=at, strike=v["strike"], paid=money(paid), cost=v["cost"],
+                        net=signed(paid - cost) if cost is not None else None)
+        else:
+            bevo.notify("settled_bought_worthless", wallet=v["wallet"], option=v["option"], asset=v["asset"],
+                        settled=at, strike=v["strike"], cost=v["cost"],
+                        net=signed(-cost) if cost is not None else None)
+    elif not call and settled >= strike:
+        bevo.notify("settled_put_kept", wallet=v["wallet"], option=v["option"], asset=v["asset"], settled=at,
+                    strike=v["strike"], collateral=money(strike * size), cost=v["cost"])
+    elif not call:
+        owed = (strike - settled) * size
+        bevo.notify("settled_put_assigned", wallet=v["wallet"], option=v["option"], asset=v["asset"], settled=at,
+                    strike=v["strike"], size=fmt(size), owe=money(owed),
+                    net=signed(cost - owed) if cost is not None else None)
+    elif settled <= strike:
+        bevo.notify("settled_call_kept", wallet=v["wallet"], option=v["option"], asset=v["asset"], settled=at,
+                    strike=v["strike"], cost=v["cost"])
+    else:
+        bevo.notify("settled_call_sold", wallet=v["wallet"], option=v["option"], asset=v["asset"], settled=at,
+                    strike=v["strike"], size=fmt(size), upside=money((settled - strike) * size), cost=v["cost"])
 
 
 def settle(rec, now):
@@ -342,14 +304,13 @@ def settle(rec, now):
         say("could not read %s's settlement: %s" % (rec["instrument"], exc))
         settled = None
     if settled:
-        bevo.notify("%s: %s" % (label(rec), cash_outcome(rec, settled)), push=outcome_push(rec, settled))
+        tell_outcome(rec, settled)
         return True
     late = now - rec["expiry"]
     if late > SETTLE_ALARM_SECONDS and not rec.get("alarm"):
         rec["alarm"] = True
-        bevo.notify("%s: it expired %d hours ago and Derive has not published a settlement price yet, so I "
-                    "will not guess. Nothing is lost and I am still watching." % (label(rec), round(late / 3600)),
-                    push="%s: no settlement price yet; still watching" % label(rec))
+        bevo.notify("no_settlement", wallet=values_of(rec)["wallet"], option=rec["instrument"],
+                    hours=round(late / 3600))
     return False
 
 

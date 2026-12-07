@@ -62,7 +62,8 @@ import subprocess
 import time
 
 PARAMS = json.loads(os.environ.get("PARAMS", "{}"))
-NAME = os.environ.get("BEVO_SERVICE_NAME") or "Your options order"
+#: The owner's own name for this duty: a value, so never translated, and left out when unset.
+NAME = os.environ.get("BEVO_SERVICE_NAME") or None
 
 INSTRUMENT = str(PARAMS.get("INSTRUMENT") or "").strip().upper()
 ACTION = str(PARAMS.get("ACTION") or "").strip().lower()
@@ -148,8 +149,14 @@ def say(text):
     bevo.log(" ".join(str(text).split()))
 
 
-def money(value):
-    return "$" + format(round(float(value), 2), ",.2f")
+def cents(value):
+    """A dollar value for a note: the note writes the "$"."""
+    return format(round(float(value), 2), ",.2f")
+
+
+def signed(value):
+    """A difference with its sign, "+$4.62" or "-$1.10": no word to translate."""
+    return ("+$" if value >= 0 else "-$") + cents(abs(value))
 
 
 def units(value):
@@ -292,7 +299,7 @@ def read_account(again=True):
         if fate == "refused":
             S["login_refusals"] = int(S.get("login_refusals") or 0) + 1
             if S["login_refusals"] >= MAX_LOGIN_REFUSALS:
-                stop_fatal("its wallet could not set up Derive's trading key (%s)" % said)
+                stop_fatal("key", said)
         say("setting up its Derive trading key: %s" % said)
         return None
     account = body.get("account")
@@ -449,7 +456,7 @@ def settle():
     fate, answer = derive(fly["key"], *fly["argv"])
     if fate in ("waiting", "unread"):
         if fate == "waiting" and time.time() - float(fly.get("since") or time.time()) > SIGN_WAIT:
-            stop_fatal("its own wallet's cards are not being signed hands-free")
+            stop_fatal("unsigned")
         say("%s: %s; the same command goes again next run" % (fly["op"], answer))
         return True
     if fly["op"] == "rest" and fate == "done":
@@ -481,12 +488,17 @@ def settle():
     return False
 
 
-def stop_fatal(why):
-    say("stopped: %s" % why)
-    rest_note = (" An order it placed still rests on Derive, until the option expires or this "
-                 "duty runs again and cancels it." if S.get("rest_id") else "")
+def stop_fatal(reason, detail=None):
+    """Stop for good on something that will not change by itself: "key", "unsigned" or "no_wallet"."""
+    say("stopped: %s%s" % (reason, " (%s)" % detail if detail else ""))
+    resting = INSTRUMENT if S.get("rest_id") else None
     bevo.status("stopped")
-    bevo.done("%s stopped: %s, and that will not change by itself.%s" % (NAME, why, rest_note))
+    if reason == "key":
+        bevo.done("stopped_key", duty=NAME, option=INSTRUMENT, detail=detail, resting=resting)
+    elif reason == "unsigned":
+        bevo.done("stopped_unsigned", duty=NAME, option=INSTRUMENT, resting=resting)
+    else:
+        bevo.done("stopped_no_wallet", duty=NAME, option=INSTRUMENT, resting=resting)
 
 
 def track_orders(account):
@@ -573,9 +585,7 @@ def set_up(account, now):
             S["deposit_at"] = now  # tried: the next try is DEPOSIT_WAIT on
     if not S.get("deposits") and now - S["born"] >= UNFUNDED_AFTER and not S.get("unfunded_told"):
         S["unfunded_told"] = True
-        bevo.notify("%s has not started: it needs %s free on Derive and its wallet is empty. "
-                    "Approve its funding card, or top it up." % (NAME, money(need_usd())),
-                    push="%s is not funded" % NAME)
+        bevo.notify("unfunded", duty=NAME, option=INSTRUMENT, need=cents(need_usd()))
     bevo.status("setting_up", free=round(free, 2), need=round(need_usd(), 2))
     return False
 
@@ -586,12 +596,12 @@ def start(account, now):
     S["start_pos"] = held(account)
     S["told_filled"] = 0.0
     if ACTION == "close" and not S["start_pos"]:
-        finish(account, "there is no %s position to close" % INSTRUMENT)
-    verb = {"sell": "sell", "buy": "buy"}[side()]
-    limit = "never under" if side() == "sell" else "never over"
+        finish(account, absent=INSTRUMENT)
     until = datetime.datetime.fromtimestamp(S["deadline"], datetime.timezone.utc).strftime("%H:%M UTC")
-    bevo.notify("%s: working your order to %s %s %s, starting at Derive's mark and %s %s each, "
-                "until %s." % (NAME, verb, units(SIZE), INSTRUMENT, limit, money(WORST), until))
+    if side() == "sell":
+        bevo.notify("started_sell", duty=NAME, option=INSTRUMENT, size=units(SIZE), worst=cents(WORST), until=until)
+    else:
+        bevo.notify("started_buy", duty=NAME, option=INSTRUMENT, size=units(SIZE), worst=cents(WORST), until=until)
 
 
 def remaining(account):
@@ -602,7 +612,7 @@ def report_fill(account):
     done = filled(account)
     if done > float(S.get("told_filled") or 0) + 1e-9 and done < SIZE - 1e-9:
         S["told_filled"] = done
-        bevo.notify("%s: %s of %s filled so far." % (NAME, units(done), units(SIZE)), quiet=True)
+        bevo.notify("progress", quiet=True, duty=NAME, option=INSTRUMENT, done=units(done), size=units(SIZE))
 
 
 def price_fills(account):
@@ -627,41 +637,37 @@ def average(done):
     return (float(S.get("taken_usd") or 0) + float(S.get("rested_usd") or 0)) / size
 
 
-def filled_by():
-    """Where the fills came from, for the receipt."""
-    maker, rested = float(S.get("maker_size") or 0), float(S.get("rested_size") or 0)
-    book = float(S.get("taken_size") or 0) - maker
-    parts = [text % units(size) for size, text in (
-        (maker, "%s by a maker's quote"), (rested, "%s on its resting order"), (book, "%s from the book"))
-        if size > 1e-9]
-    return " Filled: %s." % ", ".join(parts) if parts else ""
-
-
-def finish(account, why=""):
+def finish(account, absent=None, unmatched=None, stopped_at=None):
+    """The receipt. Why it ended early, if it did: `absent` names the option it had nothing of
+    to close, `unmatched` the worst price nobody met by the deadline, `stopped_at` when the
+    owner stopped it."""
     price_fills(account)
     done = filled(account) if "start_pos" in S else 0.0
-    verb = "Sold" if side() == "sell" else "Bought"
-    if done <= 0:
-        line = "%s: nothing filled%s. Nothing was traded." % (NAME, ", " + why if why else "")
-    else:
-        line = "%s: %s %s of %s %s." % (NAME, verb, units(done), units(SIZE), INSTRUMENT)
-        price = average(done)
-        if price:
-            # The rail reports a fill's gross to the cent, which on a small order is not exact.
-            rough = float(S.get("taken_size") or 0) > 0 and 0.005 / done >= 0.01
-            line += " Average %s%s each before fees" % ("about " if rough else "", money(price))
-            if FILL_NOW:
-                better = (price - FILL_NOW) if side() == "sell" else (FILL_NOW - price)
-                line += ", %s each %s than filling at once (%s)" % (
-                    money(abs(better)), "better" if better >= 0 else "worse", money(FILL_NOW))
-                # Filling at once is one taker order for all of it; count the fees each way.
-                net = better * done + fee(done) - float(S.get("fees_usd") or 0)
-                line += "; about %s %s in all, fees included" % (money(abs(net)), "better" if net >= 0 else "worse")
-            line += "." + filled_by()
-        if why:
-            line += " Stopped: %s." % why
     bevo.status("done", filled=units(done), size=units(SIZE))
-    bevo.done(line)
+    if done <= 0:
+        bevo.done("nothing_filled", duty=NAME, option=INSTRUMENT, absent=absent, unmatched=unmatched,
+                  stopped_at=stopped_at)
+    avg = better = net = fill_now = None
+    price = average(done)
+    if price:
+        # The rail reports a fill's gross to the cent, which on a small order is not exact.
+        rough = float(S.get("taken_size") or 0) > 0 and 0.005 / done >= 0.01
+        avg = ("~$" if rough else "$") + cents(price)
+        if FILL_NOW:
+            each = (price - FILL_NOW) if side() == "sell" else (FILL_NOW - price)
+            # Filling at once is one taker order for all of it; count the fees each way.
+            better, fill_now = signed(each), cents(FILL_NOW)
+            net = signed(each * done + fee(done) - float(S.get("fees_usd") or 0))
+    maker, rested = float(S.get("maker_size") or 0), float(S.get("rested_size") or 0)
+    book = float(S.get("taken_size") or 0) - maker
+    maker, rested, book = (units(n) if n > 1e-9 else None for n in (maker, rested, book))
+    if side() == "sell":
+        bevo.done("sold", duty=NAME, option=INSTRUMENT, done=units(done), size=units(SIZE), avg=avg, better=better,
+                  fill_now=fill_now, net=net, maker=maker, rested=rested, book=book, unmatched=unmatched,
+                  stopped_at=stopped_at)
+    bevo.done("bought", duty=NAME, option=INSTRUMENT, done=units(done), size=units(SIZE), avg=avg, better=better,
+              fill_now=fill_now, net=net, maker=maker, rested=rested, book=book, unmatched=unmatched,
+              stopped_at=stopped_at)
 
 
 def sweep(account, market):
@@ -683,8 +689,7 @@ def sweep(account, market):
         price = WORST
     argv = taker_argv(price, left)
     if stage >= 2 or not argv:
-        finish(account, "no one would %s at %s or better by the deadline" % (
-            "buy" if side() == "sell" else "sell", money(WORST)))
+        finish(account, unmatched=cents(WORST))
     send("rfq" if stage == 0 else "take", argv + (["--order", "rfq"] if stage == 0 else []), price, left,
          market["mark"])
 
@@ -772,7 +777,7 @@ def run():
 def act():
     wallet = own_wallet()
     if wallet == "":
-        stop_fatal("it trades from a wallet of its own, and no EVM wallet is bound to it")
+        stop_fatal("no_wallet")
     if not wallet:
         bevo.status("unreadable")
         return
@@ -791,7 +796,7 @@ def act():
         if open_orders(account) is None:
             bevo.status("unreadable")
             return
-        finish(account, "you stopped it")
+        finish(account, stopped_at=datetime.datetime.fromtimestamp(now, datetime.timezone.utc).strftime("%H:%M UTC"))
     if "started" not in S and not set_up(account, now):
         return
     market = read_market()
@@ -812,7 +817,7 @@ if S.get("order") != ORDER_TAG:
 
 PROBLEM = problem()
 if PROBLEM and "started" not in S:
-    bevo.notify("%s does nothing until its settings are fixed: %s." % (NAME, PROBLEM))
+    bevo.notify("bad_settings", duty=NAME, problem=PROBLEM)
     bevo.status("paused_settings")
 
 for tick in bevo.ticks():
