@@ -107,7 +107,7 @@ wallet, cash-settled, until an end date, a loss limit or a stop (never a count o
 
 A put paying under the floor is not sold that week. The duty reports its own puts, so
 `derive-lifecycle` skips its wallet. An early close is `duty_update` with `CLOSE_INSTRUMENT`
-and `CLOSE_MAX_COST`; copying is starting the same preset and version from chat.
+and `CLOSE_MAX_COST`. Copying a put duty is not offered yet.
 
 **Deleting a duty** closes its Derive account out through `metadata.butler.venue`
 (`scripts/venue.py`, virtuals-agent `docs/skills-contract.md`):

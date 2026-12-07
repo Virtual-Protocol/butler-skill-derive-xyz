@@ -346,12 +346,8 @@ duty tells the owner of each put itself (`REPORTS_OWN_OPTIONS`), so `derive-life
 its wallet. At the end date, the loss limit or `STOP` it finishes as Stopping it says. Change
 `MIN_BELOW_PCT`, `MAX_DELTA` or `MIN_APR_PCT` only when the owner asks.
 
-**Copying a strategy.** "Copy the strategy, not the trades": the follower starts the same
-preset and version with their own money, their own AI duty wallet, funding card and trading
-key, and each run quotes at their own size. Take it from chat ("start Derive put income,
-aggressive, ETH, $2,000" or "copy X's Derive put income"), by steps 1 to 3 for that owner. Never
-point `copytrade` at a put duty's wallet: it sees only ACP trades, and a Derive duty cannot
-be copied as a duty.
+**Copying a put duty.** Not offered yet: say so. The owner can start their own put income
+by steps 1 to 3.
 
 **Closing a put early.** Only on the owner's ask. Chat cannot act for a duty's wallet, so it
 goes through the duty's settings. Quote the buyback and say its cost:
