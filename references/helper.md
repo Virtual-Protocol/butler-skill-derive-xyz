@@ -149,8 +149,14 @@ what they hold). `--otm-pct` defaults to 5 for a buy: the strike nearest spot mo
 up for a call, down for a put. `--delta 0.30` picks by delta instead. `--strike 2100`
 takes exactly the strike the owner named (sell quotes too); an expiry that does not list
 it is refused with the strikes it does. On a sell, `--otm-pct 8 --max-delta 0.15` is
-auto-roll's rule (`duty.md`): the strike nearest spot at least 8% out of the money whose
+put income's rule (`duty.md`): the strike nearest spot at least 8% out of the money whose
 delta is 0.15 or less and that has a bid; none fits, it is refused saying so.
+
+`--risk conservative|aggressive` (sell `cash_secured_put` only) sets the tenor, `--otm-pct` and
+`--max-delta` from the `STRATEGIES` table, so leave those flags out with it. The quote then carries a
+`strategy` block: `name` (`put-income`), `risk`, `tenor`, `min_below_pct`, `max_delta`,
+`min_apr_pct` (the yearly premium floor) and `below_floor` (true when `apr_pct` is under that floor,
+so a duty on this version would not sell it).
 
 | Field | Means |
 | --- | --- |

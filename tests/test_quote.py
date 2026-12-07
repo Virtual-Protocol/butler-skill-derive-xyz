@@ -192,6 +192,105 @@ class MinimumTest(unittest.TestCase):
         self.assertIsNone(self.q.build_minimum("HYPE", strike=50)["lowest_strike"])
 
 
+RISK_EXPIRY = 1797580800
+RISK_ROWS = ((1450, 0.35), (1400, 0.25), (1350, 0.18), (1300, 0.14), (1250, 0.12),
+             (1200, 0.11), (1150, 0.105), (1100, 0.09), (1050, 0.06))
+
+
+def risk_helper(bid):
+    mod = helper("quote")
+    names = {k: "ETH-20261218-%d-P" % k for k, _ in RISK_ROWS}
+    chain = [inst(names[k], k, 0.01, 0.01) for k, _ in RISK_ROWS]
+    tickers = {names[k]: {"I": 1500, "b": bid, "B": 50, "a": bid * 1.1, "A": 50, "M": bid * 1.05,
+                          "option_pricing": {"bi": 0.6, "ai": 0.7, "i": 0.65, "d": -d}}
+               for k, d in RISK_ROWS}
+    mod.load_chain = lambda *a, **k: (RISK_EXPIRY, chain, tickers)
+    mod.platform_rate = lambda: 0.0
+    mod.time = types.SimpleNamespace(time=lambda: RISK_EXPIRY - 9 * 86400)
+    return mod
+
+
+PUT_ARGS = ("quote", "--product", "cash_secured_put", "--underlying", "ETH", "--collateral", "5000")
+
+
+def run_cli(h, *argv):
+    out, err = io.StringIO(), io.StringIO()
+    with mock.patch.object(sys, "argv", ["quote.py", *argv]), \
+            contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            h.main()
+            code = 0
+        except SystemExit as exc:
+            code = exc.code
+    return code, (json.loads(out.getvalue()) if code == 0 else None), err.getvalue()
+
+
+class StrategyRiskTest(unittest.TestCase):
+    def test_the_table_holds_both_versions(self):
+        table = helper("quote").STRATEGIES
+        self.assertEqual(table["conservative"], {"tenor": "weekly", "min_below_pct": 10, "max_delta": 0.10,
+                                                 "min_apr_pct": 8, "max_loss_share": 0.10})
+        self.assertEqual(table["aggressive"], {"tenor": "weekly", "min_below_pct": 4, "max_delta": 0.30,
+                                               "min_apr_pct": 15, "max_loss_share": 0.20})
+
+    def test_risk_expands_to_the_versions_strike_rule(self):
+        h = risk_helper(30)
+        for risk, strike in (("conservative", 1100), ("aggressive", 1400)):
+            code, q, err = run_cli(h, *PUT_ARGS, "--risk", risk)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(q["instrument"], "ETH-20261218-%d-P" % strike)
+            self.assertEqual(q["strategy"], {
+                "name": "put-income", "risk": risk, "tenor": "weekly",
+                "min_below_pct": h.STRATEGIES[risk]["min_below_pct"],
+                "max_delta": h.STRATEGIES[risk]["max_delta"],
+                "min_apr_pct": h.STRATEGIES[risk]["min_apr_pct"], "below_floor": False})
+            self.assertTrue(q["tradeable"])
+
+    def test_without_risk_a_quote_has_no_strategy(self):
+        code, q, _ = run_cli(risk_helper(30), *PUT_ARGS, "--tenor", "weekly", "--otm-pct", "10")
+        self.assertEqual(code, 0)
+        self.assertNotIn("strategy", q)
+
+    def test_risk_with_any_rule_flag_exits_2(self):
+        h = risk_helper(30)
+        for flag in (("--tenor", "weekly"), ("--otm-pct", "10"), ("--max-delta", "0.2"), ("--delta", "0.2"),
+                     ("--strike", "1100")):
+            code, _, err = run_cli(h, *PUT_ARGS, "--risk", "conservative", *flag)
+            self.assertEqual(code, 2, flag)
+            self.assertIn("--risk", err)
+            self.assertIn(flag[0], err)
+        code, _, err = run_cli(h, "quote", "--side", "buy", "--product", "put", "--underlying", "ETH",
+                               "--size", "1", "--risk", "conservative")
+        self.assertEqual(code, 2)
+        self.assertIn("--risk", err)
+
+    def test_below_floor_follows_the_net_yearly_rate(self):
+        thin = run_cli(risk_helper(0.5), *PUT_ARGS, "--risk", "conservative")[1]
+        self.assertLess(thin["apr_pct"], 8)
+        self.assertTrue(thin["strategy"]["below_floor"])
+        rich = run_cli(risk_helper(30), *PUT_ARGS, "--risk", "aggressive")[1]
+        self.assertGreater(rich["apr_pct"], 15)
+        self.assertFalse(rich["strategy"]["below_floor"])
+
+    def test_the_floor_never_changes_what_is_tradeable(self):
+        h = risk_helper(30)
+        plain = run_cli(h, *PUT_ARGS, "--tenor", "weekly", "--otm-pct", "10", "--max-delta", "0.1")[1]
+        risky = run_cli(h, *PUT_ARGS, "--risk", "conservative")[1]
+        for key in ("tradeable", "reasons", "safeguards", "instrument", "size"):
+            self.assertEqual(plain[key], risky[key], key)
+
+    def test_minimum_takes_risk_too(self):
+        h = risk_helper(30)
+        code, m, err = run_cli(h, "minimum", "--underlying", "ETH", "--risk", "conservative")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(m["instrument"], "ETH-20261218-1100-P")
+        self.assertEqual(run_cli(h, "minimum", "--underlying", "ETH", "--risk", "aggressive")[1]["strike"], 1400)
+        for flag in (("--tenor", "weekly"), ("--strike", "1100")):
+            code, _, err = run_cli(h, "minimum", "--underlying", "ETH", "--risk", "aggressive", *flag)
+            self.assertEqual(code, 2, flag)
+            self.assertIn("--risk", err)
+
+
 SCRIPT = pathlib.Path(__file__).resolve().parent.parent / "scripts" / "quote.py"
 
 ETH_CALL = "ETH-20261204-1900-C"

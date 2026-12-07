@@ -4,6 +4,9 @@ A template takes its skill's version (`derive-lifecycle@<derive-xyz version>`).
 
 ## derive-xyz 0.1.0
 
+- **A put-income duty's wallet is left to that duty.** A Butler wallet bound to a live duty whose
+  `PARAMS` set `REPORTS_OWN_OPTIONS: true` is not read here, so its puts are not told twice. A
+  disabled duty's wallet, and any wallet when `/duties` cannot be read, is reported as before.
 - **An account that could not be read is not "No options held".** With the main account unread
   (no trading key, Derive down) and nothing tracked from an earlier run, the status is
   "Couldn't read the account", as it already was when the helper failed outright.

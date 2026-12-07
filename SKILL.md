@@ -2,7 +2,7 @@
 name: derive-xyz
 description: Options on Derive (derive.xyz), only when the owner names Derive - sell a put for income, buy a call or put, close early, deposit, check, withdraw. No venue named is not this.
 version: 0.1.0
-metadata: {"butler":{"moneyMoving":true,"keywords":["derive","derive.xyz","derive options","options on derive","sell a put on derive","buy a call on derive","buy a put on derive","my derive account","my derive positions","derive balance","free usdc on derive","deposit to derive","deposit into derive","withdraw from derive","close my derive option","buy back my derive put","sell my derive call back","derive limit order","cancel my derive order","derive rfq","what does derive list"],"requires":{"bins":["python3","node","bevo-read","bevo-wallet","acp"]},"venue":{"id":"derive-xyz","precheck":["python3","scripts/venue.py","precheck"],"withdraw":["python3","scripts/venue.py","withdraw"]},"portfolio":{"script":"scripts/portfolio.py","site":"https://www.derive.xyz","name":"Derive","chains":["evm"],"icon":"assets/icon.png"},"templates":["derive-lifecycle","derive-put-delivery","derive-order-manager"]}}
+metadata: {"butler":{"moneyMoving":true,"keywords":["derive","derive.xyz","derive options","options on derive","sell a put on derive","buy a call on derive","buy a put on derive","my derive account","my derive positions","derive balance","free usdc on derive","deposit to derive","deposit into derive","withdraw from derive","close my derive option","buy back my derive put","sell my derive call back","derive limit order","cancel my derive order","derive rfq","put income on derive","weekly puts on derive","what does derive list"],"requires":{"bins":["python3","node","bevo-read","bevo-wallet","acp"]},"venue":{"id":"derive-xyz","precheck":["python3","scripts/venue.py","precheck"],"withdraw":["python3","scripts/venue.py","withdraw"]},"portfolio":{"script":"scripts/portfolio.py","site":"https://www.derive.xyz","name":"Derive","chains":["evm"],"icon":"assets/icon.png"},"templates":["derive-lifecycle","derive-put-delivery","derive-order-manager"]}}
 ---
 
 ## When to use
@@ -163,7 +163,7 @@ Watch to expiry: `derive-lifecycle`. Buy the asset if a sold put is assigned:
 `derive-put-delivery`. Work one order for a better price: `derive-order-manager`
 (`references/order-manager.md`). Each when `recipe_search` finds it, no code;
 `DERIVE_SCRIPTS` is what `echo "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts"`
-prints. Any other Derive duty (a condition, a schedule, auto-roll): read
+prints. Put income (a put sold every week) or any other Derive duty (a condition, a schedule): read
 `references/duty.md` first. Its own new wallet, on the owner's yes to its rules; then no
 cards.
 

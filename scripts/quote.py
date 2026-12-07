@@ -144,6 +144,12 @@ KNOWN = {
 }
 
 TENOR_DAYS = {"weekly": 9, "monthly": 24, "quarterly": 80}
+STRATEGIES = {
+    "conservative": {"tenor": "weekly", "min_below_pct": 10, "max_delta": 0.10,
+                     "min_apr_pct": 8, "max_loss_share": 0.10},
+    "aggressive": {"tenor": "weekly", "min_below_pct": 4, "max_delta": 0.30,
+                   "min_apr_pct": 15, "max_loss_share": 0.20},
+}
 
 
 class VenueError(Exception):
@@ -547,14 +553,14 @@ def build_quote(product, underlying, collateral_usd, tenor="monthly",
     return settle(q, waived)
 
 
-def build_minimum(underlying, tenor="monthly", otm_pct=10.0, on=None, strike=None):
+def build_minimum(underlying, tenor="monthly", otm_pct=10.0, on=None, strike=None, max_delta=None):
     """The smallest cash-secured put the venue takes, before the owner names an amount:
     the rule's strike (or theirs) and the day's lowest, each with the USDC it locks.
     No premium and no APR: nothing is priced for the owner until they name one."""
     underlying = underlying.strip().upper()
     expiry, chain, tickers = load_chain(underlying, "P", tenor, time.time(), on)
     spot = num(tickers[chain[0]["instrument_name"]].get("I"))
-    inst = strike_for(chain, tickers, "P", spot, otm_pct, None, strike)
+    inst = strike_for(chain, tickers, "P", spot, otm_pct, None, strike, max_delta)
 
     def least(i):
         k, m = num(i["option_details"]["strike"]), num(i.get("minimum_amount"))
@@ -576,7 +582,7 @@ def build_minimum(underlying, tenor="monthly", otm_pct=10.0, on=None, strike=Non
 def strike_for(chain, tickers, opt_type, spot, otm_pct, target_delta, strike=None, max_delta=None):
     """The strike the owner named, exactly, or the strike rule, applied: nearest
     the target delta, or nearest spot moved otm_pct out of the money (down for a
-    put, up for a call). With max_delta (auto-roll's rule): the strike nearest spot
+    put, up for a call). With max_delta (put income's rule): the strike nearest spot
     that is at least otm_pct out of the money, has a delta no bigger than max_delta
     and a bid; none fits, a VenueError says so."""
     if max_delta is not None and strike is None and target_delta is None:
@@ -973,8 +979,31 @@ def safeguard_list(text):
     return tuple(named)
 
 
+def apply_risk(p, a, flags):
+    if a.risk is None:
+        return
+    clash = [f for f in flags if getattr(a, f.replace("-", "_"), None) is not None]
+    if clash:
+        p.error("--risk sets the tenor, the strike distance and the delta itself: leave out %s"
+                % ", ".join("--" + f for f in clash))
+    chosen = STRATEGIES[a.risk]
+    a.tenor, a.otm_pct, a.max_delta = chosen["tenor"], float(chosen["min_below_pct"]), chosen["max_delta"]
+
+
 def run_quote(p, a):
-    return offer_rfq(build_asked_quote(p, a))
+    if a.risk is not None:
+        if a.side != "sell" or a.product != "cash_secured_put":
+            p.error("--risk goes with quote --side sell --product cash_secured_put")
+        apply_risk(p, a, ("tenor", "otm-pct", "max-delta", "delta", "strike"))
+    out = offer_rfq(build_asked_quote(p, a))
+    if a.risk is not None:
+        chosen = STRATEGIES[a.risk]
+        apr = out.get("apr_pct")
+        out["strategy"] = {"name": "put-income", "risk": a.risk, "tenor": chosen["tenor"],
+                           "min_below_pct": chosen["min_below_pct"], "max_delta": chosen["max_delta"],
+                           "min_apr_pct": chosen["min_apr_pct"],
+                           "below_floor": apr is not None and apr < chosen["min_apr_pct"]}
+    return out
 
 
 def build_asked_quote(p, a):
@@ -997,7 +1026,7 @@ def build_asked_quote(p, a):
         if a.product not in ("call", "put"):
             p.error("quote --side buy takes --product call or put")
         otm = 5.0 if a.otm_pct is None else a.otm_pct
-        return build_buy_quote(a.product, a.underlying, a.budget, a.tenor, otm, a.delta, a.size, a.expiry,
+        return build_buy_quote(a.product, a.underlying, a.budget, a.tenor or "monthly", otm, a.delta, a.size, a.expiry,
                                a.strike, a.waive)
     need("collateral")
     if a.product not in ("cash_secured_put", "covered_call"):
@@ -1005,8 +1034,8 @@ def build_asked_quote(p, a):
     otm = 10.0 if a.otm_pct is None else a.otm_pct
     if a.max_delta is not None and (a.delta is not None or a.strike is not None):
         p.error("--max-delta goes with --otm-pct, never with --delta or --strike")
-    return build_quote(a.product, a.underlying, a.collateral, a.tenor, otm, a.delta, a.expiry, a.strike,
-                       a.waive, a.max_delta)
+    return build_quote(a.product, a.underlying, a.collateral, a.tenor or "monthly", otm, a.delta, a.expiry,
+                       a.strike, a.waive, a.max_delta)
 
 
 def main(argv=None):
@@ -1031,7 +1060,10 @@ def main(argv=None):
                    help="close, buyback: contracts; buy: exact contracts instead of --budget")
     q.add_argument("--premium-received", type=float,
                    help="buyback: what the note brought in, for the result")
-    q.add_argument("--tenor", default="monthly", choices=sorted(TENOR_DAYS))
+    q.add_argument("--tenor", default=None, choices=sorted(TENOR_DAYS))
+    q.add_argument("--risk", choices=sorted(STRATEGIES), default=None,
+                   help="sell a cash-secured put by a put-income version's rule (duty.md); never with "
+                        "--tenor, --otm-pct, --max-delta, --delta or --strike")
     q.add_argument("--waive", type=safeguard_list, default=(),
                    help="sell, buy: safeguards the owner chose to trade past (%s)" % ",".join(SAFEGUARDS))
     rule = q.add_mutually_exclusive_group()
@@ -1042,11 +1074,13 @@ def main(argv=None):
                       help="the strike the owner named, exactly; refused if the expiry does not list it")
     q.add_argument("--max-delta", type=float, default=None,
                    help="sell, with --otm-pct: the strike nearest spot at least that far out of the "
-                        "money whose delta is at most this, with a bid (auto-roll, duty.md)")
+                        "money whose delta is at most this, with a bid (put income, duty.md)")
 
     m = sub.add_parser("minimum", help="the smallest cash-secured put, before the owner names an amount")
     m.add_argument("--underlying", required=True)
-    m.add_argument("--tenor", default="monthly", choices=sorted(TENOR_DAYS))
+    m.add_argument("--tenor", default=None, choices=sorted(TENOR_DAYS))
+    m.add_argument("--risk", choices=sorted(STRATEGIES), default=None,
+                   help="a put-income version's tenor and strike rule; never with --tenor or --strike")
     m.add_argument("--strike", type=float, default=None,
                    help="the strike the owner named, exactly; refused if the expiry does not list it")
 
@@ -1070,7 +1104,10 @@ def main(argv=None):
     elif a.cmd == "quote":
         out = run_quote(p, a)
     elif a.cmd == "minimum":
-        out = build_minimum(a.underlying, a.tenor, on=a.expiry, strike=a.strike)
+        a.otm_pct, a.max_delta = 10.0, None
+        apply_risk(p, a, ("tenor", "strike"))
+        out = build_minimum(a.underlying, a.tenor or "monthly", a.otm_pct, on=a.expiry, strike=a.strike,
+                            max_delta=a.max_delta)
     elif a.underlying:
         out = chain_rows(a.underlying, a.tenor, a.type, a.expiry)
     else:

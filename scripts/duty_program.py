@@ -24,6 +24,7 @@ END_AT = float(P.get("END_AT") or 0)  # an epoch: no new trade from then on
 MAX_LOSS = float(P.get("MAX_LOSS_USD") or 0)  # no new trade once this much of ALLOCATION is gone
 STOP = P.get("STOP") is True or str(P.get("STOP")).strip().lower() == "true"  # never "false" or "0"
 WITHDRAW = bool(P.get("WITHDRAW_ON_FINISH"))  # at the end, everything back to the main wallet
+OWN_REPORT = P.get("REPORTS_OWN_OPTIONS") is True
 LABEL = str(P.get("WALLET_LABEL") or "")
 HOME_WAIT = 24 * 3600  # how long a venue withdrawal may take to reach its wallet
 RUNS = 4  # runs of one command while its card is signed hands-free
@@ -240,12 +241,94 @@ def missed(why):
     return any(words in why for words in ("bound", "nobody", "no one", "no maker", "did not fill"))
 
 
+def run_hook(name, *args):
+    hook = globals().get(name)
+    if not callable(hook):
+        return None
+    try:
+        return hook(*args)
+    except Exception as exc:
+        bevo.log(f"the rule's {name}() failed: {exc}")
+        return None
+
+
+def observe_notes():
+    for item in run_hook("observe") or []:
+        try:
+            text, push = item
+            bevo.notify(text, push=push)
+        except Exception as exc:
+            bevo.log(f"an observe() note was not sent: {exc}")
+
+
+def clock(epoch):
+    moment = time.gmtime(epoch)
+    return "%02d:%02d" % (moment.tm_hour, moment.tm_min)
+
+
+def holding_status():
+    rows = [r for r in ACCOUNT.get("positions") or [] if float(r.get("size") or 0) < 0]
+    if not (OWN_REPORT and rows):
+        return None
+    row = rows[0]
+    moment = time.gmtime(float(row.get("expirySec") or 0))
+    month = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")[moment.tm_mon - 1]
+    pnl = row.get("pnlUsd")
+    result = "mark unread" if pnl is None else ("up" if pnl >= 0 else "down") + f" ${abs(pnl):,.0f}"
+    return {"week": S.get("done", 0), "put": f"${float(row.get('strike') or 0):,.0f} put to {moment.tm_mday} {month}",
+            "pnl": result}
+
+
+def owner_close():
+    name = str(P.get("CLOSE_INSTRUMENT") or "").strip()
+    try:
+        ceiling = float(P.get("CLOSE_MAX_COST") or 0)
+    except (TypeError, ValueError):
+        ceiling = 0.0
+    if not name or ceiling <= 0 or name in S.get("closed", []) or time.time() < S.get("close_retry", 0):
+        return False
+    positions = held()
+    row = next((r for r in positions or [] if r.get("instrument") == name and float(r.get("size") or 0) < 0), None)
+    if row is None:
+        return False
+    tries = S.get("close_tries", 0)
+    args = ["close", "--instrument", name, "--size", "%g" % abs(float(row["size"])), "--max-cost", "%g" % ceiling]
+    fate, answer = trade(bevo.key("close", name, tries), *args)
+    if fate in ("waiting", "unread"):
+        bevo.status("placed", order=f"buying back {name}", venue=WHERE)
+        return True
+    if fate == "refused":
+        S["close_tries"], S["close_retry"] = tries + 1, time.time() + 1800
+        if name not in S.get("close_said", []):
+            S["close_said"] = S.get("close_said", []) + [name]
+            if missed(answer):
+                text = (f"{NAME}: nobody sold {name} back at ${ceiling:,.2f} or less yet. It stays open, and I "
+                        f"try again every 30 minutes.")
+            else:
+                text = (f"{NAME}: buying back {name} was refused ({answer}). It stays open, and I try again "
+                        f"every 30 minutes.")
+            bevo.notify(text, push=f"{NAME}: not bought back yet")
+        return True
+    S["closed"] = S.get("closed", []) + [name]
+    for k in ("close_tries", "close_retry"):
+        S.pop(k, None)
+    S["close_said"] = [k for k in S.get("close_said", []) if k != name]
+    if fate == "done":
+        text = run_hook("receipt", args, answer) or f"{NAME}: bought back {name}."
+    else:
+        text = (f"{NAME}: buying back {name} may have gone through; your options account on {WHERE} says "
+                f"for sure. It is not sent again.")
+    bevo.notify(text, push=f"{NAME}: bought back")
+    return True
+
+
 def follow_up():
     """Run the order in flight to its end, told once. True while it is still running."""
     key = S.get("key")
     if not key:
         return False
-    fate, answer = trade(key, *S.get("argv", []))
+    sent = list(S.get("argv", []))
+    fate, answer = trade(key, *sent)
     line = S.get("placing") or "the order"
     if fate in ("waiting", "unread"):
         bevo.status("placed", order=line, venue=WHERE)
@@ -263,9 +346,11 @@ def follow_up():
                 f"{NAME}: refused")
         return False
     S.pop("said", None)
+    S.pop("hold", None)
     S["done"], S["traded_at"] = S.get("done", 0) + 1, time.time()  # a rule reads traded_at
     if fate == "done":
-        bevo.notify(f"{NAME}: done, {line}. Trade {S['done']} of {TIMES}.", push=f"{NAME}: filled")
+        text = run_hook("receipt", sent, answer) or f"{NAME}: done, {line}. Trade {S['done']} of {TIMES}."
+        bevo.notify(text, push=f"{NAME}: filled")
     else:
         bevo.notify(f"{NAME}: {line} may have gone through; your options account on {WHERE} "
                     f"says for sure. It is counted, never sent again.", push=f"{NAME}: unclear")
@@ -378,8 +463,9 @@ def depositing(free):
 def done_home(reason):
     cash = S.get("home_cash")
     sent = f"${cash:,.2f}" if cash and cash >= 2 else "What was in its wallet"
-    bevo.done(f"{NAME}: {reason}. {sent} went back to your main wallet. "
-              f"{S.get('done', 0)} trade(s) made.")
+    text = run_hook("wrapped", reason, cash if cash and cash >= 2 else None)
+    bevo.done(text or f"{NAME}: {reason}. {sent} went back to your main wallet. "
+                      f"{S.get('done', 0)} trade(s) made.")
 
 
 def finish(reason):
@@ -393,9 +479,10 @@ def finish(reason):
         return
     if not S.get("finishing_said"):
         S["finishing_said"] = True
-        bevo.notify(f"{NAME}: {reason}, so it makes no new trades. Once what it holds has "
-                    f"settled, it sends all its money back to your main wallet.",
-                    push=f"{NAME} is finishing")
+        text = run_hook("winding", reason) or (
+            f"{NAME}: {reason}, so it makes no new trades. Once what it holds has "
+            f"settled, it sends all its money back to your main wallet.")
+        bevo.notify(text, push=f"{NAME} is finishing")
     now, positions = time.time(), held()
     if positions is None:
         bevo.status("unreadable")
@@ -471,7 +558,7 @@ def finish(reason):
         bevo.status("home")
         return
     if not S.get("wtotal") and cash is not None and cash < 2:
-        bevo.done(f"{NAME}: {reason}. Nothing was left to send home. "
+        bevo.done(run_hook("wrapped", reason, 0.0) or f"{NAME}: {reason}. Nothing was left to send home. "
                   f"{S.get('done', 0)} trade(s) made.")
         return
     if now < S.get("home_retry", 0) or S.get("home_asked"):
@@ -503,7 +590,10 @@ def finish(reason):
 
 for tick in bevo.ticks():
     READ.clear()
+    observe_notes()
     if follow_up():
+        continue
+    if owner_close():
         continue
     reason = S.get("finishing") or stop_reason()
     if reason:
@@ -531,7 +621,7 @@ for tick in bevo.ticks():
         continue
     if not S.get("ready") and free >= NEED:
         S["ready"] = True
-        bevo.notify(f"{NAME}: ${free:,.0f} ready on {WHERE}. Watching now.",
+        bevo.notify(run_hook("ready", free) or f"{NAME}: ${free:,.0f} ready on {WHERE}. Watching now.",
                     push=f"{NAME} is ready")
     loss = loss_check(free) if S.get("ready") else None
     if loss == "hit":
@@ -553,12 +643,28 @@ for tick in bevo.ticks():
     if not met:
         S.pop("said", None)
         S.pop("noquote", None)
-        bevo.status("watching", seen=seen, free=round(free), venue=WHERE)
+        S.pop("hold", None)
+        values = holding_status()
+        if values:
+            bevo.status("holding", **values)
+        else:
+            bevo.status("watching", seen=seen, free=round(free), venue=WHERE)
         continue
     if time.time() < S.get("retry_at", 0):  # five minutes between tries
-        bevo.status("retrying", seen=seen)
+        hold = S.get("hold")
+        if hold:
+            bevo.status("on_hold", why=hold["why"], next=clock(S["retry_at"]))
+        else:
+            bevo.status("retrying", seen=seen)
         continue
     argv, line = order()
+    if not argv and S.get("hold"):
+        hold = S["hold"]
+        S["retry_at"] = time.time() + 300
+        S.pop("noquote", None)
+        say("hold", hold["note"], f"{NAME}: on hold")
+        bevo.status("on_hold", why=hold["why"], next=clock(S["retry_at"]))
+        continue
     if not argv:
         S["noquote"], S["retry_at"] = S.get("noquote", 0) + 1, time.time() + 300
         if S["noquote"] >= 3:  # a blip is logged; a quote still failing is told once
@@ -570,6 +676,9 @@ for tick in bevo.ticks():
         continue
     S.pop("noquote", None)
     key = bevo.key("trade", bevo.SERVICE_ID, S.get("done", 0), S.get("tries", 0))
-    say("fired", f"{NAME}: {seen}. Placing: {line}.", f"{NAME} fired")
+    if OWN_REPORT:
+        bevo.log(f"{seen}. Placing: {line}.")
+    else:
+        say("fired", f"{NAME}: {seen}. Placing: {line}.", f"{NAME} fired")
     S["key"], S["argv"], S["placing"] = key, list(argv), line
     follow_up()

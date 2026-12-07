@@ -16,3 +16,5 @@ jobs:
         run: node --check scripts/session.mjs && node --check tests/dev-signer.mjs
       - name: Helper unit tests
         run: python3 -m unittest discover -s tests -v
+      - name: Template unit tests
+        run: for t in templates/*/; do python3 -m unittest discover -s "$t/tests"; done

@@ -23,6 +23,12 @@ and `ondoperps-xyz`.
   (from `options-lifecycle@12`, `options-put-delivery@2` and `options-order-manager@3`),
   Derive only, each taking `DERIVE_SCRIPTS`. A quote's `worked.params` carries it.
 - `SKILL.md` fires only when Derive is named.
+- **Put income**, a weekly put sold from a duty's own AI duty wallet in a Conservative or an
+  Aggressive version: `make_duty.py --preset put-income --risk ...` pins the numbers of the
+  `STRATEGIES` table in `quote.py` (`quote --risk` quotes by it and adds a `strategy` block);
+  the duty tells the owner of each put itself, holds a put whose premium is under the version's
+  floor, closes a put early on `CLOSE_INSTRUMENT` and `CLOSE_MAX_COST`, and stops at a loss
+  limit. It replaces `--preset auto-roll`. `derive-lifecycle` skips its wallet.
 - **The Platforms row is refreshed between hourly syncs** (`bevo-platforms sync --venue
   --wallet`, in the background): 15 s after an approved `open`, `buy`, `close`, `cancel` or
   `withdraw` is carried out (Derive lists a fill's position seconds after its cash), and when

@@ -253,7 +253,7 @@ What `derive.py` answers each run, as the program reads it:
 
 ## Stopping it
 
-A duty built with `--withdraw-on-finish` (auto-roll always is) stops itself cleanly:
+A duty built with `--withdraw-on-finish` (put income always is) stops itself cleanly:
 `duty_update` its params with `"STOP": true` added, every other setting unchanged. It
 makes no new trade and waits until nothing ties money to the venue (no position, no
 locked collateral, no fill or deposit still landing). Then it withdraws everything free
@@ -271,59 +271,95 @@ finished duty must not be edited): bring it home from chat, running or not, as
 `account.md` § A duty's own wallet says, then delete it if they asked. A withdrawal lands
 in the duty's wallet on Ethereum, less Derive's fee.
 
-## Auto-roll
+## Put income
 
-A put sold every week from its own wallet, the next one as soon as the last settles, until
-an end date, a loss limit or the owner says stop: "auto-roll", "sell a put every week",
-"keep rolling my puts". Cash only: below the strike they pay the difference in cash, and it
-never buys the asset. Its rule is built in (`--preset auto-roll`); write no `rule.py`.
+A put sold every week from its own AI duty wallet, the next one as soon as the last settles,
+until an end date, a loss limit or the owner says stop: "put income on Derive", "sell a put
+every week", "weekly puts on Derive". Cash only: below the strike they pay the difference in
+cash, and it never buys the asset. Its rule is built in (`--preset put-income`); write no
+`rule.py`. The numbers come from the `STRATEGIES` table in `quote.py`, pinned into the duty
+when it is filed.
 
-1. **First reply**, as above. Ask how
-   much to set aside; one put needs at least `min_collateral_usd` from
-   `derive.py minimum --underlying <ASSET> --tenor weekly`.
-2. **Second reply, once the amount is confirmed:** quote the first put with
-   the duty's own rule, then make the offer, each line its own paragraph:
+1. **First reply**, as above. Offer the two versions in plain words and never call either
+   "safe", "guaranteed" or "low risk": **Conservative** sells further from the price, so it
+   sells less often and earns less; **Aggressive** sells closer, earns more and is assigned
+   more often. Ask which, and how much to set aside; one put needs at least
+   `min_collateral_usd` from `derive.py minimum --underlying <ASSET> --tenor weekly`.
+2. **Second reply, once the version and the amount are confirmed:** quote the first put with
+   the version's own numbers; `--risk` sets the tenor, strike distance and delta itself:
 
    ```sh
-   python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --product cash_secured_put --underlying <ASSET> --collateral <SET_ASIDE> --tenor weekly --otm-pct 8 --max-delta 0.15
+   python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --product cash_secured_put --underlying <ASSET> --collateral <SET_ASIDE> --risk <RISK>
    ```
 
-   > Best first trade for your $5,000: sell the ETH $1,500 put, expiring 4 Dec. Estimated yield: 33% a year.
-   >
-   > If ETH ends below $1,500, you pay the difference in cash. At $1,400, that's about $333, less the $51 premium you keep.
-   >
-   > After that, I'll roll it weekly with what's left, targeting about 30% a year, until 23 Feb or if losses pass $500.
-   >
-   > You can stop me anytime.
-   >
-   > Start?
+   Make the offer in this order, each part its own paragraph, bad case first:
 
-   Strike, expiry and yield are the quote's (`apr_pct`); the premium kept is
-   `net_premium_usd`; the cash example is (strike minus a price about 7% under it) x
-   `size`. The target is `apr_pct` rounded down to a 5: an estimate the rule never
-   chases by selling nearer the price. End date and loss limit are theirs; unnamed,
-   offer 13 weeks and 10% of the amount set aside. Say the bad case if they ask what a
-   crash costs: `bad_case`.
+   > The bad case: if ETH fell 25% from here, this put would cost you about $X, after the
+   > premium you keep.
+   >
+   > The worst case: if ETH went to zero, you would lose your whole $5,000 less the premium.
+   >
+   > The loss limit stops me selling new puts once losses pass $500. It never cuts a put that
+   > is already open, and one week can overshoot it.
+   >
+   > Then the upside: first put is the ETH $1,500 put, expiring 4 Dec, which pays about 33% a
+   > year if ETH ends above $1,500 (the rate is an estimate and holds only while ETH stays
+   > above the strike; I sell only when a put pays at least the version's floor).
+   >
+   > You can stop me anytime. Start?
+
+   `<RISK>` is `conservative` or `aggressive`. The bad case is `bad_case.loss_usd` at a
+   `bad_case.fall_pct` of 25%; when it is zero or negative, say the put would still leave them
+   up about $X at that fall instead of a cost. The worst case is the
+   collateral less `net_premium_usd`; the rate is `apr_pct`, said with its condition. If the
+   quote's `strategy.below_floor` is true, say the put pays under the version's floor and
+   that nothing is sold until one does. End date and loss limit are theirs; unnamed, offer 13
+   weeks and the version's share of the amount set aside (Conservative 10%, Aggressive 20%).
 3. **On yes:** `bevo-wallet create --chain ethereum --label <name>`, then build it and do
    what it prints (Filing it, step 4: one funding card, the amount set aside plus 2%, at most $2):
 
    ```sh
-   python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/make_duty.py" --name 'Weekly ETH puts' --spec '<THEIR ASK>' \
-     --preset auto-roll --wallet-label <name> --set-aside <USD> --need <min_collateral_usd> \
+   python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/make_duty.py" --name 'Derive ETH put income' --spec '<THEIR ASK>' \
+     --preset put-income --risk <RISK> --wallet-label <name> --set-aside <USD> --need <min_collateral_usd> \
      --end-at <YYYY-MM-DD> --max-loss <USD> --param UNDERLYING=ETH
    ```
 
-   `--end-at` and `--max-loss` are required; it sells a put a week to the end date (and
-   one more), so no `--times`. It runs every 300 seconds: no `--every`.
+   `--risk`, `--end-at` and `--max-loss` are required; it sells a put a week to the end date
+   (and one more), so no `--times`. It runs every 300 seconds: no `--every`.
 
 What it does every five minutes: once nothing is open and the last put has settled (no
 collateral locked, 20 minutes past its 08:00 UTC expiry), or none was sold yet, it quotes
-this week's put by the same rule (the strike nearest spot at least 8% under it with a delta
-of 0.15 or less and a bid; the expiry nearest 9 days out, a Friday), sized to all its free
-USDC, and sells it at the quote's bound. While a put is open its locked collateral is not
-short. `derive-lifecycle` gives each put's heads-up and outcome. At the end date, the loss
-limit or `STOP` it finishes as Stopping it says. Change `MIN_BELOW_PCT` or `MAX_DELTA`
-only when the owner asks.
+this week's put by the pinned rule (the strike at least `MIN_BELOW_PCT` under spot with a
+delta of `MAX_DELTA` or less and a bid; the expiry nearest 9 days out, a Friday), sized to all
+its free USDC. A put paying under `MIN_APR_PCT` is not sold: the duty is `on_hold` and checks
+again. While a put is open the duty is `holding` and its locked collateral is not short. The
+duty tells the owner of each put itself (`REPORTS_OWN_OPTIONS`), so `derive-lifecycle` skips
+its wallet. At the end date, the loss limit or `STOP` it finishes as Stopping it says. Change
+`MIN_BELOW_PCT`, `MAX_DELTA` or `MIN_APR_PCT` only when the owner asks.
+
+**Copying a strategy.** "Copy the strategy, not the trades": the follower starts the same
+preset and version with their own money, their own AI duty wallet, funding card and trading
+key, and each run quotes at their own size. Take it from chat ("start Derive put income,
+aggressive, ETH, $2,000" or "copy X's Derive put income"), by steps 1 to 3 for that owner. Never
+point `copytrade` at a put duty's wallet: it sees only ACP trades, and a Derive duty cannot
+be copied as a duty.
+
+**Closing a put early.** Only on the owner's ask. Chat cannot act for a duty's wallet, so it
+goes through the duty's settings. Quote the buyback and say its cost:
+
+```sh
+python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --side buyback --instrument <INSTRUMENT> --size <SIZE>
+```
+
+Ask the owner for the most they will pay (a ceiling at or above `total_cost_usd`). On their
+yes, `duty_update` the params with `CLOSE_INSTRUMENT` set to the instrument and
+`CLOSE_MAX_COST` to that ceiling, every other setting unchanged. The duty buys the put back
+at no more than the ceiling and then sells no new put until the next expiry window.
+
+**A newer table.** When a running duty's pinned numbers (`MIN_BELOW_PCT`, `MAX_DELTA`,
+`MIN_APR_PCT`) differ from the installed `STRATEGIES`, say so, name both, and offer to
+`duty_update` the params to the installed numbers. Change nothing without their yes; the
+put already open is untouched.
 
 ## Say to the owner
 

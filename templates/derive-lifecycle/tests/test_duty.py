@@ -54,7 +54,7 @@ def call(size=0.2, cost=4.0, strike=2600, **fields):
 
 
 class World:
-    def __init__(self, derive=(), wallets=(), index=None, settled=None, unreadable=()):
+    def __init__(self, derive=(), wallets=(), index=None, settled=None, unreadable=(), duties=None):
         #: The main wallet's positions on Derive; None for a wallet with no account.
         self.main = list(derive) if derive is not None else None
         #: [{"id", "label", "address", "positions", "row": True}]: a Butler wallet's own
@@ -65,6 +65,8 @@ class World:
         self.settled = dict(settled or {})
         #: Paths, "venue:derive" (the main account unread) or wallet ids ("wallet:<id>") that fail.
         self.unreadable = set(unreadable)
+        #: The /duties list; None leaves it unreadable.
+        self.duties = duties
         self.reads = []
 
     def account(self, positions):
@@ -94,8 +96,13 @@ class World:
                  {"name": "Aster", "siteUrl": "https://www.asterdex.com", "account": "0xabc"}]}
         if path == "/wallets":
             return {"wallets": [{"walletId": w["id"], "label": w["label"], "address": w["address"],
-                                 "chainType": "ethereum", "status": "active"} for w in self.wallets]
+                                 "chainType": "ethereum", "status": "active",
+                                 "boundDutyId": w.get("bound")} for w in self.wallets]
                     + [{"walletId": "main", "label": "Main", "address": MAIN}]}
+        if path == "/duties":
+            if self.duties is None:
+                raise BevoError("unreadable")
+            return {"duties": self.duties}
         if path == "ticker":
             name = params["instrument"]
             value = self.index.get(name.split("-")[0])
@@ -229,6 +236,27 @@ class WhatItWatches(unittest.TestCase):
         fake = run([EVE], World(derive=[put(), call()]), {"EXCEPT": ["eth-20261030-2450-p"]})
         self.assertEqual(held(fake), ["main|derive|ETH-20261030-2600-C|bought"])
         self.assertEqual(len(fake.notes), 1)
+
+    def test_a_live_self_reporting_duty_wallet_is_left_to_that_duty(self):
+        duty = {"id": "d-1", "enabled": True, "env": {"PARAMS": json.dumps({"REPORTS_OWN_OPTIONS": True})}}
+        world = World(wallets=[dict(WALLET, positions=[put()], bound="d-1")], duties=[duty])
+        fake = run([EARLY], world)
+        self.assertEqual(held(fake), [])
+        self.assertNotIn(("account", {"full": True, "wallet": WALLET["address"]}), world.reads)
+
+    def test_a_disabled_self_reporting_duty_wallet_is_still_reported(self):
+        duty = {"id": "d-1", "enabled": False, "env": {"PARAMS": json.dumps({"REPORTS_OWN_OPTIONS": True})}}
+        world = World(wallets=[dict(WALLET, positions=[put()], bound="d-1")], duties=[duty])
+        self.assertEqual(held(run([EARLY], world)), ["w-1|derive|ETH-20261030-2450-P|sold"])
+
+    def test_a_duty_that_does_not_report_its_own_leaves_its_wallet_reported(self):
+        duty = {"id": "d-1", "enabled": True, "env": {"PARAMS": "{}"}}
+        world = World(wallets=[dict(WALLET, positions=[put()], bound="d-1")], duties=[duty])
+        self.assertEqual(held(run([EARLY], world)), ["w-1|derive|ETH-20261030-2450-P|sold"])
+
+    def test_an_unread_duty_list_reports_the_wallet_as_before(self):
+        world = World(wallets=[dict(WALLET, positions=[put()], bound="d-1")])
+        self.assertEqual(held(run([EARLY], world)), ["w-1|derive|ETH-20261030-2450-P|sold"])
 
     def test_a_row_that_does_not_say_what_it_is_is_skipped(self):
         fake = run([EARLY], World(derive=[position("ETH-PERP", 1.0, 10.0)]))

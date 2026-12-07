@@ -91,8 +91,23 @@ Templates, each a complete folder in `templates/` (`recipe.json`, `duty.py`,
   `worked.params`.
 
 A duty that trades on a rule (`references/duty.md`) is built by `scripts/make_duty.py`
-from `scripts/duty_program.py`, with the rule between its marks; `--preset auto-roll`
-sells a put a week.
+from `scripts/duty_program.py`, with the rule between its marks; `--preset put-income
+--risk conservative|aggressive` sells a put a week.
+
+**Put income** (`references/duty.md`): a put sold every week from the duty's own AI duty
+wallet, cash-settled, until an end date, a loss limit or a stop. The `STRATEGIES` table in
+`scripts/quote.py` holds both versions and `make_duty.py` pins its numbers into the duty:
+
+| | Conservative | Aggressive |
+| --- | --- | --- |
+| Strike at least below spot | 10% | 4% |
+| Delta at most | 0.10 | 0.30 |
+| Yearly premium floor | 8% | 15% |
+| Default loss limit | 10% of the amount set aside | 20% |
+
+A put paying under the floor is not sold that week. The duty reports its own puts, so
+`derive-lifecycle` skips its wallet. An early close is `duty_update` with `CLOSE_INSTRUMENT`
+and `CLOSE_MAX_COST`; copying is starting the same preset and version from chat.
 
 **Deleting a duty** closes its Derive account out through `metadata.butler.venue`
 (`scripts/venue.py`, virtuals-agent `docs/skills-contract.md`):
@@ -149,6 +164,13 @@ days unused. Outside a Butler (no `bevo-platforms` on `PATH`) nothing is kept or
   `close`, resting orders and `cancel`, RFQ buy and sell-back (each finished by the background
   run once the card was approved), `deposit`, `withdraw --all`, `venue.py precheck`, and the
   Platforms sync and refreshes. Not yet run live: duties on their own wallets.
+- **Put income, owner-run on staging with real money (Derive is mainnet only, about $200 per
+  version):** approve or decline the funding card; start Conservative (2 weeks, $20 loss
+  limit) and approve funding; watch the deposit (approve a deposit card if one appears and
+  report it), the key registration and the first put; wait for one Friday expiry; ask "buy it
+  back now, at most $X"; say STOP and watch the withdrawal, the money home and the delete;
+  optionally repeat with Aggressive; a second staging account starts the same preset to check
+  the copy. At release, tag the skill and list `derive-xyz` in `butler-skills` `skills.json`.
 
 ## Safety model
 
@@ -193,6 +215,10 @@ depth; nothing a butler reads states these figures except the $11 minimum deposi
 python3 scripts/derive.py chain
 python3 scripts/derive.py screen --collateral 5000
 python3 scripts/derive.py quote --product cash_secured_put --underlying ETH --collateral 5000
+python3 scripts/derive.py quote --product cash_secured_put --underlying ETH --collateral 5000 --risk conservative
+python3 scripts/derive.py quote --product cash_secured_put --underlying ETH --collateral 5000 --risk aggressive
+python3 scripts/derive.py quote --side buyback --instrument ETH-20261127-1500-P --size 1
+python3 scripts/make_duty.py --help
 python3 scripts/derive.py quote --side buy --product call --underlying ETH --budget 200
 python3 scripts/derive.py quote --side close --instrument ETH-20261127-2600-C --size 1
 python3 scripts/derive.py ticker ETH-20261127-2600-C

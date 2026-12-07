@@ -180,9 +180,31 @@ def main_account():
     return account_of(body), str(body.get("wallet") or "").lower()
 
 
+def self_reporting_duties():
+    """The ids of live duties whose own program reports on their options, or None when the duty
+    list cannot be read."""
+    try:
+        duties = (bevo.read("/duties") or {}).get("duties") or []
+    except bevo.BevoError as exc:
+        say("could not read the duty list, so a put-income duty's wallet is reported here too: %s" % exc)
+        return None
+    ids = set()
+    for duty in duties:
+        if not isinstance(duty, dict) or duty.get("enabled") is False:
+            continue
+        try:
+            params = json.loads((duty.get("env") or {}).get("PARAMS") or "{}")
+        except (TypeError, ValueError):
+            continue
+        if isinstance(params, dict) and params.get("REPORTS_OWN_OPTIONS") is True and duty.get("id"):
+            ids.add(duty["id"])
+    return ids
+
+
 def wallet_accounts(main_wallet):
     """[(walletId, label, account or None)] for every Butler wallet with a Derive account of its
-    own, read by its address. A list that cannot be read is no wallets this run."""
+    own, read by its address. A list that cannot be read is no wallets this run. A wallet bound
+    to a live duty that reports its own options is left to that duty."""
     try:
         rows = [r for r in bevo.platform_balances() or []
                 if isinstance(r, dict) and host(r.get("siteHost") or r.get("siteUrl")) == DERIVE_HOST
@@ -194,12 +216,15 @@ def wallet_accounts(main_wallet):
         say("could not list the Butler wallets' accounts: %s" % exc)
         return []
     by_address = {str(w.get("address") or "").lower(): w for w in wallets if isinstance(w, dict)}
+    own = self_reporting_duties() if any(w.get("boundDutyId") for w in by_address.values()) else set()
     out, seen = [], set()
     for row in rows:
         address = str(row.get("account") or "").lower()
         wallet = by_address.get(address)
         if (not wallet or not wallet.get("walletId") or address == main_wallet or address in seen
                 or not ADDRESS.match(address)):
+            continue
+        if own and wallet.get("boundDutyId") in own:
             continue
         seen.add(address)
         try:
