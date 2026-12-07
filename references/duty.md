@@ -221,7 +221,7 @@ The same for every duty, and why none of it is yours to write:
   and says each kind of trouble once: an order nobody took, an order refused (with why), a
   quote that failed three times running. Repeats go to its log and its status line; a
   fill, or the trigger passing, clears them.
-- **Its limit:** `--times` trades, then it stops itself.
+- **Its limit:** `--times` trades, then it stops itself (put income has none: it stops on its end date).
 
 ## By RFQ
 
@@ -321,7 +321,7 @@ when it is filed.
    weeks and the version's share of the amount set aside (Conservative 10%, Aggressive 20%).
    Only a plain yes to this offer is the yes to file. A new end date, loss limit, amount or
    version is not a yes: quote again with it and ask "Start?" once more.
-3. **On yes:** `bevo-wallet create --chain ethereum --label <name>`, then build it and do
+3. **On a plain yes to "Start?" only.** New terms (end date, loss limit, amount, version) are not a yes: quote again with them and ask "Start?" again. On that yes: `bevo-wallet create --chain ethereum --label <name>`, then build it and do
    what it prints (Filing it, step 4: one funding card, the amount set aside plus 2%, at most $2):
 
    ```sh
@@ -330,8 +330,11 @@ when it is filed.
      --end-at <YYYY-MM-DD> --max-loss <USD> --param UNDERLYING=ETH
    ```
 
-   `--risk`, `--end-at` and `--max-loss` are required; it sells a put a week until the end date,
-   so no `--times`. It runs every 300 seconds: no `--every`.
+   `--risk`, `--end-at` and `--max-loss` are required. It stops only on its end date, the loss
+   limit, `STOP` or the owner's close-out, never on a count of trades: a week with no tradeable
+   quote, or a put paying under the floor, is skipped and the calendar still runs to the end
+   date. It carries `WEEKS` (the weeks to `--end-at`) for its wording only; `--times` is ignored.
+   It runs every 300 seconds: no `--every`.
 
 What it does every five minutes: once nothing is open and the last put has settled (no
 collateral locked, 20 minutes past its 08:00 UTC expiry), or none was sold yet, it quotes

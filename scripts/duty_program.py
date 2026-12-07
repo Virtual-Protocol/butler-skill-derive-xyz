@@ -19,6 +19,7 @@ NAME = P["NAME"]
 ALLOCATION = float(P["ALLOCATION_USD"])
 NEED = float(P["NEED_USD"])
 TIMES = int(P.get("TIMES", 1))
+WEEKS = int(P.get("WEEKS") or 0)  # put income: the weeks asked for, wording only; it never stops on a count
 DERIVE_PY = P["DERIVE_PY"]
 END_AT = float(P.get("END_AT") or 0)  # an epoch: no new trade from then on
 MAX_LOSS = float(P.get("MAX_LOSS_USD") or 0)  # no new trade once this much of ALLOCATION is gone
@@ -262,8 +263,8 @@ def holding_status():
     moment = time.gmtime(float(row.get("expirySec") or 0))
     month = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")[moment.tm_mon - 1]
     pnl = row.get("pnlUsd")
-    result = "mark unread" if pnl is None else ("up" if pnl >= 0 else "down") + f" ${abs(pnl):,.0f}"
-    return {"week": S.get("done", 0), "put": f"${float(row.get('strike') or 0):,.0f} put to {moment.tm_mday} {month}",
+    result = "mark unread" if pnl is None else ("+" if pnl >= 0 else "-") + f"${abs(pnl):,.0f}"
+    return {"week": S.get("done", 0), "weeks": WEEKS, "put": f"${float(row.get('strike') or 0):,.0f} put {moment.tm_mday} {month}",
             "pnl": result}
 
 
@@ -337,7 +338,8 @@ def follow_up():
     S.pop("hold", None)
     S["done"], S["traded_at"] = S.get("done", 0) + 1, time.time()  # a rule reads traded_at
     if fate == "done":
-        text = run_hook("receipt", sent, answer) or f"{NAME}: done, {line}. Trade {S['done']} of {TIMES}."
+        count = f"Week {S['done']} of {WEEKS}" if WEEKS else f"Trade {S['done']} of {TIMES}"
+        text = run_hook("receipt", sent, answer) or f"{NAME}: done, {line}. {count}."
         bevo.notify(text, push=f"{NAME}: filled")
     else:
         bevo.notify(f"{NAME}: {line} may have gone through; your options account on {WHERE} "
@@ -349,10 +351,10 @@ def stop_reason():
     """Why it makes no new trade, or None. The loss limit is read in the loop, with the account."""
     if STOP:
         return "you stopped it"
-    if S.get("done", 0) >= TIMES:
-        return f"all {TIMES} trade(s) made"
     if END_AT and tick.reached(END_AT):
         return "it reached its end date"
+    if not WEEKS and S.get("done", 0) >= TIMES:
+        return f"all {TIMES} trade(s) made"
     return None
 
 

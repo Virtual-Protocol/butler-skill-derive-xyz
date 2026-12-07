@@ -45,12 +45,18 @@ NAME_MAX = 38
 MIN_VENUE_DEPOSIT = 11
 
 
+def swap(code, old, new):
+    if code.count(old + "  #") + code.count(old + "\n") != 1:
+        raise Refused("duty_program.py has lost the line %r; reinstall the skill" % old)
+    return re.sub(re.escape(old) + r"(  #.*)?\n", lambda _: new + "\n", code, count=1)
+
+
 def with_bridge(usd):
     """What to send for `usd` to arrive: 2% for the bridge, at most $2, rounded up."""
     return math.ceil(usd + min(usd * 0.02, 2))
 
 
-OWN_SETTINGS = ("NAME", "ALLOCATION_USD", "NEED_USD", "TIMES", "DERIVE_PY",
+OWN_SETTINGS = ("NAME", "ALLOCATION_USD", "NEED_USD", "TIMES", "WEEKS", "DERIVE_PY",
                 "END_AT", "MAX_LOSS_USD", "WITHDRAW_ON_FINISH", "WALLET_LABEL", "STOP",
                 "STRATEGY", "RISK", "MIN_BELOW_PCT", "MAX_DELTA", "MIN_APR_PCT", "REPORTS_OWN_OPTIONS",
                 "SKILL_VERSION", "CLOSE_INSTRUMENT", "CLOSE_MAX_COST")
@@ -69,7 +75,7 @@ STATUS = {
     "unreadable": "Couldn't read the options account · retrying",
     "finishing": "Finishing: waiting for {venue} to settle",
     "home": "Finishing: bringing its money home",
-    "holding": "Wk {week} · {put} · {pnl}",
+    "holding": "Wk {week} of {weeks} · {put} · {pnl}",
     "on_hold": "On hold: {why} · retry {retry}",
 }
 
@@ -468,7 +474,7 @@ def check_rule(source):
                         ("python3", "call quote(...), never python3"),
                         ("bevo.notify", "the program sends the notes; return the line to say"),
                         ("bevo.status", "the program writes the status; return what trigger() saw"),
-                        ("bevo.done", "the program stops itself after TIMES trades"),
+                        ("bevo.done", "the program stops itself"),
                         ("bevo-wallet", "the program sends the money home itself (--withdraw-on-finish)"),
                         ("idempotency", "the program adds the key; order() returns the argv without one")):
         if banned in source:
@@ -525,14 +531,18 @@ def build(a):
         if re.search(r"(^|\s),\d{3}\b", text):
             raise Refused("%s reads %r: the shell ate a $ figure. Put --name and --spec in "
                           "single quotes" % (flag, text))
-    if a.times is None:
+    weeks = None
+    if a.preset == "put-income":
         a.times = 1
-        if a.preset == "put-income" and a.end_at:
+        weeks = 1
+        if a.end_at:
             try:
                 ends = datetime.datetime.strptime(a.end_at, "%Y-%m-%d").replace(tzinfo=datetime.timezone.utc)
-                a.times = max(1, math.ceil((ends.timestamp() - time.time()) / (7 * 86400)))
+                weeks = max(1, math.ceil((ends.timestamp() - time.time()) / (7 * 86400)))
             except ValueError:
                 pass
+    elif a.times is None:
+        a.times = 1
     if a.need <= 0 or a.set_aside <= 0 or a.times < 1:
         raise Refused("--need and --set-aside are dollars above 0, --times at least 1")
     if a.need > a.set_aside:
@@ -590,6 +600,11 @@ def build(a):
     if len(RULE.findall(program)) != 1:
         raise Refused("duty_program.py has lost its rule marks; reinstall the skill")
     code = RULE.sub(lambda _: "# the rule\n" + rule.strip("\n") + "\n", program)
+    if a.preset == "put-income":
+        code = swap(code, 'TIMES = int(P.get("TIMES", 1))', "TIMES = 0")
+        code = swap(code, 'WEEKS = int(P.get("WEEKS") or 0)', 'WEEKS = int(P["WEEKS"])')
+    else:
+        code = swap(code, 'WEEKS = int(P.get("WEEKS") or 0)', "WEEKS = 0")
     compile(code, "duty.py", "exec")
 
     # Letters only: the agent refuses a name carrying a figure that is one of its settings.
@@ -603,8 +618,9 @@ def build(a):
         f.write(code)
 
     params = {"NAME": name, "ALLOCATION_USD": a.set_aside,
-              "NEED_USD": a.need, "TIMES": a.times, "DERIVE_PY": DERIVE_PY,
+              "NEED_USD": a.need, "DERIVE_PY": DERIVE_PY,
               "WALLET_LABEL": a.wallet_label}
+    params["WEEKS" if weeks else "TIMES"] = weeks or a.times
     if end_at:
         params["END_AT"] = end_at
     if a.max_loss is not None:
@@ -614,7 +630,7 @@ def build(a):
     params.update(pinned)
     params.update(extra)
     timer = {"kind": "timer", "intervalSeconds": a.every}
-    if a.times == 1:
+    if a.times == 1 and not weeks:
         timer["untilDone"] = True
     payload = {
         "name": slug,
@@ -622,7 +638,7 @@ def build(a):
         "title": "{NAME}",
         "movesFunds": True,
         "triggers": [timer],
-        "spendBasis": {"perTrade": "NEED_USD", "times": "TIMES"},
+        "spendBasis": {"perTrade": "NEED_USD", "times": "WEEKS" if weeks else "TIMES"},
         # Both as JSON text: that is the type the duty_create tool declares for them.
         "statusTemplate": json.dumps(STATUS, ensure_ascii=False),
         "params": json.dumps(params, ensure_ascii=False),
@@ -648,7 +664,7 @@ def main(argv=None):
     p.add_argument("--set-aside", required=True, type=float, help="dollars the owner set aside in total")
     p.add_argument("--need", required=True, type=float, help="dollars one trade needs")
     p.add_argument("--times", type=int, default=None,
-                   help="how many trades, then it stops (1; put-income: the weeks to --end-at)")
+                   help="how many trades, then it stops (1); ignored by put-income, which stops on --end-at")
     p.add_argument("--venue", default="derive", choices=("derive",), help=argparse.SUPPRESS)
     p.add_argument("--every", type=int, default=300, choices=(60, 300),
                    help="seconds between runs: 60 for a set time, 300 for a price or a schedule")

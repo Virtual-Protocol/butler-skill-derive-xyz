@@ -95,7 +95,7 @@ from `scripts/duty_program.py`, with the rule between its marks; `--preset put-i
 --risk conservative|aggressive` sells a put a week.
 
 **Put income** (`references/duty.md`): a put sold every week from the duty's own AI duty
-wallet, cash-settled, until an end date, a loss limit or a stop. The `STRATEGIES` table in
+wallet, cash-settled, until an end date, a loss limit or a stop (never a count of trades). The `STRATEGIES` table in
 `scripts/quote.py` holds both versions and `make_duty.py` pins its numbers into the duty:
 
 | | Conservative | Aggressive |
