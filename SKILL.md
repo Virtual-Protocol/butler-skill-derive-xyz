@@ -131,8 +131,8 @@ ask, and file nothing this turn.
    re-run; read step 1, tell them.
 
 7. [FIXED] Once a trade's card is filed, in that turn, unasked: `duty_list`; old `options-*`
-   first (`references/duty.md` § Old options duties). No `derive-lifecycle`: file it (Duty
-   usage), `params` only `DERIVE_SCRIPTS`. After a confirmed sale, only if they asked in step 3
+   first (`references/duty.md` § Old options duties). No `derive-lifecycle`: file it, `params` only
+   `DERIVE_SCRIPTS`, `movesFunds: false`. After a confirmed sale, only if they asked in step 3
    to own the asset: `derive-put-delivery` (`references/selling.md`).
 
 8. [FIXED] Withdraw only when asked, only free USDC: `--amount` at most this turn's
