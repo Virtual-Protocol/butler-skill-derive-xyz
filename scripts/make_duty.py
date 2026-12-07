@@ -187,9 +187,9 @@ def trigger():
     if positions:
         S["ar_expiry"] = max(expiry_of(row.get("instrument")) for row in positions)
         return False, "Holding " + put_line(positions[0].get("instrument"))
-    if time.time() < S.get("pi_pause", 0):
+    if not tick.reached(S.get("pi_pause", 0)):
         return False, "Paused after your close"
-    if float(ACCOUNT.get("lockedForPutsUsd") or 0) > 0 or time.time() < S.get("ar_expiry", 0) + SETTLE_GRACE:
+    if float(ACCOUNT.get("lockedForPutsUsd") or 0) > 0 or not tick.reached(S.get("ar_expiry", 0) + SETTLE_GRACE):
         return False, "Its last put is settling"
     if time.time() - S.get("traded_at", 0) < 900:
         return False, "Its new put is on its way"
@@ -529,7 +529,7 @@ def build(a):
         if a.preset == "put-income" and a.end_at:
             try:
                 ends = datetime.datetime.strptime(a.end_at, "%Y-%m-%d").replace(tzinfo=datetime.timezone.utc)
-                a.times = max(1, math.ceil((ends.timestamp() - time.time()) / (7 * 86400)) + 1)
+                a.times = max(1, math.ceil((ends.timestamp() - time.time()) / (7 * 86400)))
             except ValueError:
                 pass
     if a.need <= 0 or a.set_aside <= 0 or a.times < 1:
@@ -612,12 +612,15 @@ def build(a):
         params["WITHDRAW_ON_FINISH"] = True
     params.update(pinned)
     params.update(extra)
+    timer = {"kind": "timer", "intervalSeconds": a.every}
+    if a.times == 1:
+        timer["untilDone"] = True
     payload = {
         "name": slug,
         "spec": a.spec,
         "title": "{NAME}",
         "movesFunds": True,
-        "triggers": [{"kind": "timer", "intervalSeconds": a.every, "untilDone": True}],
+        "triggers": [timer],
         "spendBasis": {"perTrade": "NEED_USD", "times": "TIMES"},
         # Both as JSON text: that is the type the duty_create tool declares for them.
         "statusTemplate": json.dumps(STATUS, ensure_ascii=False),
@@ -644,7 +647,7 @@ def main(argv=None):
     p.add_argument("--set-aside", required=True, type=float, help="dollars the owner set aside in total")
     p.add_argument("--need", required=True, type=float, help="dollars one trade needs")
     p.add_argument("--times", type=int, default=None,
-                   help="how many trades, then it stops (1; put-income: the weeks to --end-at, plus one)")
+                   help="how many trades, then it stops (1; put-income: the weeks to --end-at)")
     p.add_argument("--venue", default="derive", choices=("derive",), help=argparse.SUPPRESS)
     p.add_argument("--every", type=int, default=300, choices=(60, 300),
                    help="seconds between runs: 60 for a set time, 300 for a price or a schedule")

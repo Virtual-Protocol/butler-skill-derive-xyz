@@ -273,7 +273,7 @@ def owner_close():
         ceiling = float(P.get("CLOSE_MAX_COST") or 0)
     except (TypeError, ValueError):
         ceiling = 0.0
-    if not name or ceiling <= 0 or name in S.get("closed", []) or time.time() < S.get("close_retry", 0):
+    if not name or ceiling <= 0 or name in S.get("closed", []) or not tick.reached(S.get("close_retry", 0)):
         return False
     positions = held()
     row = next((r for r in positions or [] if r.get("instrument") == name and float(r.get("size") or 0) < 0), None)
@@ -351,7 +351,7 @@ def stop_reason():
         return "you stopped it"
     if S.get("done", 0) >= TIMES:
         return f"all {TIMES} trade(s) made"
-    if END_AT and time.time() >= END_AT:
+    if END_AT and tick.reached(END_AT):
         return "it reached its end date"
     return None
 
@@ -402,11 +402,14 @@ def wallet_usdc():
             return None
         usdc = {}
         for b in row["balances"]:
-            if str(b.get("symbol") or "").upper() != "USDC" or b.get("chainId") is None:
+            if str(b.get("symbol") or "").upper() != "USDC":
                 continue
-            if b.get("amount") is None:
+            amount, where = b.get("amount"), b.get("chainId")
+            if where is None:
+                continue
+            if amount is None:
                 return None
-            usdc[int(b["chainId"])] = usdc.get(int(b["chainId"]), 0.0) + float(b["amount"])
+            usdc[int(where)] = usdc.get(int(where), 0.0) + float(amount)
         return usdc
     return None
 
@@ -629,7 +632,7 @@ for tick in bevo.ticks():
         else:
             bevo.status("watching", seen=seen, free=round(free), venue=WHERE)
         continue
-    if time.time() < S.get("retry_at", 0):  # five minutes between tries
+    if not tick.reached(S.get("retry_at", 0)):  # five minutes between tries
         hold = S.get("hold")
         if hold:
             bevo.status("on_hold", why=hold["why"], retry=clock(S["retry_at"]))

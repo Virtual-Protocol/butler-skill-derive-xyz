@@ -203,7 +203,8 @@ class PutIncomePreset(unittest.TestCase):
                               "MAX_DELTA": table["max_delta"], "MIN_APR_PCT": table["min_apr_pct"],
                               "REPORTS_OWN_OPTIONS": True, "WITHDRAW_ON_FINISH": True, "UNDERLYING": "ETH",
                               "END_AT": epoch, "MAX_LOSS_USD": 500.0, "WALLET_LABEL": "eth-put-income",
-                              "TIMES": 14})
+                              "TIMES": 13})
+            self.assertEqual(duty["triggers"], [{"kind": "timer", "intervalSeconds": 300}])
             with open(os.path.join(SCRIPTS, "..", "SKILL.md"), encoding="utf-8") as f:
                 version = re.search(r"^version:\s*(\S+)", f.read(), re.M).group(1)
             self.assertEqual(params["SKILL_VERSION"], version)
@@ -216,9 +217,10 @@ class PutIncomePreset(unittest.TestCase):
     def test_its_trades_run_to_the_end_date_when_times_is_left_out(self):
         args, _ = self.limits()
         _, answer, _ = self.run_it("--risk", "aggressive", *args)
-        self.assertEqual(json.loads(answer["duty_create"]["params"])["TIMES"], 14)
+        self.assertEqual(json.loads(answer["duty_create"]["params"])["TIMES"], 13)
         _, answer, _ = self.run_it("--risk", "aggressive", "--times", "3", *args)
         self.assertEqual(json.loads(answer["duty_create"]["params"])["TIMES"], 3)
+        self.assertNotIn("untilDone", answer["duty_create"]["triggers"][0])
 
     def test_refusals(self):
         args, _ = self.limits()
@@ -397,7 +399,8 @@ def run(world, ticks, rule=None, keep=False, **settings):
             if arriving and i >= arriving[0]:
                 world["cash"], world["arriving"] = world["cash"] + arriving[1], None
             world.update(world.get("script", {}).get(i, {}))
-            yield i
+            yield types.SimpleNamespace(
+                at=i, reached=lambda due: time.time() + TICK / 2 >= due)
 
     bevo.done, bevo.ticks = done, ticker
 
@@ -953,7 +956,7 @@ def offer(n, strike=1100, size=4.54, apr=22.0):
 
 FILL = {"filled_size": 4.54, "net_usd": 39.21, "premium_usd": 41.77, "fee_usd": 2.56, "platform_fee_usd": 0.0,
         "venue_fee_usd": 2.56}
-PI = {"UNDERLYING": "ETH", "ALLOCATION_USD": 5000, "NEED_USD": 150, "TIMES": 14, "WITHDRAW_ON_FINISH": True,
+PI = {"UNDERLYING": "ETH", "ALLOCATION_USD": 5000, "NEED_USD": 150, "TIMES": 13, "WITHDRAW_ON_FINISH": True,
       "WALLET_LABEL": "eth-puts", "MAX_LOSS_USD": 500, "STRATEGY": "put-income", "RISK": "conservative",
       "MIN_BELOW_PCT": 10, "MAX_DELTA": 0.1, "MIN_APR_PCT": 8, "REPORTS_OWN_OPTIONS": True,
       "SKILL_VERSION": "0.1.0"}
