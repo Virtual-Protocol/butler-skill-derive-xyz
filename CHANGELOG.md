@@ -23,11 +23,10 @@ and `ondoperps-xyz`.
   (from `options-lifecycle@12`, `options-put-delivery@2` and `options-order-manager@3`),
   Derive only, each taking `DERIVE_SCRIPTS`. A quote's `worked.params` carries it.
 - `SKILL.md` fires only when Derive is named.
-- **The Platforms row is refreshed between hourly syncs** (`bevo-platforms sync --venue
-  --wallet`, in the background): 15 s after an approved `open`, `buy`, `close`, `cancel` or
-  `withdraw` is carried out (Derive lists a fill's position seconds after its cash), and when
-  an `account` read first sees the holdings change (a deposit credited, a resting order
-  filled, an option settled). Never on a replay; state ages out after 90 days.
+- **The Platforms row is refreshed for what the Butler cannot see.** The Butler syncs 8 s
+  after a chat command or a duty note that runs this skill; the skill adds the background run
+  that carries out an approved card (15 s after, once Derive lists the fill) and a balance
+  watcher per wallet for a deposit crediting, a resting order filling and an option settling.
 - **`withdraw --all`**, or `--amount` to 6 decimals, exactly one of them. `--all` takes every
   unit of USDC from an account with nothing open, so no sub-cent dust is left as a row; the
   teardown (`venue.py withdraw`) and a duty's money home use it.
@@ -37,9 +36,6 @@ and `ondoperps-xyz`.
   (exit 1) was read as an unreadable ledger, so a setup whose card was refused at filing
   failed the same way on every later run.
 - `metadata.butler.portfolio.icon`: `assets/icon.png`, Derive's mark on an opaque tile.
-- **A balance watcher** (one background run per wallet) refreshes the row when a deposit is
-  credited (and stops if its card is turned down), each time a resting order fills until it
-  leaves the book (at most 3 days), and 30 minutes after each held option's expiry.
 - **A key's approval remembers how it ended.** A refused, rejected, lapsed or unfilled action is
   kept, not forgotten, so running the same command again says what happened and files no
   second card (the benchmark's "did it go through?" filed one). A new attempt is a new key.
