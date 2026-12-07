@@ -23,6 +23,23 @@ fix the owner's other duties, orders or cards, even a failing one or a card stil
 and never copy how an earlier duty was filed. When one bears on the money (a waiting card
 holds part of the free USDC), say so in one line; touch it only when they ask.
 
+## Old options duties
+
+The `options-trading` skill filed duties of its own before this skill existed. Each time
+`duty_list` is read (SKILL.md step 7, or before filing any duty here), settle them first:
+
+- **`options-lifecycle` and `options-account`**: they only read and report. Delete each
+  with `duty_delete`, without asking, and say so in one line ("I removed your old options
+  watcher; derive-lifecycle does that now"). Then file `derive-lifecycle` if it is missing.
+- **`options-put-delivery`, `options-order-manager`, or any options duty with a wallet of its
+  own**: it moves money. Never delete it unasked, and never file a `derive-put-delivery` or
+  `derive-order-manager` for an instrument it names: two duties would both buy on
+  assignment, or both work the order. Tell the owner what it does and ask whether to delete
+  it; on their yes, `duty_delete`. Butler refuses to delete one whose wallet's Derive account
+  still holds money or an option: its money comes out first (`references/account.md` § A
+  duty's own wallet), and an open option settles at expiry.
+- A duty they wrote themselves that trades Derive: ask, the same way.
+
 ## Your first reply
 
 Never file a duty in the turn it is asked, even when the ask names the time, the venue

@@ -1426,6 +1426,14 @@ def read_command(name, rest):
         return 1
 
 
+OTHER_WALLET_REFUSAL = (
+    "refused: --wallet acts for another Butler wallet only inside that wallet's own duty "
+    "(--auto-execute). In a chat the cards are signed by the owner's main wallet, so nothing was "
+    "filed: reading it is `account --wallet <address>`; its money comes out with its duty's own "
+    "teardown, and an old options-trading duty's wallet with `acp options withdraw` "
+    "(references/account.md)")
+
+
 def watch_balance(argv):
     """The background run that follows a deposit or a resting order (rail.watch_balance)."""
     import account
@@ -1494,12 +1502,19 @@ def main(argv=None):
     args = parser.parse_args(argv)
     rail.AUTO_EXECUTE = args.auto_execute
     rail.IN_DUTY = args.auto_execute
+    op = "setup" if args.op == "login" else args.op
     if args.wallet:
         if not rail.ADDRESS.match(args.wallet):
             print("refused: --wallet must be a 0x address", file=sys.stderr)
             return 2
+        # In a chat every card is the owner's main wallet's: another wallet's key setup, trade or
+        # withdrawal could never be signed by it, and a deposit would leave the main wallet's money
+        # in an account this skill cannot take it out of. Only that wallet's own duty acts for it.
+        if op != "orders" and not args.auto_execute:
+            print(OTHER_WALLET_REFUSAL, file=sys.stderr)
+            print(json.dumps(rail.envelope(2, None, OTHER_WALLET_REFUSAL), indent=2))
+            return 2
         rail.WALLET["override"] = args.wallet
-    op = "setup" if args.op == "login" else args.op
     run = {"setup": login, "orders": orders, "cancel": cancel, "withdraw": withdraw,
            "deposit": deposit}.get(op, trade)
     return rail.serve(run, args, Anomaly)

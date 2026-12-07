@@ -5,7 +5,7 @@ derive-xyz skill files this duty for it, and leaves it out of `derive-lifecycle`
 (EXCEPT), only when the owner asked, before the open, to end up owning the asset.
 Three moments matter and the owner should never have to ask about any of them:
 
-    the day before   where the asset is, and which way the note is leaning
+    the day before   where the asset is, and which way the put is leaning
     settlement       what they kept, or what they agreed to buy
     after that       the asset itself, bought for them
 
@@ -46,7 +46,7 @@ PREMIUM_USD = float(PARAMS.get("PREMIUM_USD") or 0)
 COLLATERAL_USD = float(PARAMS.get("COLLATERAL_USD") or 0)
 HEADS_UP_HOURS = float(PARAMS.get("HEADS_UP_HOURS") or 24)
 
-NAME = os.environ.get("BEVO_SERVICE_NAME") or "your note"
+NAME = os.environ.get("BEVO_SERVICE_NAME") or "your put"
 
 #: Settlement is published shortly after expiry, not at the stroke of it. Below this the duty waits quietly rather than reporting a
 #: missing price as a problem.
@@ -235,12 +235,40 @@ def heads_up():
         say("no index for %s this run; the heads-up waits for the next tick" % INSTRUMENT)
         return
     hours = max(0, (EXPIRY - time.time()) / 3600.0)
-    leaning = ("looks set to pay out in full" if spot >= STRIKE else
-               "is under your price, so you may end up buying %s at %s; if it settles there, "
-               "I will buy the %s for you" % (UNDERLYING, price(STRIKE), UNDERLYING))
-    bevo.notify("%s: %s is at %s. Your note %s. It settles in about %d hours."
+    leaning = ("That is above your %s: if it ends there you keep the whole premium and your collateral "
+               "is free again" % price(STRIKE) if spot >= STRIKE else
+               "That is under your %s, so you may end up buying %s at %s; if it settles there, "
+               "I will buy the %s for you" % (price(STRIKE), UNDERLYING, price(STRIKE), UNDERLYING))
+    bevo.notify("%s: %s is at %s. %s. It settles in about %d hours."
                 % (NAME, UNDERLYING, price(spot), leaning, round(hours)))
     bevo.state["heads_up_sent"] = True
+
+
+#: Duties that buy the asset when a sold put is assigned: options-trading's, and this one.
+DELIVERY_RECIPES = ("options-put-delivery", "derive-put-delivery")
+
+
+def other_delivery():
+    """Another live duty that buys the asset for this same option, or None. An old
+    options-trading duty and this one on one put would each buy it: the other one is left
+    to do it. Raises Unreadable when the duty list cannot be read, so nothing is bought blind."""
+    try:
+        duties = (bevo.read("/duties") or {}).get("duties") or []
+    except bevo.BevoError as exc:
+        raise Unreadable("duty list: %s" % exc)
+    for duty in duties:
+        if not isinstance(duty, dict) or duty.get("id") == bevo.SERVICE_ID or duty.get("enabled") is False:
+            continue
+        env = duty.get("env") or {}
+        if str(env.get("RECIPE") or "").split("@")[0] not in DELIVERY_RECIPES:
+            continue
+        try:
+            params = json.loads(env.get("PARAMS") or "{}")
+        except (TypeError, ValueError):
+            continue
+        if isinstance(params, dict) and str(params.get("INSTRUMENT") or "").strip().upper() == INSTRUMENT:
+            return duty
+    return None
 
 
 def deliver(settled):
@@ -289,7 +317,7 @@ def settle():
         say("could not read settlement: %s" % exc)
         if late > SETTLE_ALARM_SECONDS and not bevo.state.get("settle_alarm"):
             bevo.state["settle_alarm"] = True
-            bevo.notify("%s: your note has expired and I cannot read what it settled at, so I "
+            bevo.notify("%s: your put has expired and I cannot read what it settled at, so I "
                         "will not guess, and I will buy nothing until I can. Your money is not "
                         "at risk from this - it is my read that is broken. I will keep trying."
                         % NAME)
@@ -300,7 +328,7 @@ def settle():
     if settled is None:
         if late > SETTLE_ALARM_SECONDS and not bevo.state.get("settle_alarm"):
             bevo.state["settle_alarm"] = True
-            bevo.notify("%s: your note expired %d hours ago and %s has not published a "
+            bevo.notify("%s: your put expired %d hours ago and %s has not published a "
                         "settlement price yet. Nothing is lost and I am still watching."
                         % (NAME, round(late / 3600), VENUE_NAME))
         else:
@@ -320,7 +348,7 @@ def settle():
 
     shortfall = (STRIKE - settled) * SIZE
     net = PREMIUM_USD - shortfall
-    headline = ("%s settled at %s, under your %s. Your note was assigned: you agreed to buy "
+    headline = ("%s settled at %s, under your %s. You agreed to buy "
                 "%s %s at %s, which is %s more than they are worth today. After the %s premium "
                 "you are %s %s."
                 % (UNDERLYING, price(settled), price(STRIKE), fmt(SIZE), UNDERLYING,
@@ -334,8 +362,19 @@ def settle():
         bought = (" Your put was missing from your %s account at my last check before expiry, so "
                   "I did not buy the %s; check your positions." % (VENUE_NAME, UNDERLYING))
     else:
-        result = deliver(settled)
-        if result == "done":
+        try:
+            twin = other_delivery()
+        except Unreadable as exc:
+            say("could not read the duty list before buying: %s" % exc)
+            bevo.status("settling")
+            bevo.fail("duty list unreadable before delivery: %s" % exc)
+            return
+        result = ("twin" if twin is not None else deliver(settled))
+        if result == "twin":
+            bought = (" Another duty (%s) is set to buy the %s for this same put, so I left it to that one "
+                      "and bought nothing, rather than buy it twice." % (twin.get("name") or "an older one",
+                                                                          UNDERLYING))
+        elif result == "done":
             bought = " I have bought the %s for you, so you now own about %s %s." % (
                 UNDERLYING, fmt(SIZE), UNDERLYING)
         elif result == "pending":

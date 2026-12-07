@@ -689,6 +689,28 @@ class Rfq(Harness):
         self.assertEqual(out["total_cost_usd"], 2.55)
 
 
+class AnotherWallet(Harness):
+    OTHER = "0x2222222222222222222222222222222222222222"
+
+    def test_a_chat_never_acts_for_another_butler_wallet(self):
+        for argv in (["deposit", "--amount", "20", "--idempotency-key", "k:d"],
+                     ["withdraw", "--all", "--idempotency-key", "k:w"],
+                     ["setup"],
+                     OPEN[:-2] + ["--idempotency-key", "k:o"],
+                     ["cancel", "--order-id", "o-1", "--idempotency-key", "k:c"]):
+            world = World()
+            code, out, err = self.run_cli(world, *argv, "--wallet", self.OTHER)
+            self.assertEqual(code, 2, argv)
+            self.assertEqual((out["ok"], out["error"]["code"]), (False, "refused"))
+            self.assertIn("own duty", err)
+            self.assertEqual((world.filed, world.http), ([], []), argv)
+
+    def test_reading_it_is_fine(self):
+        world = World()
+        code, out, err = self.run_cli(world, "orders", "--wallet", self.OTHER)
+        self.assertNotIn("own duty", err)
+
+
 class RfqTakerProtection(Harness):
     def test_a_quote_dearer_than_the_book_is_said_as_such_not_as_no_quote(self):
         quote = {"best_quote": {"status": "open", "direction": "sell", "quote_id": "q-1", "legs": [

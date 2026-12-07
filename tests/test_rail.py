@@ -163,10 +163,10 @@ class Derive(unittest.TestCase):
         self.assertIn("run `setup` first", err)
         self.assertEqual(world.trades, [])
 
-    def test_another_butler_wallet_deposits_to_its_own_address(self):
+    def test_a_duty_s_own_wallet_deposits_to_its_own_address(self):
         other = "0x2222222222222222222222222222222222222222"
         world = World()
-        code, out, _ = run(world, "--amount", "25", "--wallet", other, *KEY)
+        code, out, _ = run(world, "--amount", "25", "--wallet", other, "--auto-execute", *KEY)
         self.assertEqual(code, 0)
         self.assertEqual(world.prime_wallet.lower(), other)
         self.assertNotIn(["bevo-read", "me"], world.calls)

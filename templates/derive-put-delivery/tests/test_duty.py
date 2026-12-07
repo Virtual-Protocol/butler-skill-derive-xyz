@@ -118,7 +118,7 @@ class FakeBevo:
 
 
 def run(params, times, reads=None, acp=(), statuses=None, state=None, name="ETH note"):
-    fake = FakeBevo(times, reads or {}, acp, statuses or {}, state or {})
+    fake = FakeBevo(times, {"/duties": {"duties": []}, **(reads or {})}, acp, statuses or {}, state or {})
     sys.modules["bevo"] = fake
     os.environ["PARAMS"] = json.dumps({"DERIVE_SCRIPTS": "/skills/derive-xyz/scripts", **params})
     os.environ["BEVO_SERVICE_NAME"] = name
@@ -168,7 +168,8 @@ class HeadsUp(unittest.TestCase):
     def test_once_inside_the_window(self):
         fake = run(PUT, [EXPIRY - hours(30), EXPIRY - hours(20), EXPIRY - hours(19)], dict(priced("2705.5"), **SOLD))
         self.assertEqual(len(fake.notes), 1)
-        self.assertIn("ETH is at $2,706. Your note looks set to pay out in full", fake.notes[0])
+        self.assertIn("ETH is at $2,706. That is above your $2,450: if it ends there you keep the whole premium",
+                      fake.notes[0])
 
     def test_under_the_strike_says_it_will_buy(self):
         fake = run(PUT, [EXPIRY - hours(5)], dict(priced("2300"), **SOLD))
@@ -214,8 +215,31 @@ class Delivery(unittest.TestCase):
             "--amount-in", "4488.00", "--token-out", "eth", "--chain-out", "8453",
             "--idempotency-key", KEY,
         ]])
-        self.assertIn("you agreed to buy 2.04 ETH at $2,450", fake.dones[0])
+        self.assertIn("You agreed to buy 2.04 ETH at $2,450", fake.dones[0])
         self.assertIn("you now own about 2.04 ETH", fake.dones[0])
+
+    def test_an_old_options_duty_on_the_same_put_buys_it_not_this_one(self):
+        old = {"id": "old-1", "name": "options-put-delivery", "enabled": True,
+               "env": {"RECIPE": "options-put-delivery@2",
+                       "PARAMS": json.dumps({"VENUE": "derive", "INSTRUMENT": PUT["INSTRUMENT"]})}}
+        fake = run(PUT, [SETTLED_AT], {**settled("2200"), "/duties": {"duties": [old]}},
+                   acp=[answer(executed=True)])
+        self.assertEqual(fake.acp_calls, [])
+        self.assertIn("rather than buy it twice", fake.dones[0])
+
+    def test_a_disabled_or_other_instrument_duty_does_not_stop_it(self):
+        others = [{"id": "a", "enabled": False, "env": {"RECIPE": "options-put-delivery@2",
+                                                        "PARAMS": json.dumps({"INSTRUMENT": PUT["INSTRUMENT"]})}},
+                  {"id": "b", "enabled": True, "env": {"RECIPE": "derive-put-delivery@0.1.0",
+                                                       "PARAMS": json.dumps({"INSTRUMENT": "ETH-20261225-1000-P"})}}]
+        fake = run(PUT, [SETTLED_AT], {**settled("2200"), "/duties": {"duties": others}},
+                   acp=[answer(executed=True)])
+        self.assertEqual(len(fake.acp_calls), 1)
+
+    def test_an_unreadable_duty_list_buys_nothing_and_tries_again(self):
+        fake = run(PUT, [SETTLED_AT], {**settled("2200"), "/duties": BevoError("down")},
+                   acp=[answer(executed=True)])
+        self.assertEqual((fake.acp_calls, fake.dones), ([], []))
 
     def test_the_buy_never_costs_more_than_the_collateral(self):
         fake = run(PUT, [SETTLED_AT], settled("2449.99"), acp=[answer(executed=True)])

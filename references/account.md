@@ -106,31 +106,27 @@ moves nothing and still costs a fee.
 
 A duty that trades (an order manager, or one from `references/duty.md`) always trades from
 a wallet of its own, and keeps its money in that wallet's Derive account, apart
-from the main one. "Bring my
-duty's money home" is these steps, never `:home`, and works whether the duty runs or not.
-`<ADDRESS>` is that wallet's address (`bevo-wallet list`, by its label):
+from the main one. A chat can **read** it (`account --wallet <ADDRESS>`, `<ADDRESS>` from
+`bevo-wallet list`, by its label) but never act for it: every chat card is the main
+wallet's, so `derive.py` refuses `--wallet` for anything but reads outside that duty. Never
+try, and never deposit into it from a chat. "Bring my duty's money home":
 
-1. **Read it:** `account --wallet <ADDRESS>`. Free is `freeForNewPutsUsd`.
-2. **Still running:** stop it first (`STOP` for an order manager, else pause it), or its
-   code may deposit what lands straight back.
-3. **An order resting:** `cancel --order <id> --wallet <ADDRESS>
-   --idempotency-key <KEY>:cancel`, a card. Money backing an open position stays until
-   it is closed or settles.
-4. **Withdraw:** `withdraw --all --wallet <ADDRESS>
-   --idempotency-key <KEY>:withdraw`, its cards: all its free USDC, to the last cent and
-   below, so nothing is left to show as a Platforms row. It lands in **the
-   duty's wallet** on Ethereum, not the owner's, less Derive's fee: about $1 a withdrawal, whatever the size. Say so first.
-5. **Home, once it has landed** (about 15 to 30 minutes on Derive):
-   `bevo-wallet withdraw --wallet <LABEL> --all --idempotency-key <KEY>:home`, a card,
-   into the main wallet. `holds nothing to withdraw` means it has not landed yet: wait
-   and try again, never call it done.
-6. `duty_delete`, if they asked for it. Deleting a duty also closes its Derive account
-   out by itself (`scripts/venue.py`): resting orders cancelled and free USDC withdrawn to
-   the duty's wallet. An open option is never sold at the market there; it settles to
-   cash at expiry, and the delete says it is still held.
+1. **A duty of this skill, still running or paused:** `duty_delete`, on their yes (it moves
+   money). Its teardown (`scripts/venue.py`) runs in the duty itself: resting orders
+   cancelled and free USDC withdrawn to the duty's wallet, then swept home. An open option
+   is never sold at the market; it settles to cash at expiry, and the delete says it is
+   still held. A duty built with `--withdraw-on-finish` does this itself on `STOP`
+   (`references/duty.md` § Stopping it).
+2. **An old `options-trading` duty's wallet** (an `options-order-manager`, or one the old
+   skill wrote): this skill holds no key for it. Its money comes out the way it went in,
+   through Butler's options rail, with a card:
+   `acp options withdraw --venue derive --amount <USDC> --wallet <LABEL> --idempotency-key <KEY>:withdraw`,
+   then `bevo-wallet withdraw --wallet <LABEL> --all --idempotency-key <KEY>:home` once it
+   has landed (15 to 30 minutes; `holds nothing to withdraw` means not yet). Butler refuses
+   to delete that duty while its Derive account holds money or an option, so take the money
+   out first; an open option settles at expiry.
 
-A duty built with `--withdraw-on-finish` does all of this itself on `STOP`
-(`references/duty.md` § Stopping it).
+Say first that Derive keeps about $1 of each withdrawal.
 
 ## Say to the owner
 

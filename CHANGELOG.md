@@ -54,6 +54,12 @@ and `ondoperps-xyz`.
   ownership question (selling) or the yes to the dollar figure (buying). A yes that does not
   pick the order book or RFQ files on the book.
 - An options ask that names no venue runs nothing from this skill and asks which venue.
+- **Nothing strands money from the old options-trading skill.** In a chat, `--wallet` is now
+  refused for everything but reads: every chat card is the main wallet's, so a deposit there
+  would have put the main wallet's money in an account this skill cannot take it out of. An
+  old options duty's wallet is emptied through Butler's options rail (`references/account.md`).
+  Old read-only options duties are deleted without asking; money-moving ones are asked about,
+  and never doubled by a new duty on the same instrument (`references/duty.md`).
 - **Listings print one row per line** (`markets` 229 lines to 20, `chain` 730 to 54, `screen`
   18 quotes on 18 lines): layout only, every row keeps every field.
 - **A trade turn reads one reference.** Each quote's line now sits in `selling.md` or
