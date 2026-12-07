@@ -7,6 +7,25 @@ there, and keeps the premium either way.
 This is not lending and not a vault. The owner is **selling someone else insurance**
 and keeping the fee. The premium is certain. What they own at expiry is not.
 
+## The quote
+
+A sale reads this file only. No amount from them: `minimum`, say what it needs, and ask.
+No asset named: `screen`, name the ones that are `tradeable`, and ask.
+
+```sh
+python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" minimum --underlying ETH
+python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" screen --collateral 5000
+python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --product cash_secured_put --underlying ETH --collateral 5000
+python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --product cash_secured_put --underlying ETH --collateral 5000 --tenor monthly --otm-pct 10
+python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --product cash_secured_put --underlying ETH --collateral 5000 --delta 0.20
+python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --product cash_secured_put --underlying ETH --collateral 5000 --expiry 2026-11-27 --strike 2100
+```
+
+The strike is the rule's (10% below today's price, monthly) unless they named one. Every
+quote carries `tradeable`, and `reasons` (Derive's own limit: nothing can be filed),
+`safeguards` (`waivable: true`: held until their yes, then quoted again with `--waive <ids>`;
+`references/helper.md` § Safeguards) and `warnings` (said as written, never stopping it).
+
 ## Does it fit?
 
 - **Would they buy the dip?** A note fits idle USDC whose owner would happily buy the

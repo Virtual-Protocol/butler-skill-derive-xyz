@@ -12,6 +12,23 @@ If the asset does not end past the strike, the option expires worthless and the 
 cost is gone. That cost is also the most they can lose: nothing is borrowed and
 nothing is locked beyond it.
 
+## The quote
+
+A buy reads this file only. `--budget` is the most they will spend, fees included; a size
+they named is `--size`.
+
+```sh
+python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --side buy --product call --underlying ETH --budget 200
+python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --side buy --product call --underlying ETH --budget 200 --tenor monthly --otm-pct 5
+python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --side buy --product put --underlying ETH --size 1 --delta 0.30
+python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --side buy --product put --underlying ETH --budget 50 --expiry 2026-11-13 --strike 2100
+```
+
+The strike is the rule's (5% past today's price, monthly) unless they named one. Every
+quote carries `tradeable`, and `reasons` (Derive's own limit: nothing can be filed),
+`safeguards` (`waivable: true`: held until their yes, then quoted again with `--waive <ids>`;
+`references/helper.md` § Safeguards) and `warnings` (said as written, never stopping it).
+
 ## The one yes
 
 One question decides a buy, on every buy: an explicit yes to the number, asked after the
@@ -129,6 +146,12 @@ the fall.
 An option the owner **bought** shows in `account` positions with a
 positive `size`; a sold note shows negative, and closing that one is a buy-back
 (`references/selling.md`).
+
+Quote it with its instrument and size from `positions`:
+
+```sh
+python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --side close --instrument ETH-20261030-2600-C --size 2.95
+```
 
 **The size is theirs, up to what they hold.** Read `positions` first. Asked to close
 more than the position ("sell 5 of my ETH calls" with 0.16 held), say so and ask:

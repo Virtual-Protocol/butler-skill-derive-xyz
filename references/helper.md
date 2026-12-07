@@ -22,31 +22,27 @@ Strikes and prices come once they pick one (`chain --underlying`, then a quote).
 
 ## The lines
 
-`SKILL.md` step 2 quotes with one of these, the one for the intent:
+Each quote's line is in the one reference its trade already needs, so a trade reads that
+reference and not this one:
+
+| Quote | Where its line is |
+| --- | --- |
+| Sell a put (and `minimum`, `screen`) | `references/selling.md` § The quote |
+| Buy back a sold put | `references/selling.md` § Buying back early |
+| Buy a call or a put | `references/buying.md` § The quote |
+| Sell back a bought option | `references/buying.md` § Closing early |
+
+The listings are here:
 
 ```sh
-python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" screen --collateral <USD>
-python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --product cash_secured_put --underlying <ASSET> --collateral <USD> [--expiry <DAY>] [--strike <N>]
-python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --side buy --product <PRODUCT> --underlying <ASSET> --budget <USD> [--expiry <DAY>] [--strike <N>]
-python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --side close --instrument <INSTRUMENT> --size <SIZE>
-python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --side buyback --instrument <INSTRUMENT> --size <SIZE> --premium-received <USD>
-```
-
-Filled in:
-
-```sh
-python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" screen --tenor monthly --collateral 5000
-python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --product cash_secured_put --underlying ETH --collateral 5000 --tenor monthly --otm-pct 10
-python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --product cash_secured_put --underlying ETH --collateral 5000 --tenor monthly --delta 0.20
-python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --side buy --product call --underlying ETH --budget 200 --tenor monthly --otm-pct 5
-python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --side buy --product put --underlying ETH --size 1 --tenor monthly --delta 0.30
-python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --side close --instrument ETH-20261030-2600-C --size 2.95
-python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --side buyback --instrument ETH-20261030-2300-P --size 2 --premium-received 61.40
 python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" chain --underlying ETH --tenor monthly --type C
-python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" minimum --underlying ETH
-python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" minimum --underlying ETH --expiry 2026-11-27
-python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --side buy --product put --underlying ETH --budget 50 --expiry 2026-11-13 --strike 2100
+python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" chain --underlying ETH --expiry 2026-11-27 --type P
 ```
+
+`markets`, `chain` and `screen` print one row per line. A `screen` row says only whether
+the asset can carry a note today (`tradeable`, with its `reasons`, `warnings` and any
+`safeguards`) and which put the rule lands on; it has no premium and no APR, which are the
+asset's own quote's.
 
 **The Virtuals platform fee on Derive is set in the skill**: `PLATFORM_FEE_RATE` in
 `scripts/derive.py`, a share of the premium (`0`, none, for now). The quote and the trade

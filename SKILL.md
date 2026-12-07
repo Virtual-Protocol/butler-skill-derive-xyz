@@ -71,8 +71,9 @@ ask, and file nothing this turn.
    setup`: Butler has no trading key for the account yet; it is set up with their first
    trade (step 5), or `setup` on their yes. Nothing to read yet: say so.
 
-2. [ADAPT] Quote with the line for the intent from `references/helper.md` § The lines
-   (read it first); the strike is a rule or theirs. Selling: the asset they named, or
+2. [ADAPT] Quote with the line in the one reference for the intent, and read only that
+   one: a sale or a buy-back, `references/selling.md`; a buy or a sell-back,
+   `references/buying.md`. The strike is a rule or theirs. Selling: the asset they named, or
    `screen` and ask (never an APR menu). **No amount from them:** `minimum` and ask the
    amount; no quote till then. Buying: `call` or `put`, `--budget` the most they'll spend.
    Closing: instrument and size from `positions`; positive is `--side close`; negative,
