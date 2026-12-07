@@ -726,7 +726,7 @@ class Finishing(unittest.TestCase):
         self.assertIn("withdraw --amount 249.99 --idempotency-key withdraw:svc:0", commands[1])
         self.assertEqual(commands[2], send("247.49", 0))
         self.assertEqual(count(notes, "it reached its end date, so it makes no new trades"), 1)
-        self.assertIn("$247.49 went back to your main wallet. 1 trade(s) made.", notes[-2])
+        self.assertIn("$247.49 went back to your AI Wallet. 1 trade(s) made.", notes[-2])
         self.assertEqual(notes[-1], "DONE")
         self.assertIn("home", statuses)
 
@@ -871,7 +871,7 @@ class Finishing(unittest.TestCase):
         world = {"free": 300, "cash": 50, "px": 1480, "met": lambda w: False, "fates": ["executed"]}
         notes, _, commands = run(world, 8, STOP=True, **HOME)
         self.assertEqual(world["cmd_ticks"][1], 2)  # sent once the withdrawal landed, not at once
-        self.assertIn("$346.99 went back to your main wallet", notes[-2])
+        self.assertIn("$346.99 went back to your AI Wallet", notes[-2])
 
     def test_a_send_that_went_through_with_an_error_is_not_resent(self):
         # Review 5.
@@ -909,7 +909,7 @@ class Finishing(unittest.TestCase):
         self.assertEqual([c for c in commands if c.startswith("bevo-wallet")],
                          [send("296.99", 0), send("40.00", 0, 8453)])
         self.assertEqual(world["sent"], [(1, 296.99), (8453, 40.0)])
-        self.assertIn("$336.99 went back to your main wallet", notes[-2])
+        self.assertIn("$336.99 went back to your AI Wallet", notes[-2])
         self.assertEqual(notes[-1], "DONE")
 
     def test_a_card_instead_of_a_send_is_left_for_the_owner(self):
@@ -920,7 +920,7 @@ class Finishing(unittest.TestCase):
         self.assertEqual([c for c in commands if c.startswith("bevo-wallet")], [send("296.99", 0)])
         self.assertEqual(count(notes, "Approve the card to send it"), 1)
         self.assertEqual(count(notes, "did not go through"), 0)
-        self.assertIn("$296.99 went back to your main wallet", notes[-2])
+        self.assertIn("$296.99 went back to your AI Wallet", notes[-2])
         self.assertEqual(notes[-1], "DONE")
 
     def test_an_unread_wallet_sends_nothing(self):

@@ -12,7 +12,7 @@ the ask", "no rush"): a cash-secured put sold or an option bought.
 
 ## What is different, said before the yes
 
-1. **It trades from a wallet of its own.** The money leaves their main wallet on one
+1. **It trades from a wallet of its own.** The money leaves their AI Wallet on one
    funding card, and from then on the duty trades with no further approval, inside the
    worst price they agreed.
 2. **It may not fill.** If the market moves away, nothing trades by the deadline and the
@@ -80,7 +80,7 @@ list`).
   duty with that quote's `worked.params` (a new order; a close is worked by the makers
   and the book only). To close now: step 5's `derive.py close … --wallet <its address>`, a card.
 - **Bring the money home:** `account.md` § A duty's own wallet: out of Derive into this
-  wallet, then into the main wallet, a card each. `duty_delete` is refused until then.
+  wallet, then into the AI Wallet, a card each. `duty_delete` is refused until then.
 - At expiry Derive settles in cash into that same account; the lifecycle duty gives
   the heads-up and the outcome, naming this wallet.
 

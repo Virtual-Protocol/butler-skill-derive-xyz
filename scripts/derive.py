@@ -1428,7 +1428,7 @@ def read_command(name, rest):
 
 OTHER_WALLET_REFUSAL = (
     "refused: --wallet acts for another Butler wallet only inside that wallet's own duty "
-    "(--auto-execute). In a chat the cards are signed by the owner's main wallet, so nothing was "
+    "(--auto-execute). In a chat the cards are signed by the owner's AI Wallet, so nothing was "
     "filed: reading it is `account --wallet <address>`; its money comes out with its duty's own "
     "teardown, and an old options-trading duty's wallet with `acp options withdraw` "
     "(references/account.md)")

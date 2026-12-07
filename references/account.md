@@ -141,7 +141,7 @@ account. Bought 0.5 SOL-20261106-116-C for $5.63."
 
 A duty's wallet: "Taking $<amount> out of Derive into the order's own wallet first: Derive
 keeps about $1 of it, and it lands in 15 to 30 minutes. Then a second card sends it to
-your main wallet."
+your AI Wallet."
 
 Withdraw: "Withdrawing $<amount> from Derive: two cards, a Derive login and the
 withdrawal. It reaches your wallet on Ethereum in about 15 to 30 minutes, less Derive's

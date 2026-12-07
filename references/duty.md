@@ -59,7 +59,7 @@ rule:
 
 1. **Its own wallet,** said, not asked: "It trades from a wallet of its own, funded by
    one card, so it trades the moment it fires with no card for you to approve." A duty
-   that trades always runs from its own wallet; never offer the main wallet for it.
+   that trades always runs from its own wallet; never offer the AI Wallet for it.
 2. **How much to set aside for it, in total,** asked in these words: "How much do you
    want to set aside for this duty in total?" One dollar figure the duty works with for
    every trade it makes; never "per put" or "per trade" in its place (each trade's size
@@ -81,7 +81,7 @@ Butler signs hands-free only for a duty's own wallet, so a duty that trades alwa
 from one: it trades the moment it fires, with no card to miss; it deposits on the venue
 itself; its money has its own account and Platforms row, apart from the owner's; and it
 can be copied. Free USDC already in their main options account stays there: the duty is
-funded from the main wallet by one card. When they want a card for every trade, or set
+funded from the AI Wallet by one card. When they want a card for every trade, or set
 aside less than $11 (the venue's minimum deposit), trade it in chat instead.
 
 ## Filing it
@@ -114,7 +114,7 @@ write only the rule, then run it.
      `--max-loss <USD>` (no new trade once that much of what it deposited is
      gone, counted with nothing open and still gone six hours later, trading nothing while
      it checks) and `--withdraw-on-finish`, so at the end it sends everything back to the
-     main wallet itself.
+     AI Wallet itself.
 4. **Do what it prints:**
    - `duty_create`: pass that object to the `duty_create` tool exactly as printed. It
      names the saved program by `codePath`; never send `code`, never change a field.
@@ -236,7 +236,7 @@ duty tries again on its next trigger. Say first that makers may not quote a smal
 On a short note, in chat: say what it is short and ask if they want to top it up, and by
 how much. Nothing moves without their yes. Then `bevo-wallet fund --wallet "<label>"
 --amount <usd>`, at least $12 (the venue's $11 minimum deposit plus the $0.50 it keeps:
-less never reaches the venue), one card from the main wallet; the duty moves it to the
+less never reaches the venue), one card from the AI Wallet; the duty moves it to the
 venue on its next run.
 
 ## What comes back
@@ -259,7 +259,7 @@ makes no new trade and waits until nothing ties money to the venue (no position,
 locked collateral, no fill or deposit still landing). Then it withdraws everything free
 (a cent under the figure read, less again only after "only $N is free"), waits for that
 to reach its wallet (24 hours at most), reads its wallet's USDC on each chain and sends
-each back to the main wallet (`bevo-wallet withdraw --amount`, no card), and finishes,
+each back to the AI Wallet (`bevo-wallet withdraw --amount`, no card), and finishes,
 saying what went home. Money that lands on the venue before then is withdrawn too. If the
 server files a card for that send instead, the duty says so once and finishes when the
 owner's approval has emptied its wallet. Never turn it off or delete it to stop it: its
@@ -284,8 +284,8 @@ when it is filed.
 
 1. **First reply**, as above. Offer the two versions in plain words and never call either
    "safe", "guaranteed" or "low risk": **Conservative** sells further from the price, so it
-   earns less and has to pay out less often; **Aggressive** sells closer, earns more and pays
-   out in cash more often. Either way the owner never gets the asset. Ask which, and how much
+   earns less and is assigned less often; **Aggressive** sells closer, earns more and is
+   assigned more often, paying the difference in cash. Either way the owner never gets the asset. Ask which, and how much
    to set aside; one put needs at least `min_collateral_usd` from
    `derive.py minimum --underlying <ASSET> --risk <RISK>`, run once per version when the
    owner has not chosen yet.
@@ -345,9 +345,6 @@ again. While a put is open the duty is `holding` and its locked collateral is no
 duty tells the owner of each put itself (`REPORTS_OWN_OPTIONS`), so `derive-lifecycle` skips
 its wallet. At the end date, the loss limit or `STOP` it finishes as Stopping it says. Change
 `MIN_BELOW_PCT`, `MAX_DELTA` or `MIN_APR_PCT` only when the owner asks.
-
-**Copying a put duty.** Not offered yet: say so. The owner can start their own put income
-by steps 1 to 3.
 
 **Closing a put early.** Only on the owner's ask. Chat cannot act for a duty's wallet, so it
 goes through the duty's settings. Quote the buyback and say its cost:

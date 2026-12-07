@@ -24,7 +24,7 @@ DERIVE_PY = P["DERIVE_PY"]
 END_AT = float(P.get("END_AT") or 0)  # an epoch: no new trade from then on
 MAX_LOSS = float(P.get("MAX_LOSS_USD") or 0)  # no new trade once this much of ALLOCATION is gone
 STOP = P.get("STOP") is True or str(P.get("STOP")).strip().lower() == "true"  # never "false" or "0"
-WITHDRAW = bool(P.get("WITHDRAW_ON_FINISH"))  # at the end, everything back to the main wallet
+WITHDRAW = bool(P.get("WITHDRAW_ON_FINISH"))  # at the end, everything back to the AI Wallet
 OWN_REPORT = P.get("REPORTS_OWN_OPTIONS") is True
 LABEL = str(P.get("WALLET_LABEL") or "")
 HOME_WAIT = 24 * 3600  # how long a venue withdrawal may take to reach its wallet
@@ -417,7 +417,7 @@ def wallet_usdc():
 
 
 def wallet_home(n):
-    """Its USDC back to the owner's main wallet: one `bevo-wallet withdraw --amount` per chain
+    """Its USDC back to the owner's AI Wallet: one `bevo-wallet withdraw --amount` per chain
     holding $1 or more, read from the wallet first. No `--to` pays the owner's own wallet on that
     chain, and from the duty's own session that runs without a card (`--all` always asks one).
     ("sent", dollars), ("asked", dollars) when the server filed a card instead, or (None, 0)."""
@@ -448,7 +448,7 @@ def done_home(reason):
     cash = S.get("home_cash")
     sent = f"${cash:,.2f}" if cash and cash >= 2 else "What was in its wallet"
     text = run_hook("wrapped", reason, cash if cash and cash >= 2 else None)
-    bevo.done(text or f"{NAME}: {reason}. {sent} went back to your main wallet. "
+    bevo.done(text or f"{NAME}: {reason}. {sent} went back to your AI Wallet. "
                       f"{S.get('done', 0)} trade(s) made.")
 
 
@@ -456,7 +456,7 @@ def finish(reason):
     """No new trade from here. Without WITHDRAW_ON_FINISH it stops now. With it, it waits until
     nothing ties money to the venue (no position, no locked collateral, no fill or deposit still
     landing), takes all its USDC off the venue, waits for that to reach its wallet, sends
-    everything in its wallet back to the main wallet (`bevo-wallet withdraw`), and then stops.
+    everything in its wallet back to the AI Wallet (`bevo-wallet withdraw`), and then stops.
     Money that shows up on the venue before the end sends it back to the withdrawal."""
     if not WITHDRAW:
         bevo.done(f"{NAME}: {reason}.")
@@ -465,7 +465,7 @@ def finish(reason):
         S["finishing_said"] = True
         text = run_hook("winding", reason) or (
             f"{NAME}: {reason}, so it makes no new trades. Once what it holds has "
-            f"settled, it sends all its money back to your main wallet.")
+            f"settled, it sends all its money back to your AI Wallet.")
         bevo.notify(text, push=f"{NAME} is finishing")
     now, positions = time.time(), held()
     if positions is None:
@@ -558,7 +558,7 @@ def finish(reason):
         return
     if sent == "asked":  # finishing now would withdraw that card: wait until the wallet is empty
         S["home_asked"] = True
-        say("home_card", f"{NAME}: its money is ready to go back to your main wallet. Approve the "
+        say("home_card", f"{NAME}: its money is ready to go back to your AI Wallet. Approve the "
             f"card to send it.", f"{NAME}: approve to send its money home")
         bevo.status("home")
         return
@@ -567,7 +567,7 @@ def finish(reason):
         done_home(reason)
         return
     S["home_retry"] = now + 1800
-    say("home", f"{NAME}: sending its money back to your main wallet did not go through. It "
+    say("home", f"{NAME}: sending its money back to your AI Wallet did not go through. It "
         f"tries again every 30 minutes.", f"{NAME}: not sent home yet")
     bevo.status("home")
 
