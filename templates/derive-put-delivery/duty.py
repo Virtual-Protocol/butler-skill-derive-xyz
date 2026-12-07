@@ -240,7 +240,10 @@ def heads_up():
                "That is under your %s, so you may end up buying %s at %s; if it settles there, "
                "I will buy the %s for you" % (price(STRIKE), UNDERLYING, price(STRIKE), UNDERLYING))
     bevo.notify("%s: %s is at %s. %s. It settles in about %d hours."
-                % (NAME, UNDERLYING, price(spot), leaning, round(hours)))
+                % (NAME, UNDERLYING, price(spot), leaning, round(hours)),
+                push="%s settles in about %d hours: %s at %s, %s your strike%s" % (
+                    NAME, round(hours), UNDERLYING, price(spot), "above" if spot >= STRIKE else "under",
+                    "" if spot >= STRIKE else "; I will buy the %s if it ends there" % UNDERLYING))
     bevo.state["heads_up_sent"] = True
 
 
@@ -320,7 +323,7 @@ def settle():
             bevo.notify("%s: your put has expired and I cannot read what it settled at, so I "
                         "will not guess, and I will buy nothing until I can. Your money is not "
                         "at risk from this - it is my read that is broken. I will keep trying."
-                        % NAME)
+                        % NAME, push="%s: settlement unreadable; buying nothing until it is" % NAME)
         bevo.status("settling")
         bevo.fail("settlement unreadable: %s" % exc)
         return
@@ -330,7 +333,8 @@ def settle():
             bevo.state["settle_alarm"] = True
             bevo.notify("%s: your put expired %d hours ago and %s has not published a "
                         "settlement price yet. Nothing is lost and I am still watching."
-                        % (NAME, round(late / 3600), VENUE_NAME))
+                        % (NAME, round(late / 3600), VENUE_NAME),
+                        push="%s: no settlement price yet; still watching" % NAME)
         else:
             say("settlement not published yet (%d min past expiry)" % round(late / 60))
         bevo.status("settling")

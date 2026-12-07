@@ -120,6 +120,7 @@ class FakeBevo:
 
     def notify(self, text, quiet=False, push=None):
         self.notes.append(str(text))
+        self.__dict__.setdefault("pushes", []).append(push)
         return {"ok": True}
 
     def status(self, next, last=None, next_at=None, **values):
@@ -353,6 +354,36 @@ class Settlement(unittest.TestCase):
         first = run([EARLY], World(derive=[call(cost=None)]))
         fake = self.after(first, {("ETH", EXPIRY): 2500.0})
         self.assertTrue(fake.notes[0].endswith("the call expired worthless."))
+
+
+class PushLines(unittest.TestCase):
+    """What the owner reads on the lock screen: the note's own words never ride a push."""
+
+    after = Settlement.after
+
+    def test_the_heads_up_says_which_side_of_the_strike(self):
+        above = run([EVE], World(derive=[put()]))
+        self.assertEqual(above.pushes, ["ETH $2,450 put, 30 Oct settles in about 20 hours: ETH at $2,500, "
+                                        "above your strike"])
+        under = run([EVE], World(derive=[put()], index={"ETH": 2400.0}))
+        self.assertEqual(under.pushes[0][-17:], "under your strike")
+        bought = run([EVE], World(derive=[call()]))
+        self.assertTrue(bought.pushes[0].endswith("out of the money"), bought.pushes)
+
+    def test_the_outcome_says_what_it_did(self):
+        for held, price, says in (
+                (put(), 2350.0, "ETH $2,450 put, 30 Oct settled: you pay $50.00, down $29.50 overall"),
+                (put(), 2500.0, "ETH $2,450 put, 30 Oct settled: you kept the $20.50 premium"),
+                (call(), 2700.0, "ETH $2,600 call, 30 Oct settled: paid you $20.00, up $16.00 overall"),
+                (call(), 2500.0, "ETH $2,600 call, 30 Oct settled: expired worthless, down $4.00 overall")):
+            first = run([EARLY], World(derive=[held]))
+            fake = self.after(first, {("ETH", EXPIRY): price})
+            self.assertEqual(fake.pushes, [says])
+
+    def test_the_alarm_says_it_is_still_watching(self):
+        first = run([EARLY], World(derive=[put()]))
+        fake = self.after(first, {}, times=[AFTER, EXPIRY + 7 * 3600])
+        self.assertEqual(fake.pushes, ["ETH $2,450 put, 30 Oct: no settlement price yet; still watching"])
 
 
 class ClosedOrUnreadable(unittest.TestCase):

@@ -4,6 +4,11 @@ A template takes its skill's version (`derive-lifecycle@<derive-xyz version>`).
 
 ## derive-xyz 0.1.0
 
+- **Push lines that say what happened.** The heads-up, the outcome and the alarm each carry
+  their own lock-screen line ("ETH $2,450 put, 30 Oct settled: you pay $50.00"), where the
+  push used to name only the duty.
+- **Filed with the first trade's card**, not after the trade is confirmed, which happens in the
+  background once the owner approves, after the chat turn has ended.
 - **An account that could not be read is not "No options held".** With the main account unread
   (no trading key, Derive down) and nothing tracked from an earlier run, the status is
   "Couldn't read the account", as it already was when the helper failed outright.

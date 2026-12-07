@@ -130,10 +130,10 @@ ask, and file nothing this turn.
    book. Exit 2: nothing traded; its reason as written. Exit 3: it may have traded: never
    re-run; read step 1, tell them.
 
-7. [FIXED] After a confirmed trade, unasked: `duty_list`; old `options-*` duties first
-   (`references/duty.md` § Old options duties). The owner needs one `derive-lifecycle`
-   (Duty usage). Missing: file it, `params` only `DERIVE_SCRIPTS`. Only if they asked in step 3
-   to own the asset: `derive-put-delivery` (`references/selling.md`). Never for an unknown trade.
+7. [FIXED] Once a trade's card is filed, in that turn, unasked: `duty_list`; old `options-*`
+   first (`references/duty.md` § Old options duties). No `derive-lifecycle`: file it (Duty
+   usage), `params` only `DERIVE_SCRIPTS`. After a confirmed sale, only if they asked in step 3
+   to own the asset: `derive-put-delivery` (`references/selling.md`).
 
 8. [FIXED] Withdraw only when asked, only free USDC: `--amount` at most this turn's
    `freeForNewPutsUsd`, or `--all` for all of it ("everything", "all my money"); never

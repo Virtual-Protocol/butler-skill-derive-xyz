@@ -1,6 +1,6 @@
 # derive-lifecycle
 
-Watches **every Derive option the owner holds** to its outcome: sold or bought, in the main wallet's Derive account and in every Butler wallet's own. One duty per owner, with nothing to set. The derive-xyz skill files it once, after the first confirmed trade, and never per trade.
+Watches **every Derive option the owner holds** to its outcome: sold or bought, in the main wallet's Derive account and in every Butler wallet's own. One duty per owner, with nothing to set. The derive-xyz skill files it once, in the turn its first trade's card is filed, and never per trade.
 
 ## How it is filed
 

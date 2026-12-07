@@ -78,7 +78,8 @@ Templates, each a complete folder in `templates/` (`recipe.json`, `duty.py`,
 `README.md`, `CHANGELOG.md`, `tests/`). A template's version is the skill's. Each takes
 `DERIVE_SCRIPTS`, the skill's scripts folder, since a duty's HOME is its run directory.
 
-- **`derive-lifecycle`:** one per owner, filed unasked after the first confirmed trade.
+- **`derive-lifecycle`:** one per owner, filed unasked in the turn the first trade's card is filed
+  (the trade itself is carried out later, by the background run, once the owner approves).
   Watches every option held in the main wallet's and every Butler wallet's Derive
   accounts: a heads-up the day before expiry and the outcome once it settles. Runs no
   money command, so it asks for no spending limit. A duty wallet is found from its Derive

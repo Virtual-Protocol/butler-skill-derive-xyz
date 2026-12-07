@@ -260,9 +260,34 @@ def heads_up(rec, now):
                    "That is above your %s: if it ends there your %s is sold at %s" % (price(strike), asset,
                                                                                     price(strike)))
     hours = round(max(0, rec["expiry"] - now) / 3600.0)
+    if rec["size"] > 0:
+        side = "in the money" if intrinsic(rec, spot) > 0 else "out of the money"
+    else:
+        side = "under your strike" if spot < strike else "above your strike"
     bevo.notify("%s: %s is at %s. %s. It settles in about %d hours." % (
-        label(rec), asset, price(spot), leaning, hours))
+        label(rec), asset, price(spot), leaning, hours),
+        push="%s settles in about %d hours: %s at %s, %s" % (label(rec), hours, asset, price(spot), side))
     return True
+
+
+def outcome_push(rec, settled):
+    """The lock-screen line for an outcome: what it did and where it leaves them, in a few words."""
+    size, call, cost = abs(rec["size"]), rec["kind"] == "C", rec["usd"]
+
+    def net(amount):
+        return "" if cost is None else ", %s %s overall" % ("down" if amount < 0 else "up", usd(abs(amount)))
+
+    if rec["size"] > 0:
+        paid = intrinsic(rec, settled)
+        if paid > 0:
+            return "%s settled: paid you %s%s" % (label(rec), usd(paid), net(paid - (cost or 0)))
+        return "%s settled: expired worthless%s" % (label(rec), net(-(cost or 0)))
+    if not call and settled < rec["strike"]:
+        owed = (rec["strike"] - settled) * size
+        return "%s settled: you pay %s%s" % (label(rec), usd(owed), net((cost or 0) - owed))
+    if call and settled > rec["strike"]:
+        return "%s settled: your %s was sold at %s" % (label(rec), rec["underlying"], price(rec["strike"]))
+    return "%s settled: you kept the %spremium" % (label(rec), "" if cost is None else usd(cost) + " ")
 
 
 def after(rec, text, net):
@@ -317,13 +342,14 @@ def settle(rec, now):
         say("could not read %s's settlement: %s" % (rec["instrument"], exc))
         settled = None
     if settled:
-        bevo.notify("%s: %s" % (label(rec), cash_outcome(rec, settled)))
+        bevo.notify("%s: %s" % (label(rec), cash_outcome(rec, settled)), push=outcome_push(rec, settled))
         return True
     late = now - rec["expiry"]
     if late > SETTLE_ALARM_SECONDS and not rec.get("alarm"):
         rec["alarm"] = True
         bevo.notify("%s: it expired %d hours ago and Derive has not published a settlement price yet, so I "
-                    "will not guess. Nothing is lost and I am still watching." % (label(rec), round(late / 3600)))
+                    "will not guess. Nothing is lost and I am still watching." % (label(rec), round(late / 3600)),
+                    push="%s: no settlement price yet; still watching" % label(rec))
     return False
 
 

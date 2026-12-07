@@ -62,6 +62,7 @@ class FakeBevo:
 
     def notify(self, text, quiet=False, push=None):
         self.notes.append(str(text))
+        self.__dict__.setdefault("pushes", []).append(push)
         return {"ok": True}
 
     def fail(self, reason):
@@ -170,6 +171,13 @@ class HeadsUp(unittest.TestCase):
         self.assertEqual(len(fake.notes), 1)
         self.assertIn("ETH is at $2,706. That is above your $2,450: if it ends there you keep the whole premium",
                       fake.notes[0])
+
+    def test_the_push_says_which_side_and_what_it_will_do(self):
+        above = run(PUT, [EXPIRY - hours(20)], dict(priced("2705.5"), **SOLD))
+        self.assertEqual(above.pushes, ["ETH note settles in about 20 hours: ETH at $2,706, above your strike"])
+        under = run(PUT, [EXPIRY - hours(5)], dict(priced("2300"), **SOLD))
+        self.assertEqual(under.pushes, ["ETH note settles in about 5 hours: ETH at $2,300, under your strike; "
+                                        "I will buy the ETH if it ends there"])
 
     def test_under_the_strike_says_it_will_buy(self):
         fake = run(PUT, [EXPIRY - hours(5)], dict(priced("2300"), **SOLD))
