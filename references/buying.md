@@ -12,22 +12,19 @@ If the asset does not end past the strike, the option expires worthless and the 
 cost is gone. That cost is also the most they can lose: nothing is borrowed and
 nothing is locked beyond it.
 
-## The first-time check
+## The one yes
 
-On an owner's first bought option ever, quote first, as always: these three questions
-come at the end of the offer, together with the yes to the number below, in the same
-reply. Never ask them before quoting, and never instead of the offer. A no or a vague
-answer to any of them ends it; one reply that says yes to all of them is all the yeses.
+One question decides a buy, on every buy: an explicit yes to the number, asked after the
+offer. "You can lose the whole $199.54 - yes?" A yes to the idea is not a yes to the
+amount. The figure goes in the question itself, card or text; "the entire amount spent is
+gone" is not a number. Their plain yes to it is the yes to file: quote again (SKILL.md
+step 5) and file.
 
-- "You can lose everything you pay for this. Clear?"
-- "It only makes money if ETH ends past the breakeven on the expiry date, and it is
-  worth a little less every day ETH stands still. Clear?"
-- "You can sell it back before then, but only for what the market pays at the time,
-  often less than you paid. Clear?"
-
-And before every buy, an explicit yes to the number: "You can lose the whole
-$199.54 - yes?" A yes to the idea is not a yes to the amount. The figure goes in the
-question itself, card or text; "the entire amount spent is gone" is not a number.
+There is no first-time check and no other question. What a buyer must know is said in the
+offer itself, as statements, every time: the whole cost can be lost; it pays only past the
+breakeven on the expiry date, and is worth a little less each day the asset stands still;
+selling it back early pays only what the market bids then, often less than was paid. Never
+ask anything before quoting, and never add "Clear?" questions to the offer.
 
 ## Choosing is theirs
 
@@ -174,10 +171,12 @@ A bought option pays cash and buys nothing, so it is never `derive-put-delivery`
 ($189.38 premium plus $0.65 in fees). The order allows 5% for the price moving before
 it fills, so you pay at most **$199.54**; you can set a different ceiling. If ETH is not
 above about $2,664 on 30 October you lose all of it, and it is worth a little less each
-day ETH stands still. You can lose the whole $199.54 - yes?"
+day ETH stands still. You can sell it back before then, but only for what the market pays
+at the time. You can lose the whole $199.54 - yes?"
 
-A quote with a warning and `rfq_offer`, the first-time check included: both are said
-before the questions, never dropped for them. "… The best ask is only 25 contracts and
+A quote with a warning and `rfq_offer`: both are said before the question, never dropped
+for it. A yes to the number that does not say which is the order book: file on the book,
+never ask again. "… The best ask is only 25 contracts and
 this buy is 40, so it may fill part-way. I can also ask the market makers for a price
 instead of taking the order book (RFQ): they get 20 seconds to quote inside your limit,
 and if none does, nothing trades. Order book or RFQ? Either way, you can lose the whole

@@ -48,5 +48,9 @@ and `ondoperps-xyz`.
 - **`markets` and `screen` read Derive concurrently**: 7.9 s to 1.5 s, and 18.7 s to 2.7 s.
 - **Deposit:** when `bevo-read assets` reads $0 cash because the token registry lookup failed,
   the wallet's own USDC/USDT rows (known contracts only) are counted instead.
-- **First-time questions come after the quote**, at the end of the offer, never before it.
+- **One disclosure and one yes per order, as the other venue skills do.** The three-question
+  first-time check is gone (nothing recorded whether an owner had traded before, so it was
+  asked unevenly): its facts are statements in every offer, and the one question is the
+  ownership question (selling) or the yes to the dollar figure (buying). A yes that does not
+  pick the order book or RFQ files on the book.
 - An options ask that names no venue runs nothing from this skill and asks which venue.

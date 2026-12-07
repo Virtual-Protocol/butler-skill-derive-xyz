@@ -41,9 +41,8 @@ Not this skill: covered calls, spreads or leverage.
 3. **Sizes are in the asset:** say "0.16 ETH", never "contracts", never convert.
 4. **The bad case first, in their words, before any upside number:** selling, from
    `bad_case`; buying, that what it costs is gone.
-5. **First time for that kind of trade:** its three questions (`references/selling.md`
-   or `references/buying.md`) end the offer, after the quote, never before it. A no or a
-   vague answer stops it.
+5. **One question decides it, after the offer, every time:** selling, the ownership
+   question; buying, the yes to the dollar figure. Nothing is asked before the quote.
 6. **Figures come only from this turn's reads:** never memory, never computed.
    `bevo-read assets` has none. Derive settles in cash: never the asset.
 

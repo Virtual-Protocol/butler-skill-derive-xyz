@@ -904,7 +904,7 @@ def describe_order(plan, route):
 
 
 def trade_intent(args):
-    """What the command asks, checked as the server parses `acp options`; the approval payload's key."""
+    """What the command asks, checked before anything is read; the approval payload's key."""
     name = args.instrument.strip().upper()
     parts = parse_option(name)
     if not parts:

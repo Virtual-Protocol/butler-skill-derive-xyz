@@ -27,21 +27,15 @@ and keeping the fee. The premium is certain. What they own at expiry is not.
   named is not offered; an expiry without that strike is refused with the strikes it
   lists, so say those and ask.
 
-## The first-time check
+## The one yes
 
-On an owner's first note ever, quote first, as always: these three questions come at
-the end of the offer, together with the ownership question, in the same reply. Never
-ask them before quoting, and never instead of the offer.
+One question decides a sale, on every sale: the ownership question, asked after the offer
+(§ The shape). Their plain yes to it is the yes to file: quote again (SKILL.md step 5) and
+file. A no or a vague answer ends it.
 
-- "If ETH falls hard, you end up paying the strike for it, at a loss. Clear?"
-- "Your money is locked until the expiry date. Getting out early means buying the
-  note back, and that can cost more than you were paid. Clear?"
-- "The premium is yours whatever happens. The collateral is not. Clear?"
-
-Nothing is filed, not even the deposit, until all four are a plain yes. A no or a vague
-answer to any of them ends it. One reply that says yes to all of them in their own words
-("I know the risks, happy to own ETH at that strike - go ahead") is the four yeses: quote
-again (SKILL.md step 5) and file.
+There is no first-time check and no other question. What a seller must know is said in
+the offer itself, as statements, every time. Never ask anything before quoting, and never
+add "Clear?" questions to the offer.
 
 ## Saying a note out loud
 
@@ -74,7 +68,8 @@ Four beats, in this order. The bad case comes first, with a dollar figure from
    fee, and it is yours whatever happens."
 3. **The good case.** "If ETH is above $2,200 on 30 October, you keep the $2.12 and
    your $286 is free again."
-4. **What is locked.** "Your $286 cannot be touched until 30 October."
+4. **What is locked.** "Your $286 cannot be touched until 30 October. Getting out early
+   means buying it back, which can cost more than you were paid."
 
 `apr_pct`, if said at all, comes after all four, with its condition (below).
 
@@ -208,8 +203,8 @@ the quote warns when fees pass 15% of it.
 "If ETH falls 25% to $1,844 by 30 October, you still pay $2,200 each for 0.13 ETH and
 are down about $44, even after the premium. In return you are paid **$2.12** now, after
 a $0.60 fee. If ETH is above $2,200 then, you keep it and your $286 is free again;
-until then it is locked." Then, on its own: "Happy to own 0.13 ETH at $2,200 on 30
-October?"
+until then it is locked, and getting out early means buying it back, which can cost more
+than you were paid." Then, on its own: "Happy to own 0.13 ETH at $2,200 on 30 October?"
 
 A no to that, and nothing after it: "Then a put is not for this money - every one is a
 promise to buy. I won't file anything."
