@@ -275,8 +275,10 @@ in the duty's wallet on Ethereum, less Derive's fee.
 
 A put sold every week from its own AI duty wallet, the next one as soon as the last settles,
 until an end date, a loss limit or the owner says stop: "put income on Derive", "sell a put
-every week", "weekly puts on Derive". Cash only: below the strike they pay the difference in
-cash, and it never buys the asset. Its rule is built in (`--preset put-income`); write no
+every week", "weekly puts on Derive". Cash only: below the strike the owner PAYS the
+difference in cash out of the collateral (never "is paid" it), and it never buys the asset.
+Their own wallet is the "AI Wallet" and the duty's is its "AI duty wallet"; never say "main
+wallet". Leave out the quote's `others_line`: a strategy runs on one venue. Its rule is built in (`--preset put-income`); write no
 `rule.py`. The numbers come from the `STRATEGIES` table in `quote.py`, pinned into the duty
 when it is filed.
 
@@ -317,6 +319,8 @@ when it is filed.
    quote's `strategy.below_floor` is true, say the put pays under the version's floor and
    that nothing is sold until one does. End date and loss limit are theirs; unnamed, offer 13
    weeks and the version's share of the amount set aside (Conservative 10%, Aggressive 20%).
+   Only a plain yes to this offer is the yes to file. A new end date, loss limit, amount or
+   version is not a yes: quote again with it and ask "Start?" once more.
 3. **On yes:** `bevo-wallet create --chain ethereum --label <name>`, then build it and do
    what it prints (Filing it, step 4: one funding card, the amount set aside plus 2%, at most $2):
 
@@ -326,8 +330,8 @@ when it is filed.
      --end-at <YYYY-MM-DD> --max-loss <USD> --param UNDERLYING=ETH
    ```
 
-   `--risk`, `--end-at` and `--max-loss` are required; it sells a put a week to the end date
-   (and one more), so no `--times`. It runs every 300 seconds: no `--every`.
+   `--risk`, `--end-at` and `--max-loss` are required; it sells a put a week until the end date,
+   so no `--times`. It runs every 300 seconds: no `--every`.
 
 What it does every five minutes: once nothing is open and the last put has settled (no
 collateral locked, 20 minutes past its 08:00 UTC expiry), or none was sold yet, it quotes
