@@ -334,6 +334,7 @@ def fire():
         bevo.status("unreadable")
         return
     account, main_wallet = main
+    main_read = account is not None
     scopes = {("", "derive"): account}
     labels = {}
     for wallet, where, account in wallet_accounts(main_wallet):
@@ -383,7 +384,9 @@ def fire():
         first = datetime.datetime.fromtimestamp(min(r["expiry"] for r in open_), datetime.timezone.utc)
         bevo.status("watching", count=len(open_), when="%d %s" % (first.day, first.strftime("%b")))
     else:
-        bevo.status("none")
+        # Nothing known to be held and the main account unread (no trading key, Derive down): that is
+        # not "no options held".
+        bevo.status("none" if main_read else "unreadable")
 
 
 for tick in bevo.ticks():

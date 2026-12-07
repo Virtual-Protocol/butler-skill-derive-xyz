@@ -381,6 +381,11 @@ class ClosedOrUnreadable(unittest.TestCase):
         fake = run([EARLY + i * QUARTER for i in range(1, 5)], world, state=first.state)
         self.assertEqual(held(fake), ["main|derive|ETH-20261030-2450-P|sold"])
 
+    def test_an_account_never_read_is_not_no_options_held(self):
+        fake = run([EARLY], World(derive=[put()], unreadable={"venue:derive"}))
+        self.assertEqual(fake.statuses[-1], ("unreadable", {}))
+        self.assertEqual(held(fake), [])
+
     def test_an_unreadable_wallet_keeps_what_it_held(self):
         world = World(wallets=[dict(WALLET, positions=[put(size=0.1, cost=1.12)])])
         first = run([EARLY], world)

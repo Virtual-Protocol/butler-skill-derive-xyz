@@ -4,6 +4,9 @@ A template takes its skill's version (`derive-lifecycle@<derive-xyz version>`).
 
 ## derive-xyz 0.1.0
 
+- **An account that could not be read is not "No options held".** With the main account unread
+  (no trading key, Derive down) and nothing tracked from an earlier run, the status is
+  "Couldn't read the account", as it already was when the helper failed outright.
 - **Plain words for a sold option.** The day-before heads-up and the outcome say "put" or
   "call", never "note", and say what Derive's cash settlement does: under the strike "you pay
   the difference, about $25.00, out of your collateral", not "you may end up buying ETH".
