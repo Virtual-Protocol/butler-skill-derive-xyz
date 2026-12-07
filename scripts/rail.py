@@ -577,17 +577,211 @@ def wallet_of_owner():
             return checksummed(kept["wallet"])
     except (OSError, ValueError, KeyError, TypeError):
         pass
+    return checksummed(owner_profile()["wallet"])
+
+
+def owner_profile():
+    """`bevo-read me`'s wallet and app language, kept a day: a stale wallet fails safe, since every
+    approval is checked against the wallet that signed it."""
+    path = os.path.join(STATE_DIR, "owner.json")
+    try:
+        with open(path) as fh:
+            kept = json.load(fh)
+        if time.time() - kept["at"] < OWNER_TTL_SEC and ADDRESS.match(kept["wallet"]) and "locale" in kept:
+            return kept
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
     body = run_json(["bevo-read", "me"], "bevo-read me")
-    wallet = str((body.get("user") or {}).get("agentWalletAddress") or "")
+    user = body.get("user") or {}
+    wallet = str(user.get("agentWalletAddress") or "")
     if not ADDRESS.match(wallet):
         raise Unreadable("bevo-read me named no wallet")
+    kept = {"wallet": wallet, "locale": user.get("locale"), "at": time.time()}
     try:
         os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
         with open(path, "w") as fh:
-            json.dump({"wallet": wallet, "at": time.time()}, fh)
+            json.dump(kept, fh)
     except OSError:
         pass
-    return checksummed(wallet)
+    return kept
+
+
+_LANG = {}
+
+
+def lang():
+    """en, ko or zh: the owner's app language for the words on a card or a note; English when unknown.
+    Read once a run: a failed read is English for the rest of it, not a read per word."""
+    if STATE_DIR not in _LANG:
+        try:
+            code = str(owner_profile().get("locale") or "en").lower()
+        except Exception:  # noqa: BLE001 - an unread language is English, never a lost card or note
+            code = "en"
+        _LANG[STATE_DIR] = code[:2] if code[:2] in WORDS else "en"
+    return _LANG[STATE_DIR]
+
+
+#: Every word the owner reads on a card or in a note, by app language. A card's field names stay
+#: English (they are signed, and bevo-server takes ASCII names only); what they say is the owner's.
+WORDS = {
+    "en": {
+        "put": "put", "call": "call",
+        "act_open": "Sell {amount} {name} (opens a {kind})", "act_buy": "Buy {amount} {name}",
+        "act_buyback": "Buy back {amount} {name} ({closes})", "act_sellback": "Sell back {amount} {name} ({closes})",
+        "act_cancel": "Cancel resting order {id}",
+        "closes_all": "closes it", "closes_part": "of {held} held",
+        "order_rfq": "RFQ: the best maker quote inside the bound, all or nothing",
+        "order_sell": "{kind} limit sell {amount} at {price} or more per contract{ro}",
+        "order_buy": "{kind} limit buy {amount} at {price} or less per contract{ro}",
+        "reduce_only": ", reduce-only",
+        "recv_min": "at least {usd} after fees", "recv_price": "${price} per contract or more, before fees",
+        "pay_max": "at most {usd}, fees included",
+        "pay_price": "${price} per contract or less, before fees (up to {usd})",
+        "coll_usdc": "{usd} USDC locked until it settles", "coll_asset": "{size} {asset} held until it settles",
+        "platform_fee": "{usd} (Virtuals)",
+        "account_sub": "Derive subaccount {id} ({name})", "account_new": "a new Derive {name} subaccount",
+        "account_id": "Derive subaccount {id}",
+        "moves_first": "up to {usd} USDC into it from your other Derive accounts",
+        "cancel_order": "{side} {size} {instrument} at {price}, {filled} filled",
+        "side_buy": "buy", "side_sell": "sell",
+        "purpose_open": "Approve this Derive sale", "purpose_buy": "Approve this Derive buy",
+        "purpose_close": "Approve closing this Derive option", "purpose_cancel": "Approve cancelling a Derive order",
+        "purpose_login_withdraw": "Log in to Derive to withdraw",
+        "purpose_withdraw": "Withdraw {amount} USDC from Derive to your wallet",
+        "purpose_login_setup": "Set up option trading on your Derive account",
+        "purpose_key": "Let Butler trade options on your Derive account (trading key)",
+        "wd_withdraw": "{usd} USDC from your Derive accounts", "wd_to": "your wallet {wallet} on Ethereum",
+        "wd_fee": "up to $1.00, taken by Derive", "wd_gather": "{usd} into subaccount {id}",
+        "key_allows": "option orders you approve, and moving USDC between your own Derive accounts",
+        "key_cannot": "withdraw, or send money out of your Derive accounts",
+        "L:Venue": "Venue", "L:Order": "Order", "L:You receive": "You receive", "L:You pay": "You pay",
+        "L:Collateral": "Collateral", "L:Platform fee": "Platform fee", "L:Account": "Account",
+        "L:Moves first": "Moves first", "L:Withdraw": "Withdraw", "L:To": "To", "L:Fee": "Fee",
+        "L:Gathers first": "Gathers first", "L:Allows": "Allows", "L:Cannot": "Cannot", "L:Key": "Key",
+        "L:Expires": "Expires",
+        "n_cancelled": "Done: your {name} order on Derive is cancelled.",
+        "n_sold": "Done: Sold {size} {name} on Derive", "n_bought": "Done: Bought {size} {name} on Derive",
+        "n_sold_back": "Done: Sold back {size} {name} on Derive",
+        "n_bought_back": "Done: Bought back {size} {name} on Derive",
+        "n_at": " at {price} each", "n_received": "; you received {usd} after fees",
+        "n_cost": "; it cost {usd} with fees",
+        "n_resting": "Placed on Derive: your order for {size} {name} is on the book at your price.",
+        "n_rest_left": " The other {size} is on the book at your price.",
+        "n_withdrawn": "Done: {usd} left Derive; it arrives in your wallet in about 20 minutes, on Ethereum.",
+        "n_done": "Done: what you approved on Derive went through.",
+        "n_maybe": "Stop: what you approved on Derive may have gone through, but its outcome could not be "
+                   "confirmed. Ask me to check before doing anything else.",
+        "n_nothing": "Nothing was done: {why}",
+        "n_unfinished": "I could not finish what you approved yet ({why}). Ask me and I will try again.",
+    },
+    "ko": {
+        "put": "풋", "call": "콜",
+        "act_open": "{name} {amount} 매도 ({kind} 신규)", "act_buy": "{name} {amount} 매수",
+        "act_buyback": "{name} {amount} 되사기 ({closes})", "act_sellback": "{name} {amount} 되팔기 ({closes})",
+        "act_cancel": "대기 주문 {id} 취소",
+        "closes_all": "전량 청산", "closes_part": "보유 {held} 중",
+        "order_rfq": "RFQ: 한도 안의 최우선 마켓메이커 호가, 전량 체결 아니면 미체결",
+        "order_sell": "{kind} 지정가 매도 {amount}, 계약당 {price} 이상{ro}",
+        "order_buy": "{kind} 지정가 매수 {amount}, 계약당 {price} 이하{ro}",
+        "reduce_only": ", 포지션 축소 전용",
+        "recv_min": "수수료 후 최소 {usd}", "recv_price": "계약당 ${price} 이상, 수수료 전",
+        "pay_max": "수수료 포함 최대 {usd}",
+        "pay_price": "계약당 ${price} 이하, 수수료 전 (최대 {usd})",
+        "coll_usdc": "{usd} USDC, 정산 시까지 묶임", "coll_asset": "{asset} {size}, 정산 시까지 보유",
+        "platform_fee": "{usd} (Virtuals)",
+        "account_sub": "Derive 하위 계정 {id} ({name})", "account_new": "새 Derive {name} 하위 계정",
+        "account_id": "Derive 하위 계정 {id}",
+        "moves_first": "다른 Derive 계정에서 최대 {usd} USDC 이동",
+        "cancel_order": "{instrument} {size} {side}, 가격 {price}, 체결 {filled}",
+        "side_buy": "매수", "side_sell": "매도",
+        "purpose_open": "이 Derive 매도 승인", "purpose_buy": "이 Derive 매수 승인",
+        "purpose_close": "이 Derive 옵션 청산 승인", "purpose_cancel": "Derive 주문 취소 승인",
+        "purpose_login_withdraw": "출금을 위한 Derive 로그인",
+        "purpose_withdraw": "Derive에서 내 지갑으로 {amount} USDC 출금",
+        "purpose_login_setup": "Derive 계정에서 옵션 거래 설정",
+        "purpose_key": "Butler가 Derive 계정에서 옵션을 거래하도록 허용 (거래 키)",
+        "wd_withdraw": "Derive 계정에서 {usd} USDC", "wd_to": "이더리움의 내 지갑 {wallet}",
+        "wd_fee": "최대 $1.00, Derive가 차감", "wd_gather": "하위 계정 {id}(으)로 {usd} 먼저 모음",
+        "key_allows": "내가 승인한 옵션 주문, 내 Derive 계정 간 USDC 이동",
+        "key_cannot": "출금 또는 Derive 계정 밖으로 송금",
+        "L:Venue": "거래소", "L:Order": "주문", "L:You receive": "받는 금액", "L:You pay": "내는 금액",
+        "L:Collateral": "담보", "L:Platform fee": "플랫폼 수수료", "L:Account": "계정",
+        "L:Moves first": "먼저 이동", "L:Withdraw": "출금", "L:To": "받는 곳", "L:Fee": "수수료",
+        "L:Gathers first": "먼저 모음", "L:Allows": "허용", "L:Cannot": "불가", "L:Key": "키",
+        "L:Expires": "만료",
+        "n_cancelled": "완료: Derive의 {name} 주문이 취소되었습니다.",
+        "n_sold": "완료: Derive에서 {name} {size} 매도", "n_bought": "완료: Derive에서 {name} {size} 매수",
+        "n_sold_back": "완료: Derive에서 {name} {size} 되팔기",
+        "n_bought_back": "완료: Derive에서 {name} {size} 되사기",
+        "n_at": ", 개당 {price}", "n_received": ", 수수료 후 {usd} 수령", "n_cost": ", 수수료 포함 {usd} 지출",
+        "n_resting": "Derive에 주문: {name} {size} 주문이 지정한 가격으로 호가창에 있습니다.",
+        "n_rest_left": " 나머지 {size}은(는) 지정한 가격으로 호가창에 있습니다.",
+        "n_withdrawn": "완료: {usd}가 Derive에서 출금되었습니다. 약 20분 후 이더리움의 지갑에 도착합니다.",
+        "n_done": "완료: Derive에서 승인한 작업이 처리되었습니다.",
+        "n_maybe": "중지: Derive에서 승인한 작업이 처리되었을 수 있지만 결과를 확인할 수 없습니다. "
+                   "다른 작업 전에 확인을 요청해 주세요.",
+        "n_nothing": "처리된 것이 없습니다: {why}",
+        "n_unfinished": "승인한 작업을 아직 마치지 못했습니다 ({why}). 요청하시면 다시 시도하겠습니다.",
+    },
+    "zh": {
+        "put": "看跌期权", "call": "看涨期权",
+        "act_open": "卖出 {amount} {name}（开仓{kind}）", "act_buy": "买入 {amount} {name}",
+        "act_buyback": "买回 {amount} {name}（{closes}）", "act_sellback": "卖回 {amount} {name}（{closes}）",
+        "act_cancel": "取消挂单 {id}",
+        "closes_all": "全部平仓", "closes_part": "持有 {held} 中的部分",
+        "order_rfq": "RFQ：限额内最优做市商报价，全部成交或不成交",
+        "order_sell": "{kind} 限价卖出 {amount}，每张不低于 {price}{ro}",
+        "order_buy": "{kind} 限价买入 {amount}，每张不高于 {price}{ro}",
+        "reduce_only": "，仅减仓",
+        "recv_min": "扣费后至少 {usd}", "recv_price": "每张不低于 ${price}，未扣费",
+        "pay_max": "含费最多 {usd}",
+        "pay_price": "每张不高于 ${price}，未含费（最多 {usd}）",
+        "coll_usdc": "{usd} USDC，锁定至结算", "coll_asset": "{size} {asset}，持有至结算",
+        "platform_fee": "{usd}（Virtuals）",
+        "account_sub": "Derive 子账户 {id}（{name}）", "account_new": "新的 Derive {name} 子账户",
+        "account_id": "Derive 子账户 {id}",
+        "moves_first": "先从您的其他 Derive 账户转入最多 {usd} USDC",
+        "cancel_order": "{side} {size} {instrument}，价格 {price}，已成交 {filled}",
+        "side_buy": "买入", "side_sell": "卖出",
+        "purpose_open": "批准此 Derive 卖出", "purpose_buy": "批准此 Derive 买入",
+        "purpose_close": "批准平仓此 Derive 期权", "purpose_cancel": "批准取消 Derive 订单",
+        "purpose_login_withdraw": "登录 Derive 以提现",
+        "purpose_withdraw": "从 Derive 提现 {amount} USDC 到您的钱包",
+        "purpose_login_setup": "在您的 Derive 账户上设置期权交易",
+        "purpose_key": "允许 Butler 在您的 Derive 账户交易期权（交易密钥）",
+        "wd_withdraw": "从您的 Derive 账户提取 {usd} USDC", "wd_to": "您在以太坊上的钱包 {wallet}",
+        "wd_fee": "最多 $1.00，由 Derive 收取", "wd_gather": "先将 {usd} 归集到子账户 {id}",
+        "key_allows": "您批准的期权订单，以及在您自己的 Derive 账户间转移 USDC",
+        "key_cannot": "提现，或把资金转出您的 Derive 账户",
+        "L:Venue": "交易所", "L:Order": "订单", "L:You receive": "您收到", "L:You pay": "您支付",
+        "L:Collateral": "抵押", "L:Platform fee": "平台费", "L:Account": "账户",
+        "L:Moves first": "先转入", "L:Withdraw": "提现", "L:To": "到", "L:Fee": "费用",
+        "L:Gathers first": "先归集", "L:Allows": "允许", "L:Cannot": "不能", "L:Key": "密钥",
+        "L:Expires": "到期",
+        "n_cancelled": "完成：您在 Derive 的 {name} 订单已取消。",
+        "n_sold": "完成：在 Derive 卖出 {size} {name}", "n_bought": "完成：在 Derive 买入 {size} {name}",
+        "n_sold_back": "完成：在 Derive 卖回 {size} {name}", "n_bought_back": "完成：在 Derive 买回 {size} {name}",
+        "n_at": "，每张 {price}", "n_received": "；扣费后您收到 {usd}", "n_cost": "；含费共花费 {usd}",
+        "n_resting": "已在 Derive 挂单：您的 {size} {name} 订单以您的价格挂在订单簿上。",
+        "n_rest_left": " 其余 {size} 以您的价格挂在订单簿上。",
+        "n_withdrawn": "完成：{usd} 已从 Derive 提出，约 20 分钟后到达您在以太坊上的钱包。",
+        "n_done": "完成：您在 Derive 批准的操作已执行。",
+        "n_maybe": "请停止：您在 Derive 批准的操作可能已执行，但无法确认结果。请先让我核实再做其他操作。",
+        "n_nothing": "未执行任何操作：{why}",
+        "n_unfinished": "我还没能完成您批准的操作（{why}）。告诉我，我会再试。",
+    },
+}
+
+
+def say(key, **values):
+    """One string in the owner's language (English when it lacks one), its blanks filled."""
+    words = WORDS.get(lang()) or WORDS["en"]
+    return (words.get(key) or WORDS["en"][key]).format(**values)
+
+
+def label(name):
+    """A card row's label as the owner reads it; the signed field name stays the English one."""
+    return say("L:" + name) if ("L:" + name) in WORDS["en"] else name
 
 
 def parallel(*calls):
@@ -789,14 +983,14 @@ def derive_session_key(wallet):
         # Kept before the cards are filed: a run killed in between finds the same key, not a new one.
         save_cred(wallet, {**cred, "pending": pending})
         file_signature(["acp", "wallet", "sign-message", "--message", stamp, "--purpose",
-                        "Set up option trading on your Derive account", "--idempotency-key", tag + ":login"],
+                        say("purpose_login_setup"), "--idempotency-key", tag + ":login"],
                        "acp wallet sign-message")
         file_signature(["bevo-wallet", "sign-typed-data", "--data", json.dumps(typed), "--chain-id", "1",
-                        "--purpose", "Let Butler trade options on your Derive account (trading key)",
+                        "--purpose", say("purpose_key"),
                         "--reading", json.dumps({
-                            "Allows": "option orders you approve, and moving USDC between your own Derive accounts",
-                            "Cannot": "withdraw, or send money out of your Derive accounts",
-                            "Key": address, "Expires": time.strftime("%Y-%m-%d", time.gmtime(expiry))}),
+                            label("Allows"): say("key_allows"), label("Cannot"): say("key_cannot"),
+                            label("Key"): address, label("Expires"): time.strftime("%Y-%m-%d", time.gmtime(expiry))},
+                            ensure_ascii=False),
                         "--idempotency-key", tag + ":key"], "bevo-wallet sign-typed-data")
     states = [card_result(pending["tag"] + suffix) for suffix in (":login", ":key")]
     if any(state == "refused" for state, _ in states):
@@ -940,7 +1134,7 @@ def request_approval(key, rows, payload, purpose, now=None):
     card_key = "%s:approve:%s" % (key, os.urandom(4).hex())
     filed = file_signature(["bevo-wallet", "sign-typed-data", "--data", json.dumps(typed),
                             "--chain-id", str(APPROVAL_CHAIN), "--purpose", purpose[:140],
-                            "--reading", json.dumps({label: value for label, value in rows[1:]}),
+                            "--reading", json.dumps({label(name): value for name, value in rows[1:]}, ensure_ascii=False),
                             "--idempotency-key", card_key], "bevo-wallet sign-typed-data")
     state = {"key": key, "card_key": card_key, "rows": rows, "typed": typed, "expires_sec": expires,
              "payload": payload, "status": "filed", "filed": filed if filed.get("status") == "signed" or filed.get("signature") else None}
@@ -1114,39 +1308,29 @@ def money_text(value):
 
 
 def outcome_line(out):
-    """One plain line for the owner: what the approved action did."""
-    venue_name = str(out.get("venue") or "").capitalize()
+    """One plain line for the owner, in their language: what the approved action did."""
     name, filled = out.get("instrument"), out.get("filled_size")
     if out.get("cancelled"):
-        return "Done: your %s order on %s is cancelled." % (name or "resting", venue_name)
+        return say("n_cancelled", name=name or "")
     if out.get("op") in ("open", "buy", "close") and name:
-        verb = {"open": "Sold", "buy": "Bought"}.get(out["op"]) or (
-            "Sold back" if out.get("side") == "sell" else "Bought back")
         if filled:
-            price = " at %s each" % money_text(out["avg_price"]) if out.get("avg_price") else ""
+            verb = {"open": "n_sold", "buy": "n_bought"}.get(out["op"]) or (
+                "n_sold_back" if out.get("side") == "sell" else "n_bought_back")
+            line = say(verb, size=filled, name=name)
+            if out.get("avg_price"):
+                line += say("n_at", price=money_text(out["avg_price"]))
             if out.get("net_usd") is not None:
-                money = "; you received %s after fees" % money_text(out["net_usd"])
+                line += say("n_received", usd=money_text(out["net_usd"]))
             elif out.get("total_cost_usd") is not None:
-                money = "; it cost %s with fees" % money_text(out["total_cost_usd"])
-            else:
-                money = ""
-            line = "Done: %s %s %s on %s%s%s." % (verb, filled, name, venue_name, price, money)
-        else:
-            line = "Placed on %s: your order for %s %s is on the book at your price." % (
-                venue_name, (out.get("resting") or {}).get("remaining_size") or "", name)
-            line = line.replace("for  ", "for ")
-        if (out.get("resting") or {}).get("remaining_size") and filled:
-            line += " The other %s is on the book at your price." % out["resting"]["remaining_size"]
-        return line
+                line += say("n_cost", usd=money_text(out["total_cost_usd"]))
+            line += {"zh": "。"}.get(lang(), ".")
+            if (out.get("resting") or {}).get("remaining_size"):
+                line += say("n_rest_left", size=out["resting"]["remaining_size"])
+            return line
+        return say("n_resting", size=(out.get("resting") or {}).get("remaining_size") or "", name=name)
     if out.get("withdrawn_usdc"):
-        sent = money_text(float(out["withdrawn_usdc"]))
-        if out.get("received_usdc") is not None:
-            return "Done: %s left %s and %s arrived in your wallet on %s." % (
-                sent, venue_name, money_text(float(out["received_usdc"])), out.get("chain") or "the chain")
-        return "Done: %s left %s; it arrives in your wallet%s." % (
-            sent, venue_name, " in " + out["arrives"] if str(out.get("arrives", "")).startswith("about") else
-            " on %s shortly" % out["chain"] if out.get("chain") else " shortly")
-    return "Done: what you approved on %s went through." % (venue_name or "the venue")
+        return say("n_withdrawn", usd=money_text(float(out["withdrawn_usdc"])))
+    return say("n_done")
 
 
 def notify(line):
@@ -1445,12 +1629,11 @@ def await_card(run, args, anomaly, key):
     if code == 0:
         notify(outcome_line(out))
     elif code == 3:
-        notify("Stop: what you approved on %s may have gone through, but its outcome could not be confirmed. "
-               "Ask me to check before doing anything else." % str((out or {}).get("venue") or "the venue").capitalize())
+        notify(say("n_maybe"))
     elif code == 2:
-        notify("Nothing was done: %s" % why.split(": ", 1)[-1])
+        notify(say("n_nothing", why=why.split(": ", 1)[-1]))
     else:
-        notify("I could not finish what you approved yet (%s). Ask me and I will try again." % why.split(": ", 1)[-1])
+        notify(say("n_unfinished", why=why.split(": ", 1)[-1]))
     return code
 
 

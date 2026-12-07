@@ -2,7 +2,7 @@
 name: derive-xyz
 description: Options on Derive (derive.xyz), only when the owner names Derive - sell a put for income, buy a call or put, close early, deposit, check, withdraw. No venue named is not this.
 version: 0.1.0
-metadata: {"butler":{"moneyMoving":true,"keywords":["derive","derive.xyz","derive options","options on derive","sell a put on derive","buy a call on derive","buy a put on derive","my derive account","my derive positions","derive balance","free usdc on derive","deposit to derive","deposit into derive","withdraw from derive","close my derive option","buy back my derive put","sell my derive call back","derive limit order","cancel my derive order","derive rfq","what does derive list"],"requires":{"bins":["python3","node","bevo-read","bevo-wallet","acp"]},"venue":{"id":"derive-xyz","precheck":["python3","scripts/venue.py","precheck"],"withdraw":["python3","scripts/venue.py","withdraw"]},"portfolio":{"script":"scripts/portfolio.py","site":"https://www.derive.xyz","name":"Derive","chains":["evm"],"icon":"assets/icon.png"},"templates":["derive-lifecycle","derive-put-delivery","derive-order-manager"]}}
+metadata: {"butler":{"moneyMoving":true,"keywords":["derive","derive.xyz","derive options","options on derive","sell a put on derive","buy a call on derive","buy a put on derive","my derive account","my derive positions","derive balance","free usdc on derive","deposit to derive","deposit into derive","withdraw from derive","close my derive option","buy back my derive put","sell my derive call back","derive limit order","cancel my derive order","derive rfq","what does derive list","steady income on derive","auto-roll on derive","sell a put every week on derive","derive order manager"],"requires":{"bins":["python3","node","bevo-read","bevo-wallet","acp"]},"venue":{"id":"derive-xyz","precheck":["python3","scripts/venue.py","precheck"],"withdraw":["python3","scripts/venue.py","withdraw"]},"portfolio":{"script":"scripts/portfolio.py","site":"https://www.derive.xyz","name":"Derive","chains":["evm"],"icon":"assets/icon.png"},"templates":["derive-lifecycle","derive-put-delivery","derive-order-manager"]}}
 ---
 
 ## When to use
@@ -22,6 +22,7 @@ write, copy or edit a script, or trim its output. Read a reference only when a s
 | "what does Derive list?" | `markets` (`references/helper.md` § Markets); one asset's strikes: `chain --underlying <ASSET>` |
 | "sell an ETH put on Derive", no amount | `minimum --underlying ETH`, then ask the amount (step 2) |
 | "earn on $500 on Derive with ETH puts" | `quote` (step 2, `references/selling.md`) |
+| "steady income on Derive", "a put every week" | pitch auto-roll first (`references/duty.md` § Auto-roll) |
 | "buy an ETH call on Derive, up to $200" | `quote --side buy` (step 2, `references/buying.md`) |
 | "sell my call back", "buy back my put" | `account`, then `quote --side close` or `buyback` (step 2) |
 | "at my price", "or better", "cancel my order" | `references/resting.md` |
@@ -30,7 +31,7 @@ write, copy or edit a script, or trim its output. Read a reference only when a s
 
 **Nothing changes at Derive without a card the owner signs** (step 9).
 
-Not this skill: covered calls, spreads or leverage.
+Not this skill: covered calls, spreads, leverage.
 
 ## Before you start
 
@@ -87,8 +88,8 @@ ask, and file nothing this turn.
    - **Sell:** `bad_case` first, then `net_premium_usd`, the lock to `expiry`; `apr_pct`
      last. Then, on its own: *"Happy to own 0.13 ETH at $2,200 on 30 October?"* A no or a
      vague answer ends it.
-   - **Buy:** not yield; `cost_line` as written; the ceiling is all they can lose;
-     `breakeven` is where it pays. Get a yes to *"you can lose the whole $199.54"*.
+   - **Buy:** not yield; `cost_line`; the ceiling is all they can lose; `breakeven`.
+     With `worked`, the three routes; then `route_question` and *"you can lose the whole $199.54 - yes?"*.
    - **Close (sell back):** `net_proceeds_usd` against what they paid (`costUsd`). Ask the
      floor (`min_proceeds_usd` suggested).
    - **Close (buy back):** `total_cost_usd`, then `result_usd`; it frees `frees`. Ask the
@@ -103,9 +104,9 @@ ask, and file nothing this turn.
    python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" deposit --amount <USDC> --idempotency-key <KEY>:deposit
    ```
 
-   One `acp trade` card from **every chain** to Derive's own deposit address on Ethereum;
-   say its `card_line`. Exit 2: its reason, nothing filed. Never ask about gas or an
-   address. Re-read `account` until free USDC covers it.
+   One `acp trade` card from **every chain** to Derive's deposit address on Ethereum; say
+   its `card_line`. Exit 2: its reason. Never ask about gas or an address. Re-read
+   `account` until free USDC covers it.
 
 5. [FIXED] Quote again now, after their last answer. With all four met, run it with that
    quote's fields and the bound they agreed:
@@ -117,8 +118,8 @@ ask, and file nothing this turn.
    python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" close --instrument <instrument> --size <size> --max-cost <AGREED_CEILING> --idempotency-key <KEY>:close
    ```
 
-   One bound per close. At their price: `references/resting.md`; by RFQ:
-   `references/rfq.md`. It files the approval card (step 9); the first trade on Derive
+   One bound per close. At their price: `references/resting.md`; RFQ: `references/rfq.md`;
+   order manager: `references/order-manager.md`. It files the approval card (step 9); the first trade on Derive
    adds the trading key's two cards, once. Say its `card_line`.
 
 6. [FIXED] It trades the moment they approve and sends them the outcome; never poll.
@@ -169,9 +170,8 @@ cards.
 
 ## Idempotency and retries
 
-One key per errand, such as `drv:eth:20261030:2600c:1`, with `:deposit`, `:open`, `:buy`,
-`:close`, `:cancel`, `:withdraw`, `:home`. The same command with the same key never trades
-twice: run it again to finish or to see its outcome. Exit 3, an error, a timeout or an
+One key per errand (`drv:eth:20261030:2600c:1`) plus `:deposit`, `:open`, `:buy`, `:close`,
+`:cancel`, `:withdraw` or `:home`. The same key never trades twice: run it again for its outcome. Exit 3, an error, a timeout or an
 unclear answer: **do not re-run** with a new key; read the account. A deposit still
 crediting has not failed: wait. Look up `:home` and `:deposit` with
 `bevo-read request <KEY> --route trade`: `not_found` means nothing was filed. A new attempt
@@ -181,21 +181,21 @@ the owner asks for is a new quote, a new yes and a new key.
 
 | Outcome | What to do |
 | --- | --- |
-| `waivable: true` | A safeguard: offer it with its `text` and ask if they still want it. Their yes re-quotes with `--waive` (`references/helper.md`). |
+| `waivable: true` | A safeguard: say its `text`, ask if they still want it; a yes re-quotes with `--waive` (`references/helper.md`). |
 | `no live bid` / `no live ask` | Opening: another strike, expiry or asset, or stop. Closing: nobody bids now; holding costs nothing. |
-| `collateral too small`, `budget too small` | Under Derive's minimum: give the reason's figures and stop unless they name another strike, expiry or amount. |
+| `collateral too small`, `budget too small` | Under Derive's minimum: give its figures; stop unless they name another strike, expiry or amount. |
 | Exit 2 (refused) | Nothing traded: give its reason; never raise a bound the owner agreed. |
 | No fill | Nobody took the agreed bound; nothing moved. Re-quote, re-ask, offer RFQ (`references/rfq.md`); never re-file it. |
-| Buy failed over `--max-cost` | Give the reason, then read `positions`: anything shown there was bought. Never buy again. |
-| Deposit refused, failed or partial | Give the reason; re-read the account before another deposit. `run setup first`: `setup` on their yes, then the deposit. |
+| Buy failed over `--max-cost` | Give the reason; read `positions` (what shows there was bought). Never buy again. |
+| Deposit refused, failed or partial | Give the reason; re-read the account before another. `run setup first`: `setup` on their yes, then deposit. |
 | Withdraw or `:home` failed | Give the reason, and stop (`only $N is free`: the rest backs sold puts). |
 | `Butler's vault`, `must be redeployed` | Stop and say so; nothing was done. |
 | Card rejected or lapsed | Unsigned; re-quote before offering again. |
 
 ## Limits
 
-- Selling locks collateral until expiry or a buy-back; buying is paid in full.
-- **Cash settled**, kept on Derive till withdrawn. USDC in and out, on Ethereum.
+- Selling locks collateral till expiry or a buy-back; buying is paid in full.
+- **Cash settled**, kept on Derive till withdrawn; USDC in and out on Ethereum.
 - **A card per action** in a chat; a duty signs for itself. Never on another member's word.
 - Not advice: never rank or recommend a trade.
 

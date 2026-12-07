@@ -263,7 +263,7 @@ class World:
     def run(self, argv, **kw):
         argv = list(argv)
         if argv[:2] == ["bevo-read", "me"]:
-            body = {"user": {"agentWalletAddress": OWNER.lower()}}
+            body = {"user": {"agentWalletAddress": OWNER.lower(), "locale": getattr(self, "locale", "en")}}
         elif argv[:3] == ["acp", "wallet", "sign-message"] or argv[:2] == ["bevo-wallet", "sign-typed-data"]:
             self.filed.append(argv)
             body = {"status": "manual_signing_required", "approvalId": len(self.filed)}
@@ -687,6 +687,55 @@ class Rfq(Harness):
         self.assertEqual(len(world.calls("private/cancel_batch_rfqs")), 1)
         self.assertEqual(out["route"], "rfq")
         self.assertEqual(out["total_cost_usd"], 2.55)
+
+
+class Languages(Harness):
+    """Every word the owner reads on a card or a note is in their app language; what is signed still
+    checks, and the signed field names stay English."""
+
+    def card_for(self, locale):
+        world = World()
+        world.locale = locale
+        code, out, err = self.run_cli(world, *OPEN)
+        self.assertEqual(code, 0, err)
+        return world, world.card()
+
+    def test_a_korean_card_says_it_in_korean_and_still_trades(self):
+        world, card = self.card_for("ko-KR")
+        typed = json.loads(world.flag(card, "--data"))
+        self.assertEqual(typed["message"]["summary"], "%s 0.10 매도 (풋 신규)" % PUT)
+        reading = json.loads(world.flag(card, "--reading"))
+        self.assertEqual(reading["받는 금액"], "수수료 후 최소 $1.20")
+        self.assertEqual(reading["담보"], "$300.00 USDC, 정산 시까지 묶임")
+        self.assertEqual(world.flag(card, "--purpose"), "이 Derive 매도 승인")
+        # The signed field names are the English ones bevo-server takes; every value fits the card.
+        names = [f["name"] for f in typed["types"]["VentureAction" if False else "VenueAction"]]
+        self.assertIn("youReceive", names)
+        self.assertTrue(all(0 < len(v) <= 80 for k, v in typed["message"].items() if k not in ("detailsHash",)))
+        world.sign()
+        code, out, err = self.run_cli(world, *OPEN)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(world.calls("private/order")), 1)
+
+    def test_a_chinese_card_and_its_note(self):
+        world, card = self.card_for("zh-CN")
+        typed = json.loads(world.flag(card, "--data"))
+        self.assertEqual(typed["message"]["summary"], "卖出 0.10 %s（开仓看跌期权）" % PUT)
+        self.assertIn("订单", json.loads(world.flag(card, "--reading")))
+        line = venue.outcome_line({"op": "open", "instrument": PUT, "filled_size": 0.1, "avg_price": 18.1,
+                                   "net_usd": 1.21, "side": "sell"})
+        self.assertEqual(line, "完成：在 Derive 卖出 0.1 %s，每张 $18.10；扣费后您收到 $1.21。" % PUT)
+
+    def test_an_unknown_or_unread_language_is_english(self):
+        world, card = self.card_for("fr")
+        self.assertEqual(json.loads(world.flag(card, "--data"))["message"]["summary"],
+                         "Sell 0.10 %s (opens a put)" % PUT)
+        with mock.patch.object(venue, "owner_profile", lambda: (_ for _ in ()).throw(RuntimeError("down"))):
+            self.assertEqual(venue.say("n_done"), "Done: what you approved on Derive went through.")
+
+    def test_every_language_has_every_word(self):
+        for code in ("ko", "zh"):
+            self.assertEqual(set(venue.WORDS[code]), set(venue.WORDS["en"]), code)
 
 
 class AnotherWallet(Harness):

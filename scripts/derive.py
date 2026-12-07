@@ -68,8 +68,8 @@ MODULES = {
 }
 #: Our Derive builder code, on every order; its wallet receives each order's `extra_fee`.
 REFERRAL_CODE = "virtuals"
-#: The Virtuals platform fee, a share of each order's premium sent as Derive's `extra_fee`
-#: (the server's DERIVE_BUILDER_FEE_RATE). Above MAX_PLATFORM_FEE_RATE is a typo and charges none.
+#: The Virtuals platform fee, a share of each order's premium sent as Derive's `extra_fee`.
+#: 0 to start (owner's call, 2026-12-07). Above MAX_PLATFORM_FEE_RATE is a typo and charges none.
 PLATFORM_FEE_RATE = 0.0
 MAX_PLATFORM_FEE_RATE = 0.05
 #: Slack on the fee ceiling for the index moving between pricing and the fill.
@@ -553,7 +553,7 @@ def fee_ceiling_usd(inst, index, mark, size):
 
 
 def closes(size, held):
-    return "closes it" if size >= held - 1e-9 else "of %s held" % ("%g" % held)
+    return rail.say("closes_all") if size >= held - 1e-9 else rail.say("closes_part", held="%g" % held)
 
 
 def signed_max_fee_per_unit(inst, index, limit_price, size, ceiling_per_unit):
@@ -896,11 +896,10 @@ def order_label(key):
 
 def describe_order(plan, route):
     if route == "rfq":
-        return "RFQ: the best maker quote inside the bound, all or nothing"
+        return rail.say("order_rfq")
     kind = {"ioc": "IOC", "gtc": "GTC", "post_only": "Post-only"}[plan["time_in_force"]]
-    return "%s limit %s %s at %s or %s per contract%s" % (
-        kind, plan["side"], plan["amount"], plan["limit_price"], "more" if plan["side"] == "sell" else "less",
-        ", reduce-only" if plan["reduce_only"] else "")
+    return rail.say("order_sell" if plan["side"] == "sell" else "order_buy", kind=kind, amount=plan["amount"],
+                    price=plan["limit_price"], ro=rail.say("reduce_only") if plan["reduce_only"] else "")
 
 
 def trade_intent(args):
@@ -974,12 +973,13 @@ def plan_trade(trader, intent, parts, label):
             sub_id = sub["subaccount_id"]
         plan = make_plan(inst, ticker, index, ceiling, "sell", size, route, net_min=intent["min_premium"],
                          price=intent.get("price"))
-        bound = ("at least %s after fees" % money(intent["min_premium"]) if not resting
-                 else "$%s per contract or more, before fees" % plan["limit_price"])
-        rows = [("Action", "Sell %s %s (opens a %s)" % (plan["amount"], name, "put" if parts["type"] == "P" else "call")),
+        bound = (rail.say("recv_min", usd=money(intent["min_premium"])) if not resting
+                 else rail.say("recv_price", price=plan["limit_price"]))
+        rows = [("Action", rail.say("act_open", amount=plan["amount"], name=name,
+                                    kind=rail.say("put" if parts["type"] == "P" else "call"))),
                 ("Venue", "Derive"), ("Order", describe_order(plan, route)), ("You receive", bound),
-                ("Collateral", "%s USDC locked until it settles" % money(lock) if parts["type"] == "P"
-                 else "%s %s held until it settles" % (size, parts["underlying"]))]
+                ("Collateral", rail.say("coll_usdc", usd=money(lock)) if parts["type"] == "P"
+                 else rail.say("coll_asset", size=size, asset=parts["underlying"]))]
     elif intent["op"] == "buy":
         side = "buy"
         plan = make_plan(inst, ticker, index, ceiling, "buy", size, route, max_cost=intent["max_cost"],
@@ -987,9 +987,9 @@ def plan_trade(trader, intent, parts, label):
         need = resting_buy_cost_usd(ceiling, size, intent["price"]) if resting else intent["max_cost"]
         target = universe
         move_cap, creates, sub_id = plan_funding(account, target, need)
-        bound = ("at most %s, fees included" % money(intent["max_cost"]) if not resting
-                 else "$%s per contract or less, before fees (up to %s)" % (plan["limit_price"], money(need)))
-        rows = [("Action", "Buy %s %s" % (plan["amount"], name)), ("Venue", "Derive"),
+        bound = (rail.say("pay_max", usd=money(intent["max_cost"])) if not resting
+                 else rail.say("pay_price", price=plan["limit_price"], usd=money(need)))
+        rows = [("Action", rail.say("act_buy", amount=plan["amount"], name=name)), ("Venue", "Derive"),
                 ("Order", describe_order(plan, route)), ("You pay", bound)]
     else:
         holder = holder_of(account, name)
@@ -1011,9 +1011,9 @@ def plan_trade(trader, intent, parts, label):
                 move_cap, _, _ = plan_funding(account, target, need)
             plan = make_plan(inst, ticker, index, ceiling, "buy", size, route, max_cost=intent["max_cost"],
                              reduce_only=True)
-            rows = [("Action", "Buy back %s %s (%s)" % (plan["amount"], name, closes(size, -held))), ("Venue", "Derive"),
-                    ("Order", describe_order(plan, route)),
-                    ("You pay", "at most %s, fees included" % money(intent["max_cost"]))]
+            rows = [("Action", rail.say("act_buyback", amount=plan["amount"], name=name, closes=closes(size, -held))),
+                    ("Venue", "Derive"), ("Order", describe_order(plan, route)),
+                    ("You pay", rail.say("pay_max", usd=money(intent["max_cost"])))]
         else:
             side = "sell"
             if held < 0:
@@ -1023,15 +1023,15 @@ def plan_trade(trader, intent, parts, label):
                 raise NotFilled("only %s %s is held; nothing was sold" % (held, name))
             plan = make_plan(inst, ticker, index, ceiling, "sell", size, route, net_min=intent["min_proceeds"],
                              reduce_only=True)
-            rows = [("Action", "Sell back %s %s (%s)" % (plan["amount"], name, closes(size, held))), ("Venue", "Derive"),
-                    ("Order", describe_order(plan, route)),
-                    ("You receive", "at least %s after fees" % money(intent["min_proceeds"]))]
+            rows = [("Action", rail.say("act_sellback", amount=plan["amount"], name=name, closes=closes(size, held))),
+                    ("Venue", "Derive"), ("Order", describe_order(plan, route)),
+                    ("You receive", rail.say("recv_min", usd=money(intent["min_proceeds"])))]
     name_of_account = universe["name"] if intent["op"] != "close" else universe_name(holder)
-    rows.append(("Platform fee", "%s (Virtuals)" % money(plan["extra_fee"])))
-    rows.append(("Account", "Derive subaccount %s (%s)" % (sub_id, name_of_account) if sub_id
-                 else "a new Derive %s subaccount" % name_of_account))
+    rows.append(("Platform fee", rail.say("platform_fee", usd=money(plan["extra_fee"]))))
+    rows.append(("Account", rail.say("account_sub", id=sub_id, name=name_of_account) if sub_id
+                 else rail.say("account_new", name=name_of_account)))
     if move_cap > 0:
-        rows.append(("Moves first", "up to %s USDC into it from your other Derive accounts" % money(move_cap)))
+        rows.append(("Moves first", rail.say("moves_first", usd=money(move_cap))))
     payload = {"intent": intent, "plan": plan, "route": route, "side": side, "subaccount_id": sub_id,
                "target": target, "need": need, "move_cap": move_cap, "creates": creates, "label": label,
                "expiry_sec": parts["expiry_sec"]}
@@ -1171,7 +1171,7 @@ def trade(args):
     else:
         rows, payload = None, None
     status, value = rail.approve(rows, args.idempotency_key, wallet, payload,
-                                  purpose="Approve this Derive %s" % intent["op"])
+                                  purpose=rail.say("purpose_" + intent["op"]))
     if status == "waiting":
         return {"venue": "derive", **value}
     if status == "done":
@@ -1226,12 +1226,14 @@ def cancel(args):
         order = order_view(row.get("order") or row, args.subaccount)
         if order["status"] != "open":
             raise Refused("order %s is %s, not resting; nothing to cancel" % (args.order_id, order["status"]))
-        rows = [("Action", "Cancel resting order %s" % args.order_id[:60]), ("Venue", "Derive"),
-                ("Order", "%s %s %s at %s, %s filled" % (order["side"], order["size"], order["instrument"],
-                                                        order["limit_price"], order["filled_size"])),
-                ("Account", "Derive subaccount %s" % args.subaccount)]
+        rows = [("Action", rail.say("act_cancel", id=args.order_id[:60])), ("Venue", "Derive"),
+                ("Order", rail.say("cancel_order", side=rail.say("side_" + order["side"]) if order["side"] in
+                                   ("buy", "sell") else order["side"], size=order["size"],
+                                   instrument=order["instrument"], price=order["limit_price"],
+                                   filled=order["filled_size"])),
+                ("Account", rail.say("account_id", id=args.subaccount))]
         payload = dict(want, instrument=order["instrument"])
-    status, value = rail.approve(rows, key, wallet, payload, purpose="Approve cancelling a Derive order")
+    status, value = rail.approve(rows, key, wallet, payload, purpose=rail.say("purpose_cancel"))
     if status == "waiting":
         return {"venue": "derive", **value}
     if status == "done":
@@ -1321,15 +1323,15 @@ def withdraw(args):
         stamp = str(int(time.time() * 1000))
         tag = "%s:withdraw:%s" % (key, stamp[-6:])
         rail.file_signature(["acp", "wallet", "sign-message", "--message", stamp, "--purpose",
-                              "Log in to Derive to withdraw", "--idempotency-key", tag + ":login"],
+                              rail.say("purpose_login_withdraw"), "--idempotency-key", tag + ":login"],
                              "acp wallet sign-message")
-        reading = {"Withdraw": "%s USDC from your Derive accounts" % money(float(amount)),
-                   "To": "your wallet %s on Ethereum" % wallet, "Fee": "up to $1.00, taken by Derive"}
+        reading = {rail.label("Withdraw"): rail.say("wd_withdraw", usd=money(float(amount))),
+                   rail.label("To"): rail.say("wd_to", wallet=wallet), rail.label("Fee"): rail.say("wd_fee")}
         if gather > 0:
-            reading["Gathers first"] = "%s into subaccount %s" % (money(gather), main["subaccount_id"])
+            reading[rail.label("Gathers first")] = rail.say("wd_gather", usd=money(gather), id=main["subaccount_id"])
         rail.file_signature(["bevo-wallet", "sign-typed-data", "--data", json.dumps(typed), "--chain-id", "1",
-                              "--purpose", "Withdraw %s USDC from Derive to your wallet" % amount_text,
-                              "--reading", json.dumps(reading), "--idempotency-key", tag + ":action"],
+                              "--purpose", rail.say("purpose_withdraw", amount=amount_text),
+                              "--reading", json.dumps(reading, ensure_ascii=False), "--idempotency-key", tag + ":action"],
                              "acp wallet sign-typed-data")
         state = {"key": key, "status": "filed", "expires_sec": int(time.time()) + 15 * 60,
                  "payload": {"amount": amount_text, "all": everything, "need": need,

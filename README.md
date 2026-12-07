@@ -132,12 +132,12 @@ days unused. Outside a Butler (no `bevo-platforms` on `PATH`) nothing is kept or
 
 ## Open before release
 
+- The Virtuals platform fee on Derive starts at 0 (`PLATFORM_FEE_RATE` in `scripts/derive.py`).
+
 - `bevo-wallet sign-typed-data` from chat and `acp wallet sign-message` must be released
   on every butler that installs this skill.
 - An options ask that names no venue: this skill runs nothing and asks which venue; no skill
   takes it by default.
-- Card summaries are English only; `options-trading`'s Korean and Chinese lines were not
-  carried over.
 - **Needs a Butler server from 2026-12-07 or later**, which signs a skill's typed data with long
   `bytes` fields (Derive's `Action`: the trading key's registration and every withdrawal) and
   takes this skill's Platforms rows for derive.xyz once its venue-sync switch is on, retiring

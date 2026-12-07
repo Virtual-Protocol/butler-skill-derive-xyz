@@ -31,11 +31,18 @@ quote carries `tradeable`, and `reasons` (Derive's own limit: nothing can be fil
 
 ## The one yes
 
-One question decides a buy, on every buy: an explicit yes to the number, asked after the
-offer. "You can lose the whole $199.54 - yes?" A yes to the idea is not a yes to the
-amount. The figure goes in the question itself, card or text; "the entire amount spent is
-gone" is not a number. Their plain yes to it is the yes to file: quote again (SKILL.md
-step 5) and file.
+One question decides a buy, on every buy, asked after the offer: `route_question` as
+written, then the yes to the number. "Which route? A plain yes buys now from the order
+book, at the ask. You can lose the whole $199.54 - yes?" A yes to the idea is not a yes to
+the amount. The figure goes in the question itself, card or text; "the entire amount spent
+is gone" is not a number. Their plain yes is the yes to file: quote again (SKILL.md step 5)
+and file the route they picked.
+
+A yes with no route takes the one `route_question` names: the order book at market, or the
+order manager when `worked.recommended`. It is the route in the offer they answered: a
+re-quote before filing that flips `recommended` never changes it. Say which as it is filed.
+When `route_question` names none (their ceiling is under today's price), a plain yes files
+nothing: ask which.
 
 There is no first-time check and no other question. What a buyer must know is said in the
 offer itself, as statements, every time: the whole cost can be lost; it pays only past the
@@ -90,6 +97,19 @@ Four beats, in this order:
    $2,664, and each day ETH stands still it is worth a little less."
 4. **The date.** "It settles on 30 October at <`expiry`'s time>; you can sell it back
    before then."
+5. **Three ways to buy it, numbered,** when the quote has `worked`:
+   - **Order book**: market (now, at the ask) or limit (a price they name: `resting.md`).
+   - **RFQ**: the market makers quote; it fills only if a quote beats the book and their
+     ceiling (`rfq.md`). At `min_size`, add that makers may not quote one so small.
+   - **Order manager**: it rests at Derive's fair price for up to an hour and reprices as
+     the market moves; `worked.saves_up_to_usd` (`saves_up_to_pct`) saved, as an
+     estimate; unfilled by then, it buys at the ask, never over the ceiling
+     (`order-manager.md`). With `worked.wallet_short_usd`, add that its wallet is funded
+     from their main wallet, which is that much short: "needs $X more in your main wallet".
+
+   In that order, unless `worked.recommended` is true: then the order manager first,
+   marked recommended with its reason in a few words (the ask is
+   `worked.ask_over_fair_pct` above Derive's fair price). Never mark it otherwise.
 
 For a put, the same with "below": "If ETH is below $2,350 on 30 October, the put pays
 $3.45 for every dollar below that; it only beats its cost below about $2,295."
@@ -102,8 +122,9 @@ price holds, they pay about `total_cost_usd`. `cost_line` says the room and that
 can set a different ceiling: say both, once, and do not ask about it. A yes to the
 amount is a yes to `max_cost_usd`.
 
-If they name their own ceiling ("no more than $195", "no room"), it replaces
-`max_cost_usd` everywhere: in the yes, in funding, and in `--max-cost`. Naming it is
+If they name their own ceiling ("no more than $195", "no room"), quote again with
+`--max-cost <THEIRS>`: the new `max_cost_usd` is theirs, and so is `worked.params`'s bound.
+It replaces the suggested one everywhere: in the yes, in funding, and in `--max-cost`. Naming it is
 not the yes: ask again with it, "You can lose the whole $195 - yes?", and file only
 after that yes. Never pick a different ceiling for them.
 
@@ -197,10 +218,25 @@ above about $2,664 on 30 October you lose all of it, and it is worth a little le
 day ETH stands still. You can sell it back before then, but only for what the market pays
 at the time. You can lose the whole $199.54 - yes?"
 
-A quote with a warning and `rfq_offer`: both are said before the question, never dropped
-for it. A yes to the number that does not say which is the order book: file on the book,
-never ask again. "… The best ask is only 25 contracts and
-this buy is 40, so it may fill part-way. I can also ask the market makers for a price
-instead of taking the order book (RFQ): they get 20 seconds to quote inside your limit,
-and if none does, nothing trades. Order book or RFQ? Either way, you can lose the whole
-$2,034.90 - yes?"
+With `worked` (a $500 ETH call):
+
+```text
+5.48 ETH calls at $1,750 (5% above today's price), expiring 25 Dec. This is a bet: about
+$475.77 at today's price; at most $499.56 if the price moves (you can set your own), with
+$5.59 in fees: $3.24 to Derive, $2.35 Virtuals platform fee. Pays $5.48 for every $1 ETH is
+above $1,750 on 25 Dec; profit above ~$1,837, and worth a little less each day ETH stands
+still. Settles 25 Dec, 08:00 UTC; you can sell it back before then, for what the market pays.
+
+Three ways to buy it on Derive:
+
+1. Order book: market (now, at the ask) or limit (your price).
+2. RFQ: I ask the market makers; it fills only if a quote beats the book and your limit.
+3. Order manager: I rest orders at Derive's fair price for up to 1 hour and reprice as
+   ETH moves. Est. $16.02 (3.4%) saved. Unfilled by then, it buys at the ask, never
+   over $499.56.
+
+Which route? A plain yes buys now from the order book, at the ask.
+You can lose the whole $499.56 - yes?
+```
+
+A quote with a warning: each is said before the question, never dropped for it.
