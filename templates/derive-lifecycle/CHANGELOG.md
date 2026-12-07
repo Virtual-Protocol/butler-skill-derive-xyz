@@ -4,6 +4,9 @@ A template takes its skill's version (`derive-lifecycle@<derive-xyz version>`).
 
 ## derive-xyz 0.1.0
 
+- **Plain words for a sold option.** The day-before heads-up and the outcome say "put" or
+  "call", never "note", and say what Derive's cash settlement does: under the strike "you pay
+  the difference, about $25.00, out of your collateral", not "you may end up buying ETH".
 - **From options-trading's `options-lifecycle@13`, Derive only.** Paradex and Rysk are gone,
   along with Rysk's paid-out outcome. Reads go through the derive-xyz skill's `derive.py`
   (`account --full`, `ticker`, `settlement`) in `DERIVE_SCRIPTS`, or

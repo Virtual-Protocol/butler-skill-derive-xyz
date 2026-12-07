@@ -239,12 +239,15 @@ class WhatItWatches(unittest.TestCase):
 class TheDayBefore(unittest.TestCase):
     def test_a_sold_put_above_its_strike(self):
         fake = run([EVE, EVE + QUARTER], World(derive=[put()]))
-        self.assertEqual(fake.notes, ["ETH $2,450 put, 30 Oct: ETH is at $2,500. Your note looks set to pay out "
-                                      "in full. It settles in about 20 hours."])
+        self.assertEqual(fake.notes, ["ETH $2,450 put, 30 Oct: ETH is at $2,500. That is above your $2,450: if it "
+                                      "ends there you keep the whole premium and your collateral is free again. "
+                                      "It settles in about 20 hours."])
 
     def test_a_sold_put_under_its_strike(self):
         fake = run([EVE], World(derive=[put()], index={"ETH": 2400.0}))
-        self.assertIn("Your note is under your price, so you may end up buying ETH at $2,450.", fake.notes[0])
+        self.assertIn("ETH is at $2,400. That is under your $2,450: if it ends there you pay the difference, about "
+                      "$25.00, out of your collateral.", fake.notes[0])
+        self.assertNotIn("note", fake.notes[0])
 
     def test_a_bought_call_out_of_the_money(self):
         fake = run([EVE], World(derive=[call()]))
@@ -289,7 +292,7 @@ class Settlement(unittest.TestCase):
     def test_a_sold_put_assigned_is_a_loss_in_cash(self):
         first = run([EARLY], World(derive=[put()]))
         fake = self.after(first, {("ETH", EXPIRY): 2350.0})
-        self.assertIn("Your note was assigned: you agreed to buy 0.5 ETH at $2,450, which is $50.00 more than they "
+        self.assertIn("under your $2,450. You agreed to buy 0.5 ETH at $2,450, which is $50.00 more than they "
                       "are worth today. After the $20.50 premium you are down $29.50. Derive settles in cash, so "
                       "you are holding the loss in cash, not the ETH.", fake.notes[0])
 

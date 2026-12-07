@@ -21,7 +21,7 @@ files a card; an account Butler has no trading key for is unread, and changes no
 
 What it remembers of a position is what the account said last: its size, and what it cost
 or brought in (`costUsd`, fees included). A position gone before expiry on two reads in a
-row was closed, and is dropped without a word: the close had its own note. At expiry Derive
+row was closed, and is dropped without a word: the close had its own notice. At expiry Derive
 takes the position out of the account, so the outcome is told from what was last seen. An
 account that cannot be read changes nothing.
 
@@ -250,11 +250,15 @@ def heads_up(rec, now):
             leaning = "Your %s is out of the money: it pays nothing unless %s ends %s %s" % (
                 kind, asset, "above" if call else "below", price(strike))
     elif not call:
-        leaning = ("Your note looks set to pay out in full" if spot >= strike else
-                   "Your note is under your price, so you may end up buying %s at %s" % (asset, price(strike)))
+        leaning = ("That is above your %s: if it ends there you keep the whole premium and your collateral is "
+                   "free again" % price(strike) if spot >= strike else
+                   "That is under your %s: if it ends there you pay the difference, about %s, out of your "
+                   "collateral" % (price(strike), usd(intrinsic(rec, spot))))
     else:
-        leaning = ("Your note looks set to pay out in full, and you keep your %s" % asset if spot <= strike else
-                   "Your note is above your price, so your %s may be sold at %s" % (asset, price(strike)))
+        leaning = ("That is under your %s: if it ends there you keep the premium and your %s" % (price(strike), asset)
+                   if spot <= strike else
+                   "That is above your %s: if it ends there your %s is sold at %s" % (price(strike), asset,
+                                                                                    price(strike)))
     hours = round(max(0, rec["expiry"] - now) / 3600.0)
     bevo.notify("%s: %s is at %s. %s. It settles in about %d hours." % (
         label(rec), asset, price(spot), leaning, hours))
@@ -288,7 +292,7 @@ def cash_outcome(rec, settled):
             return (head + "above your %s. You kept your %s%s. What is left of your collateral is free "
                     "cash in your %s." % (price(strike), usd(strike * size), kept, where))
         shortfall = (strike - settled) * size
-        return (head + "under your %s. Your note was assigned: you agreed to buy %s %s at %s, which is "
+        return (head + "under your %s. You agreed to buy %s %s at %s, which is "
                 "%s more than they are worth today.%s %s settles in cash, so you are holding the loss "
                 "in cash, not the %s. What is left of your collateral is free cash in your %s." % (
                     price(strike), fmt(size), asset, price(strike), usd(shortfall),
