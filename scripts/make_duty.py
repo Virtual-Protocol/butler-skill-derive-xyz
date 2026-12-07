@@ -372,6 +372,7 @@ def receipt(argv, answer):
 
 
 def ready(free):
+    bevo.log("%s %s, pinned by derive-xyz %s" % (P.get("STRATEGY"), P.get("RISK"), P.get("SKILL_VERSION")))
     return "Derive %s puts · %s: $%s is on Derive. Selling the first put now." % (
         UNDERLYING, RISK_NAME, format(free, ",.0f"))
 
