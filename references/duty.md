@@ -282,9 +282,11 @@ when it is filed.
 
 1. **First reply**, as above. Offer the two versions in plain words and never call either
    "safe", "guaranteed" or "low risk": **Conservative** sells further from the price, so it
-   sells less often and earns less; **Aggressive** sells closer, earns more and is assigned
-   more often. Ask which, and how much to set aside; one put needs at least
-   `min_collateral_usd` from `derive.py minimum --underlying <ASSET> --tenor weekly`.
+   earns less and has to pay out less often; **Aggressive** sells closer, earns more and pays
+   out in cash more often. Either way the owner never gets the asset. Ask which, and how much
+   to set aside; one put needs at least `min_collateral_usd` from
+   `derive.py minimum --underlying <ASSET> --risk <RISK>`, run once per version when the
+   owner has not chosen yet.
 2. **Second reply, once the version and the amount are confirmed:** quote the first put with
    the version's own numbers; `--risk` sets the tenor, strike distance and delta itself:
 
