@@ -909,29 +909,17 @@ def screen(tenor="monthly", collateral_usd=5000.0, otm_pct=10.0):
     def one(row):
         cur = row["underlying"]
         try:
-            return screen_row(build_quote("cash_secured_put", cur, collateral_usd, tenor=tenor, otm_pct=otm_pct))
+            return build_quote("cash_secured_put", cur, collateral_usd, tenor=tenor, otm_pct=otm_pct)
         except Exception as exc:  # noqa: BLE001
             return {"underlying": cur, "tradeable": False, "reasons": [str(exc)]}
 
     return in_parallel(one, listed())
 
 
-#: What a screen row keeps of its quote: whether the asset can carry a note today and why not.
-#: Never the premium or the APR: the screen is not a menu, and the asset's own quote has them.
-SCREEN_FIELDS = ("underlying", "tradeable", "instrument", "strike", "expiry", "min_size", "reasons", "warnings")
-
-
-def screen_row(quote):
-    row = {k: quote[k] for k in SCREEN_FIELDS if k in quote}
-    held = [s.get("text") for s in quote.get("safeguards") or [] if isinstance(s, dict)]
-    if held:
-        row["safeguards"] = held
-    return row
-
-
 def shown(out):
     """What a command prints: a quote as indented JSON; a listing (`markets`, `chain`, `screen`) one
-    row per line, so its 18 to 60 rows are that many lines and none is cut off the reader's screen."""
+    row per line, so its 18 to 60 rows are that many lines and none is cut off the reader's screen.
+    Layout only: every row keeps every field."""
     out = tidy(out)
     if isinstance(out, list):
         return "[\n%s\n]" % ",\n".join(json.dumps(row) for row in out)

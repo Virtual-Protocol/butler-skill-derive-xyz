@@ -339,16 +339,6 @@ class Listings(unittest.TestCase):
                                             {"underlying": "BTC", "strike": 45000}])
         self.assertIn("\n  ", self.quote.shown({"instrument": "ETH-20261225-2300-P", "size": 0.2}))
 
-    def test_a_screen_row_is_no_menu(self):
-        full = {"underlying": "ETH", "tradeable": True, "instrument": "ETH-20261225-1300-P", "strike": 1300,
-                "expiry": "2026-12-25T08:00:00Z", "min_size": 0.1, "reasons": [], "warnings": ["wide"],
-                "net_premium_usd": 4.2, "apr_pct": 31.5, "bad_case": {"loss_usd": 44}, "collateral": {"amount": 500},
-                "safeguards": [{"id": "spread", "text": "the spread is 40% of the bid", "waived": False}]}
-        row = self.quote.screen_row(full)
-        self.assertEqual(set(row), {"underlying", "tradeable", "instrument", "strike", "expiry", "min_size",
-                                    "reasons", "warnings", "safeguards"})
-        self.assertEqual(row["safeguards"], ["the spread is 40% of the bid"])
-
 
 if __name__ == "__main__":
     unittest.main()

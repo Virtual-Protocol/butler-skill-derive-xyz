@@ -39,10 +39,9 @@ python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" chain --
 python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" chain --underlying ETH --expiry 2026-11-27 --type P
 ```
 
-`markets`, `chain` and `screen` print one row per line. A `screen` row says only whether
-the asset can carry a note today (`tradeable`, with its `reasons`, `warnings` and any
-`safeguards`) and which put the rule lands on; it has no premium and no APR, which are the
-asset's own quote's.
+`markets`, `chain` and `screen` print one row per line, every field kept. A `screen` row is
+that asset's whole sell quote; it says which assets can carry a note today (`tradeable`),
+and is never laid out as a menu of APRs (`references/selling.md` § Does it fit?).
 
 **The Virtuals platform fee on Derive is set in the skill**: `PLATFORM_FEE_RATE` in
 `scripts/derive.py`, a share of the premium (`0`, none, for now). The quote and the trade

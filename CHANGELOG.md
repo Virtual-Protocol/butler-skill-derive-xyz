@@ -54,9 +54,8 @@ and `ondoperps-xyz`.
   ownership question (selling) or the yes to the dollar figure (buying). A yes that does not
   pick the order book or RFQ files on the book.
 - An options ask that names no venue runs nothing from this skill and asks which venue.
-- **Listings print one row per line** (`markets` 229 lines to 20, `chain` 730 to 54), and a
-  `screen` row keeps only whether the asset can carry a note and why not (22.7 KB to 4.4 KB):
-  no premium and no APR, which the screen was never to be a menu of.
+- **Listings print one row per line** (`markets` 229 lines to 20, `chain` 730 to 54, `screen`
+  18 quotes on 18 lines): layout only, every row keeps every field.
 - **A trade turn reads one reference.** Each quote's line now sits in `selling.md` or
   `buying.md`, so `helper.md` is read for a listing, a safeguard or a field, not before every
   quote.
