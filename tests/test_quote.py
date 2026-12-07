@@ -370,11 +370,15 @@ class PlatformFeeTest(unittest.TestCase):
     def test_a_derive_quote_carries_the_order_managers_settings(self):
         buy, _ = self.quote(0, "--side", "buy", "--product", "call", "--underlying", "ETH",
                             "--size", "1", "--strike", "1900")
+        # Worked, a buy may pay what the ordinary one may: its ceiling per contract, today's ask kept
+        # as FILL_NOW_PRICE.
         self.assertEqual(buy["worked"], {
-            "params": {"INSTRUMENT": ETH_CALL, "ACTION": "buy", "SIZE": 1.0, "WORST_PRICE": 50.0,
+            "params": {"INSTRUMENT": ETH_CALL, "ACTION": "buy", "SIZE": 1.0, "WORST_PRICE": 52.5,
                        "FEE_USD": 1.1, "SIZE_STEP": 0.01, "MIN_SIZE": 0.01, "TICK_SIZE": 0.1,
-                       "MAKER_FEE_RATE": 0.0001, "DERIVE_SCRIPTS": str(SCRIPTS)},
-            "fund_usdc": 53, "at_mark_saves_usd": 1.0})
+                       "MAKER_FEE_RATE": 0.0001, "DERIVE_SCRIPTS": str(SCRIPTS), "FILL_NOW_PRICE": 50},
+            "fund_usdc": 55, "at_mark_saves_usd": 1.0, "saves_up_to_usd": 1.9, "saves_up_to_pct": 3.8,
+            "price_saves_usd": 1.0, "fee_saves_usd": 0.9, "ask_over_fair_pct": 2.0, "recommended": False})
+        self.assertEqual(buy["route_question"], "Which route? A plain yes buys now from the order book, at the ask.")
         back, _ = self.quote(0, *CLOSE[1:])
         self.assertEqual((back["worked"]["params"]["ACTION"], back["worked"]["params"]["WORST_PRICE"],
                           back["worked"]["fund_usdc"], back["worked"]["at_mark_saves_usd"]),
@@ -424,6 +428,42 @@ class OthersLineTest(unittest.TestCase):
 
     def test_a_buy_names_the_one_other_venue(self):
         self.assertEqual(self.quote.others_line("derive", "buy"), "Paradex offers options too; want me to quote it?")
+
+
+class BuyRoutes(unittest.TestCase):
+    """The three ways to fill a Derive buy, and which one a plain yes takes."""
+
+    def setUp(self):
+        self.quote = helper("quote")
+
+    def worked(self, gross, mark, ask, cash=None, ceiling=None):
+        q = {"warnings": []}
+        inst = {"tick_size": "0.1", "amount_step": "0.01", "minimum_amount": "0.01", "maker_fee_rate": "0.0001"}
+        self.quote.PLATFORM["rate"] = 0.0
+        with mock.patch.object(self.quote, "wallet_cash", lambda: cash):
+            size = gross / ask
+            q.update(self.quote.worked("buy", ETH_CALL, inst, size, ask, 1.0, mark, gross + 1, other=ask - 1,
+                                       index=3000, venue_fee=1.0))
+            over = ask / mark - 1
+            q["worked"]["recommended"] = gross >= self.quote.WORK_RECOMMEND_MIN_USD and over >= \
+                self.quote.WORK_RECOMMEND_OVER_FAIR
+            if cash is not None and cash < q["worked"]["fund_usdc"]:
+                q["worked"]["recommended"] = False
+        return q
+
+    def test_a_big_buy_well_over_fair_recommends_the_order_manager(self):
+        self.assertTrue(self.worked(2000, 100, 106)["worked"]["recommended"])
+        self.assertEqual(self.quote.route_question(True), "Which route? A plain yes starts the order manager.")
+
+    def test_a_small_or_fair_buy_takes_the_book(self):
+        self.assertFalse(self.worked(500, 100, 106)["worked"]["recommended"])
+        self.assertFalse(self.worked(2000, 100, 102)["worked"]["recommended"])
+
+    def test_a_main_wallet_too_short_to_fund_it_never_recommends_it(self):
+        self.assertFalse(self.worked(2000, 100, 106, cash=10)["worked"]["recommended"])
+
+    def test_a_ceiling_under_today_names_no_default(self):
+        self.assertIn("pick one", self.quote.route_question(False, under_now=True))
 
 
 class Listings(unittest.TestCase):

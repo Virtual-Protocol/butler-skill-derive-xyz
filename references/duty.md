@@ -42,6 +42,9 @@ The `options-trading` skill filed duties of its own before this skill existed. E
 
 ## Your first reply
 
+Auto-roll, or an owner who wants steady income, has its own first reply: the pitch in
+§ Put income, not this one.
+
 Never file a duty in the turn it is asked, even when the ask names the time, the venue
 and the money: the amount set aside is the owner's to confirm, so this reply asks and
 waits for their answer.
@@ -271,58 +274,102 @@ finished duty must not be edited): bring it home from chat, running or not, as
 `account.md` § A duty's own wallet says, then delete it if they asked. A withdrawal lands
 in the duty's wallet on Ethereum, less Derive's fee.
 
-## Put income
+## Put income (auto-roll)
 
 A put sold every week from its own AI duty wallet, the next one as soon as the last settles,
-until an end date, a loss limit or the owner says stop: "put income on Derive", "sell a put
-every week", "weekly puts on Derive". Cash only: below the strike the owner PAYS the
-difference in cash out of the collateral (never "is paid" it), and it never buys the asset.
-Their own wallet is the "AI Wallet" and the duty's is its "AI duty wallet"; never say "main
-wallet". Leave out the quote's `others_line`: a strategy runs on one venue. Its rule is built in (`--preset put-income`); write no
+until an end date, a loss limit or the owner says stop. ETH or BTC, on Derive. Cash only:
+below the strike the owner PAYS the difference in cash out of the collateral (never "is
+paid" it), and it never buys the coin. Their own wallet is the "AI Wallet" and the duty's is
+its "AI duty wallet"; never say "main wallet". Leave out the quote's `others_line`: a
+strategy runs on one venue. Its rule is built in (`--preset put-income`); write no
 `rule.py`. The numbers come from the `STRATEGIES` table in `quote.py`, pinned into the duty
-when it is filed.
+when it is filed. It comes in two versions, **Conservative** and **Aggressive**; never call
+either "safe", "guaranteed" or "low risk".
 
-1. **First reply**, as above. Offer the two versions in plain words and never call either
-   "safe", "guaranteed" or "low risk": **Conservative** sells further from the price, so it
-   earns less and is assigned less often; **Aggressive** sells closer, earns more and is
-   assigned more often, paying the difference in cash. Either way the owner never gets the asset. Ask which, and how much
-   to set aside; one put needs at least `min_collateral_usd` from
-   `derive.py minimum --underlying <ASSET> --risk <RISK>`, run once per version when the
-   owner has not chosen yet.
-2. **Second reply, once the version and the amount are confirmed:** quote the first put with
-   the version's own numbers; `--risk` sets the tenor, strike distance and delta itself:
+**When to offer it.** First, before any single put, when the owner wants to earn steadily:
+"steady yield", "regular income", "passive income", "income from puts", "every week", "keep
+earning", or what you recommend for earning from options. And whenever they ask for it:
+"auto-roll", "put income", "sell a put every week", "keep rolling my puts". Not when they
+named one put (a strike or a date), want to end up owning the coin, or named another venue
+or a coin other than ETH or BTC: that is one put (`selling.md`). Offering it is not choosing
+a trade: **never name a coin they did not**; ask.
+
+Its replies are short: a bold label, a few bullets, the question on its own line. Never a
+paragraph where a bullet will do.
+
+1. **The pitch, your first reply.** It replaces "Your first reply": the wallet (its own)
+   and the venue (Derive) are fixed, so it says them and asks only the version, the coin and
+   the amount. No tool call before it but each coin's floor per version,
+   `min_collateral_usd` from `derive.py minimum --underlying <ASSET> --risk <RISK>`. In this
+   shape:
+
+   > For steady income, I recommend our **auto-roll** skill.
+   >
+   > **How it works:**
+   > - Each week, I sell one put on Derive below the price. You keep the fee.
+   > - When it ends, I sell the next one by the same rule.
+   > - If the price ends the week below the put, you pay the difference in cash.
+   > - It runs from its own AI duty wallet: you approve one card to fund it, then nothing.
+   >
+   > **Two versions:**
+   > - **Conservative:** at least 10% below the price. Earns less, assigned less often.
+   > - **Aggressive:** at least 4% below the price. Earns more, assigned more often.
+   >
+   > **To start, tell me:**
+   > - **Version:** Conservative or Aggressive?
+   > - **Coin:** ETH (from about $150) or BTC (from about $540)?
+   > - **Amount:** set aside your $500 for it?
+
+   The percentages are each version's `min_below_pct`; the floors are each version's own. A
+   coin they named: no coin line, and the amount line says it ("set aside your $500 for it
+   on ETH?"). No amount named: "how much do you want to set aside for it in total?" Only
+   what is still missing is asked.
+2. **The first trade, once the version, coin and amount are confirmed.** Quote it with the
+   version's own rule; `--risk` sets the tenor, strike distance and delta itself:
 
    ```sh
    python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --product cash_secured_put --underlying <ASSET> --collateral <SET_ASIDE> --risk <RISK>
    ```
 
-   Make the offer in this order, each part its own paragraph, bad case first:
+   Then offer it in this shape, what it can cost before what it earns:
 
-   > The bad case: if ETH fell 25% from here, this put would cost you about $X, after the
-   > premium you keep.
+   > Here's the first trade for your $500, Aggressive:
    >
-   > The worst case: if ETH went to zero, you would lose your whole $5,000 less the premium.
+   > - **Sell:** ETH $1,400 put, ends 4 Dec
+   > - **If ETH ends below $1,400:** you pay the difference (about $35 at $1,300)
+   > - **If ETH falls 25%:** about $90 lost, after the fee you keep
+   > - **Worst case:** ETH at zero loses your $500, less the fee
+   > - **You earn:** $2.84 now, about 23% a year while ETH stays above $1,400
+   > - **Fees:** $0.69, all Derive's, no Virtuals platform fee
+   > - **After that:** a new put every week; none sold that pays under 15% a year
+   > - **Stops:** 24 Feb, or once losses pass $100. Or anytime you say. The limit never cuts
+   >   an open put, and one week can overshoot it.
    >
-   > The loss limit stops me selling new puts once losses pass $500. It never cuts a put that
-   > is already open, and one week can overshoot it.
-   >
-   > Then the upside: first put is the ETH $1,500 put, expiring 4 Dec, which pays about 33% a
-   > year if ETH ends above $1,500 (the rate is an estimate and holds only while ETH stays
-   > above the strike; I sell only when a put pays at least the version's floor).
-   >
-   > You can stop me anytime. Start?
+   > Start?
 
-   `<RISK>` is `conservative` or `aggressive`. The bad case is `bad_case.loss_usd` at a
-   `bad_case.fall_pct` of 25%; when it is zero or negative, say the put would still leave them
-   up about $X at that fall instead of a cost. The worst case is the
-   collateral less `net_premium_usd`; the rate is `apr_pct`, said with its condition. If the
-   quote's `strategy.below_floor` is true, say the put pays under the version's floor and
-   that nothing is sold until one does. End date and loss limit are theirs; unnamed, offer 13
-   weeks and the version's share of the amount set aside (Conservative 10%, Aggressive 20%).
-   Only a plain yes to this offer is the yes to file. A new end date, loss limit, amount or
-   version is not a yes: quote again with it and ask "Start?" once more.
-3. **On a plain yes to "Start?" only.** New terms (end date, loss limit, amount, version) are not a yes: quote again with them and ask "Start?" again. On that yes: `bevo-wallet create --chain ethereum --label <name>`, then build it and do
-   what it prints (Filing it, step 4: one funding card, the amount set aside plus 2%, at most $2):
+   All from the quote: the put (`strike`, `expiry`); the difference is (strike minus a price
+   about 7% under it) x `size`; **If ETH falls 25%** is `bad_case.loss_usd` at a
+   `bad_case.fall_pct` of 25%, and when it is zero or negative the line says they would
+   still be up about $X; **Worst case** is the collateral less `net_premium_usd`; **You
+   earn** is `net_premium_usd` and `apr_pct`, always with its condition; **Fees** as SKILL.md
+   step 3 says them; the floor is `strategy.min_apr_pct`. If `strategy.below_floor` is true,
+   say this week's put pays under the floor and nothing is sold until one does. End date and
+   loss limit are theirs; unnamed, offer 13 weeks and the version's share of the amount set
+   aside (Conservative 10%, Aggressive 20%). Each of `warnings` is one more bullet, as
+   written. A refused quote: its reason as written, and stop.
+
+   Before an owner's first put ever, these come just before "Start?", a yes to each:
+
+   > Since it's your first put, I need a yes to each:
+   > - If ETH falls hard, you take the loss.
+   > - Your money is locked until each put ends.
+   > - Only the fee is guaranteed.
+
+   Only a plain yes to this offer is the yes to file. A new end date, loss limit, amount,
+   coin or version is not a yes: quote again with it and ask "Start?" once more.
+3. **On a plain yes to "Start?" only.** `bevo-wallet create --chain ethereum --label <name>`,
+   then build it and do what it prints (Filing it, step 4: one funding card, the amount set
+   aside plus 2%, at most $2):
 
    ```sh
    python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/make_duty.py" --name 'Derive ETH put income' --spec '<THEIR ASK>' \

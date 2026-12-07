@@ -2,6 +2,8 @@
 import contextlib
 import io
 import os
+import time
+import json
 import pathlib
 import sys
 import tempfile
@@ -35,6 +37,9 @@ class Base(unittest.TestCase):
         self.addCleanup(stack.close)
         self.addCleanup(self.tmp.cleanup)
         stack.enter_context(mock.patch.object(venue, "STATE_DIR", self.tmp.name))
+        # The run that filed the card read the owner, as every real run does first.
+        with open(os.path.join(self.tmp.name, "owner.json"), "w") as fh:
+            json.dump({"wallet": "0x" + "1" * 40, "locale": "en", "at": time.time()}, fh)
         stack.enter_context(mock.patch.object(venue, "AUTO_EXECUTE", False))
         stack.enter_context(mock.patch.object(venue, "notify", self.notes.append))
         stack.enter_context(mock.patch("time.sleep", lambda s: None))

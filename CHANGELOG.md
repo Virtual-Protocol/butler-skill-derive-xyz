@@ -66,6 +66,16 @@ and `ondoperps-xyz`.
   old options duty's wallet is emptied through Butler's options rail (`references/account.md`).
   Old read-only options duties are deleted without asking; money-moving ones are asked about,
   and never doubled by a new duty on the same instrument (`references/duty.md`).
+- **Cards and notes in the owner's language** (en, ko, zh, from `bevo-read me`): every card's
+  summary, rows, reading and purpose, the trading key's and the withdrawal's cards, and the
+  background run's outcome notes. Signed field names stay English. Checked live: a Korean and
+  a Chinese card were filed and shown whole.
+- **Three ways to fill a Derive buy, as options-trading 2.18.4 offered them:** order book,
+  RFQ or the order manager, with `worked.saves_up_to_usd`, `recommended` (a buy of $1,000 or
+  more with the ask 5% or more over Derive's fair price, and a main wallet that can fund it)
+  and `route_question`, which says where a plain yes goes. `quote --side buy --max-cost` takes
+  the owner's own ceiling, which also bounds the order manager.
+- **Steady income pitches auto-roll first**, as options-trading did.
 - **Listings print one row per line** (`markets` 229 lines to 20, `chain` 730 to 54, `screen`
   18 quotes on 18 lines): layout only, every row keeps every field.
 - **A trade turn reads one reference.** Each quote's line now sits in `selling.md` or
