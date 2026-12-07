@@ -11,7 +11,7 @@ a deposit lands. It always trades from its own Butler wallet: each runs with --w
 --auto-execute, so the approval card it files is that wallet's own and is signed at once, and
 the run that trades follows within seconds.
 """
-import json, math, os, subprocess, sys, time
+import json, math, os, sys, time
 import bevo
 
 P = json.loads(os.environ.get("PARAMS") or "{}")
@@ -38,19 +38,12 @@ S = bevo.state
 def script(path, *args, timeout=170):
     """One of the skill's scripts: (exit code, its JSON answer or {}, what it said on stderr).
     The code is None when it did not finish."""
-    try:
-        run = subprocess.run([sys.executable, path, *args], capture_output=True, text=True,
-                             timeout=timeout, check=False)
-    except (OSError, subprocess.SubprocessError) as exc:
-        return None, {}, str(exc)[:200]
-    try:
-        answer = json.loads(run.stdout or "{}")
-    except ValueError:
-        answer = {}
-    why = " ".join((run.stderr or "").split())
+    r = bevo.run([sys.executable, path, *args], timeout=timeout)
+    why = " ".join((r.stderr or r.message or "").split())
     for prefix in ("refused: ", "error: ", "anomaly: "):
         why = why[len(prefix):] if why.startswith(prefix) else why
-    return run.returncode, answer if isinstance(answer, dict) else {}, why[:200]
+    answer = r.data if r.exit_code is not None and isinstance(r.data, dict) else {}
+    return r.exit_code, answer, why[:200]
 
 
 def own_wallet():
@@ -113,14 +106,10 @@ def say(kind, text, push):
 def quote(*args):
     """The helper (helper.md), e.g. quote("quote", "--side", "buy", ...): its JSON, or
     {"error": why} when it failed."""
-    try:
-        run = subprocess.run([sys.executable, DERIVE_PY, *args], capture_output=True,
-                             text=True, timeout=120, check=False)
-        if run.returncode == 0:
-            return json.loads(run.stdout)
-        return {"error": (run.stderr or "no answer").strip()[-200:]}
-    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
-        return {"error": str(exc)[:200]}
+    r = bevo.run([sys.executable, DERIVE_PY, *args], timeout=120)
+    if r.exit_code == 0 and r.code != "NO_JSON" and isinstance(r.data, dict):
+        return r.data
+    return {"error": (r.stderr or r.message or "no answer").strip()[-200:]}
 
 
 ACCOUNT = {}  # the last account read: locked collateral comes back when a put settles
@@ -212,8 +201,7 @@ def move_in(free):
             "--token-out", "usdc", "--chain-out", str(plan["chain_out"])]
     if plan.get("recipient"):
         argv += ["--recipient", plan["recipient"]]
-    subprocess.run(argv + ["--slippage", plan["slippage"], "--idempotency-key", key, "--json"],
-                   capture_output=True, text=True, timeout=170, check=False)
+    bevo.run(argv + ["--slippage", plan["slippage"], "--idempotency-key", key, "--json"], timeout=170)
     S["deposits"], S["deposit_at"], S["free_before"] = n + 1, time.time(), free
     S["deposited"] = S.get("deposited", 0) + amount  # what a loss is counted from
     bevo.status("moving", amount=amount, venue=WHERE)
@@ -401,22 +389,13 @@ def wallet_cash():
         return None
 
 
-def wallet_json(*args, timeout=170):
-    """A `bevo-wallet` command's JSON answer; None when it could not be read."""
-    try:
-        run = subprocess.run(["bevo-wallet", *args], capture_output=True, text=True, timeout=timeout,
-                             check=False, env={**os.environ, "BUTLER_OUTPUT": "json"})
-        answer = json.loads(run.stdout or "null")
-    except (OSError, subprocess.TimeoutExpired, ValueError):
-        return None
-    return answer if isinstance(answer, dict) else None
-
-
 def wallet_usdc():
     """Its own wallet's USDC on each chain, {chain id: amount}, read fresh by address (what a
     Derive withdrawal lands in is on Ethereum); None when unread."""
-    answer = wallet_json("list", "--fresh", timeout=60)
-    for row in (answer or {}).get("wallets") or []:
+    r = bevo.run(["bevo-wallet", "list", "--fresh"], timeout=60)
+    if r.ok is not True:
+        return None
+    for row in r.get("wallets", []):
         if row.get("label") != LABEL or row.get("status") == "archived":
             continue
         if not isinstance(row.get("balances"), list):
@@ -445,12 +424,12 @@ def wallet_home(n):
         amount = math.floor(held * 100) / 100
         if amount < 1:
             continue
-        answer = wallet_json("withdraw", "--wallet", LABEL, "--amount", f"{amount:.2f}", "--token",
-                             "usdc", "--chain-id", str(chain),
-                             "--idempotency-key", bevo.key("home", bevo.SERVICE_ID, n, chain))
-        if not (answer or {}).get("ok"):
+        key = bevo.key("home", bevo.SERVICE_ID, n, chain)
+        r = bevo.run(["bevo-wallet", "withdraw", "--wallet", LABEL, "--amount", f"{amount:.2f}", "--token",
+                      "usdc", "--chain-id", str(chain), "--idempotency-key", key])
+        if r.ok is not True:
             return None, 0
-        total, asked = total + amount, asked or bool(answer.get("asked"))
+        total, asked = total + amount, asked or bool(r.get("asked"))
     return ("asked" if asked else "sent"), total
 
 
@@ -653,7 +632,7 @@ for tick in bevo.ticks():
     if time.time() < S.get("retry_at", 0):  # five minutes between tries
         hold = S.get("hold")
         if hold:
-            bevo.status("on_hold", why=hold["why"], next=clock(S["retry_at"]))
+            bevo.status("on_hold", why=hold["why"], retry=clock(S["retry_at"]))
         else:
             bevo.status("retrying", seen=seen)
         continue
@@ -663,7 +642,7 @@ for tick in bevo.ticks():
         S["retry_at"] = time.time() + 300
         S.pop("noquote", None)
         say("hold", hold["note"], f"{NAME}: on hold")
-        bevo.status("on_hold", why=hold["why"], next=clock(S["retry_at"]))
+        bevo.status("on_hold", why=hold["why"], retry=clock(S["retry_at"]))
         continue
     if not argv:
         S["noquote"], S["retry_at"] = S.get("noquote", 0) + 1, time.time() + 300

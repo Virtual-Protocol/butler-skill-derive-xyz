@@ -520,11 +520,32 @@ def run(world, ticks, rule=None, keep=False, **settings):
         world["landing"] = (world["tick"] + 2, amount * 0.99)
         return types.SimpleNamespace(stdout="{}", stderr="", returncode=0)
 
+    def answered(argv, timeout=300):
+        """bevo.run over fake_run: the Result the Butler's runtime builds from the same process."""
+        run_ = fake_run(list(argv), env={"BUTLER_OUTPUT": "json"})
+        raw = None
+        try:
+            raw = json.loads(run_.stdout) if run_.stdout.strip() else None
+        except ValueError:
+            pass
+        data = {k: v for k, v in raw.items() if k not in ("ok", "success", "error")} if isinstance(raw, dict) else {}
+        ok = None
+        if raw is None:
+            code = "NO_JSON"
+        else:
+            flag = raw.get("ok", raw.get("success")) if isinstance(raw, dict) else None
+            ok = flag if isinstance(flag, bool) else run_.returncode == 0
+            code = None if ok else str(raw.get("error") or raw.get("status") or "")
+        return types.SimpleNamespace(
+            ok=ok, code=code, message=(run_.stderr or "").strip() or None, data=data, raw=raw,
+            stderr=run_.stderr, exit_code=run_.returncode, get=lambda path, default=None: data.get(path, default))
+    bevo.run = answered
+
     program = make_duty.read(make_duty.PROGRAM)
     code = make_duty.RULE.sub(lambda _: rule or PROGRAM_RULE, program)
     env = {"PARAMS": json.dumps({**SETTINGS, **settings})}
     with mock.patch.dict(sys.modules, {"bevo": bevo}), mock.patch.dict(os.environ, env), \
-            mock.patch.object(subprocess, "run", fake_run), mock.patch.object(time, "sleep", lambda _s: None), \
+            mock.patch.object(time, "sleep", lambda _s: None), \
             mock.patch.object(time, "time", lambda: world.get("t0", 1e9) + world.get("tick", 0) * TICK):
         try:
             exec(compile(code, "duty.py", "exec"), {"WORLD": world, "__name__": "duty"})
@@ -1168,10 +1189,18 @@ class PutIncome(unittest.TestCase):
         program = make_duty.read(make_duty.PROGRAM)
         self.assertEqual(set(re.findall(r'bevo\.status\("(\w+)"', program)), set(make_duty.STATUS))
         holding = make_duty.STATUS["holding"].format(week=13, put="$100,000 put to 25 Dec", pnl="down $12,345")
-        waiting = make_duty.STATUS["on_hold"].format(why="no tradeable quote", next="08:25")
-        self.assertEqual(waiting, "On hold: no tradeable quote · next check 08:25")
+        waiting = make_duty.STATUS["on_hold"].format(why="no tradeable quote", retry="08:25")
+        self.assertEqual(waiting, "On hold: no tradeable quote · retry 08:25")
         for line in (holding, waiting, make_duty.STATUS["holding"], make_duty.STATUS["on_hold"]):
             self.assertLessEqual(len(line), 46, line)
+
+    def test_no_program_parses_a_commands_output_or_gives_status_a_next_keyword(self):
+        for risk in ("conservative", "aggressive"):
+            with self.subTest(risk=risk):
+                text = make_duty.read(make_duty.PROGRAM) + make_duty.PUT_INCOME
+                self.assertNotIn("subprocess", text)
+                self.assertEqual(re.findall(r"json\.loads\((?!os\.environ)[^)]*", text), [])
+                self.assertEqual(re.findall(r"bevo\.status\([^)]*\bnext=", text), [])
 
     def test_its_holding_line_shows_the_week_put_and_result(self):
         world = {"t0": friday(0) - 3 * 86400, "free": 54, "cash": 0, "locked": 4994,

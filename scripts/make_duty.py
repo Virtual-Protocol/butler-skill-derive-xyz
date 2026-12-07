@@ -70,7 +70,7 @@ STATUS = {
     "finishing": "Finishing: waiting for {venue} to settle",
     "home": "Finishing: bringing its money home",
     "holding": "Wk {week} · {put} · {pnl}",
-    "on_hold": "On hold: {why} · next check {next}",
+    "on_hold": "On hold: {why} · retry {retry}",
 }
 
 PUT_INCOME = '''UNDERLYING = str(P["UNDERLYING"]).upper()
