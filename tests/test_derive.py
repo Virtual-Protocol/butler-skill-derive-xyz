@@ -906,17 +906,17 @@ class TradingKey(Harness):
         reading = self.key_card_rows("en")
         self.assertEqual(list(reading), ["Action", "Permitted", "Not permitted", "Key", "Valid until"])
         self.assertEqual(reading["Not permitted"], "Withdrawals, or sending funds out of your Derive account")
-        self.assertRegex(reading["Valid until"], r"^\d{1,2} [A-Z][a-z]{2} \d{4} \(90 days\)$")
+        self.assertRegex(reading["Valid until"], r"^\d{1,2} [A-Z][a-z]{2} \d{4} \(365 days\)$")
 
     def test_the_key_card_in_korean(self):
         reading = self.key_card_rows("ko-KR")
         self.assertEqual(list(reading), ["작업", "허용", "허용 안 됨", "키", "유효 기한"])
-        self.assertRegex(reading["유효 기한"], r"^\d{4}년 \d{1,2}월 \d{1,2}일 \(90일\)$")
+        self.assertRegex(reading["유효 기한"], r"^\d{4}년 \d{1,2}월 \d{1,2}일 \(365일\)$")
 
     def test_the_key_card_in_chinese(self):
         reading = self.key_card_rows("zh-CN")
         self.assertEqual(list(reading), ["操作", "允许", "不允许", "密钥", "有效期至"])
-        self.assertRegex(reading["有效期至"], r"^\d{4}年\d{1,2}月\d{1,2}日（90天）$")
+        self.assertRegex(reading["有效期至"], r"^\d{4}年\d{1,2}月\d{1,2}日（365天）$")
 
     def test_the_key_s_expiry_reads_as_a_date_and_its_days(self):
         expiry = 1804404567

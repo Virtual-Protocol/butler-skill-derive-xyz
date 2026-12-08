@@ -9,13 +9,14 @@ and `ondoperps-xyz`.
   `minimum`, `quote`, `ticker`, `settlement`, `account`), `setup`, `deposit`, `open`,
   `buy`, `close`, `cancel`, `orders` and `withdraw`. No `--venue`.
 - **The trading key is in the vault**, as `derive.<wallet>`, through `scripts/session.mjs`.
+  It lasts a year and is renewed in its last 30 days.
   One key per wallet; the read-only key is gone, and a read never files a card: a wallet
   with a Derive account and no key answers `action: setup`. A key in
   `~/.options-trading` is moved into the vault on first read.
 - **The approval card is typed data** (`VenueAction` on domain `derive.xyz`), filed with
   `bevo-wallet sign-typed-data`; it replaces the "Butler approval" text card. The trading
   key's registration and the withdrawal are typed-data cards too. The key's card reads
-  Action, Permitted, Not permitted, Key and Valid until ("7 Mar 2027 (90 days)"); the
+  Action, Permitted, Not permitted, Key and Valid until ("8 Dec 2027 (365 days)"); the
   withdrawal's reads Action, Amount, To (the full recipient address), Network, Fee and, when
   USDC is gathered, Gathers first. Every value starts with a capital and fits bevo-server's
   row limits.

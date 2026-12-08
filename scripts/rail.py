@@ -334,8 +334,9 @@ DERIVE_API = "https://api.derive.xyz/v3"
 #: Derive's action domain (the v2 Matching contract, on every network) and its key module.
 DERIVE_MATCHING = "0xeB8d770ec18DB98Db922E9D83260A585b9F0DeAD"
 DERIVE_SET_SESSION_KEY_MODULE = "0xe330CF64ff6EbF41699aad344Cb21d78db1D2bb6"
-#: As Butler's server keeps its own read key: 90 days, renewed inside the last 30.
-DERIVE_KEY_DAYS, RENEW_WITHIN_DAYS = 90, 30
+#: A year, renewed inside the last 30 days. Derive took a 10-year key (live, 2026-12-08), so a year is
+#: our choice, not its cap: a key that can only trade, never withdraw, kept for a bounded time.
+DERIVE_KEY_DAYS, RENEW_WITHIN_DAYS = 365, 30
 
 _RC = [0x0000000000000001, 0x0000000000008082, 0x800000000000808A, 0x8000000080008000,
        0x000000000000808B, 0x0000000080000001, 0x8000000080008081, 0x8000000000008009,
@@ -792,7 +793,7 @@ def label(name):
 
 
 def valid_until(expiry, now):
-    """A key's expiry as the owner reads it: "7 Mar 2027 (90 days)", in UTC like the key itself."""
+    """A key's expiry as the owner reads it: "8 Dec 2027 (365 days)", in UTC like the key itself."""
     at = time.gmtime(expiry)
     return say("key_valid_until", day=at.tm_mday, month=at.tm_mon, mon=say("months").split()[at.tm_mon - 1],
                year=at.tm_year, days=round((expiry - now) / 86400))
