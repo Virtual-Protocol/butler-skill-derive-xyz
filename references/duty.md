@@ -286,7 +286,8 @@ strategy runs on one venue. Its rule is built in (`--preset put-income`); write 
 when it is filed. It comes in two versions, **Conservative** and **Aggressive**; never call
 either "safe", "guaranteed" or "low risk". An owner who names their own limits (how far below
 the price, the delta cap, the yearly floor) gets them in place of the version's, each inside
-`OWN_LIMITS` in `quote.py`; the numbers they did not name stay the version's.
+`OWN_LIMITS` in `quote.py`; the numbers they did not name stay the version's. Take them when
+they name them; never offer or ask for them: the pitch has the two versions only.
 
 **When to offer it.** First, before any single put, when the owner wants to earn steadily:
 "steady yield", "regular income", "passive income", "income from puts", "every week", "keep
