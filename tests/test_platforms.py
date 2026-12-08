@@ -321,7 +321,7 @@ class Notices(unittest.TestCase):
         self.assertNotIn("·", n["text"]["en"][:3])
         self.assertEqual(set(n["text"]), {"en", "ko", "zh"})
         self.assertEqual(n["push"]["en"], "Your ETH option on Derive settles within a day")
-        self.assertEqual(awake, "2026-12-25T10:00:00Z")
+        self.assertEqual(awake, "2026-12-25T15:00:00Z")
 
     def test_no_heads_up_before_the_last_day_or_without_a_spot(self):
         far = portfolio.notices_of(self.view(-0.5, 120), [], {self.INSTRUMENT: 2800.0}, self.EXPIRY - 30 * 3600)
@@ -335,6 +335,8 @@ class Notices(unittest.TestCase):
         self.assertEqual([n["key"] for n in notices], ["unsettled:7:" + self.INSTRUMENT])
         self.assertIn("7 hours ago", notices[0]["text"]["en"])
         self.assertEqual(notices[0]["push"]["zh"], "你在 Derive 的 ETH 期权尚无结算价")
+        both, _ = portfolio.notices_of(self.view(1, 40), [self.settled(1, 2600.0, -40.0)], {}, self.EXPIRY + 7 * 3600)
+        self.assertEqual([n["key"] for n in both], ["settled:7:" + self.INSTRUMENT])
 
     def test_a_settled_option_is_told_from_the_history_for_72_hours_with_the_derived_net(self):
         now = self.EXPIRY + 3600
@@ -413,7 +415,7 @@ class Notices(unittest.TestCase):
             out = portfolio.read(WALLET)
         self.assertEqual((out["ok"], out["status"]), (True, "done"))
         self.assertEqual([n["key"] for n in out["notices"]], ["expiring:7:" + self.INSTRUMENT])
-        self.assertEqual(out["awakeUntil"], "2026-12-25T10:00:00Z")
+        self.assertEqual(out["awakeUntil"], "2026-12-25T15:00:00Z")
         self.assertIn("data", out)
 
 

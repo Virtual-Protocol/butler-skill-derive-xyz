@@ -33,7 +33,7 @@ MAX_NOTICES = 10
 HEADS_UP_SECONDS = 24 * 3600
 UNSETTLED_SECONDS = 6 * 3600
 SETTLED_SPAN_SECONDS = 72 * 3600
-AWAKE_SLACK_SECONDS = 2 * 3600
+AWAKE_SLACK_SECONDS = 7 * 3600
 SEPARATOR = " · "
 PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 FIGURE = re.compile(r"[0-9$\u20ac\u00a3\u00a5%]")
@@ -291,13 +291,14 @@ def notices_of(view, settlements, spots, now):
     Derive's history could not be read (only the settled notices are then dropped); `spots` maps an
     option to its underlying's index."""
     out, held = {}, held_of(view)
+    told = {(str(row.get("subaccountId")), row.get("instrument")) for row in settlements or []}
     for sub, rec in held:
         left = rec["expiry"] - now
         name = rec["instrument"]
         if 0 < left <= HEADS_UP_SECONDS and spots.get(name):
             kind, values = heads_up_of(rec, spots[name], now)
             n = notice("expiring:%s:%s" % (sub, name), name, "expiring", kind, values, rec["expiry"])
-        elif -left >= UNSETTLED_SECONDS:
+        elif -left >= UNSETTLED_SECONDS and (str(sub), name) not in told:
             n = notice("unsettled:%s:%s" % (sub, name), name, "unsettled", "no_settlement",
                        {"option": name, "asset": rec["underlying"], "hours": round(-left / 3600.0)}, rec["expiry"] + SETTLED_SPAN_SECONDS)
         else:
@@ -329,7 +330,7 @@ def venue_inputs(address, view, now):
                 continue
     try:
         settlements = account.derive_settlements(address, now - SETTLED_SPAN_SECONDS)
-    except (derive.DeriveError, rail.Unreadable, rail.Refused, KeyError, TypeError, ValueError):
+    except (derive.DeriveError, rail.Unreadable, rail.Refused, OSError, KeyError, TypeError, ValueError):
         settlements = None
     return settlements, spots
 

@@ -47,7 +47,9 @@ class Silencing(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.TEMPLATES)), ["derive-order-manager", "derive-put-delivery"])
         with open(os.path.join(self.TEMPLATES, "derive-put-delivery", "recipe.json")) as f:
             props = json.load(f)["params"]["properties"]
-        self.assertEqual((props["REPORTS_POSITIONS"]["type"], props["REPORTS_POSITIONS"]["maxItems"]), ("array", 5))
+        self.assertEqual(props["REPORTS_POSITIONS"]["type"], "array")
+        self.assertNotIn("maxItems", props["REPORTS_POSITIONS"])
+        self.assertIn("At most 5", props["REPORTS_POSITIONS"]["description"])
 
 
 class Build(unittest.TestCase):
