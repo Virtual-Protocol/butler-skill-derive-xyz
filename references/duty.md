@@ -405,6 +405,7 @@ paragraph where a bullet will do.
    date. It carries `WEEKS` (the weeks to `--end-at`) for its wording only; `--times` is ignored.
    It runs every 300 seconds: no `--every`. It tells the owner of each of its own puts, so its
    funding card is not a trade's card: file no `derive-lifecycle` for it (`SKILL.md` step 7).
+   Once filed, say the card and stop: no list of what they could change next.
 
 What it does every five minutes: once nothing is open and the last put has settled (no
 collateral locked, 20 minutes past its 08:00 UTC expiry), or none was sold yet, it quotes
