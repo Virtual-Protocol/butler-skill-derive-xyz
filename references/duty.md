@@ -377,10 +377,12 @@ paragraph where a bullet will do.
      --end-at <YYYY-MM-DD> --max-loss <USD> --param UNDERLYING=ETH
    ```
 
-   `<THE OFFER>` is what they said yes to, in one sentence, never their first words alone:
-   "Sell one ETH put a week on Derive, Aggressive (at least 4% below the price), with $500
-   set aside, until 8 Mar or $100 lost". It is the duty's description and what the filing's
-   intent check reads. `--risk`, `--end-at` and `--max-loss` are required. It stops only on its end date, the loss
+   `<THE OFFER>` is what they said yes to, in one sentence, never their first words alone,
+   with all three of the version's limits from the quote's `strategy` (`min_below_pct`,
+   `max_delta`, `min_apr_pct`): "Sell one ETH put a week on Derive, Aggressive (at least 4%
+   below the price, delta at most 0.30), none sold in a week paying under 15% a year, with
+   $500 set aside, until 8 Mar or $100 lost". It is the duty's description and what the
+   filing's intent check reads: a limit left out of it holds the filing. `--risk`, `--end-at` and `--max-loss` are required. It stops only on its end date, the loss
    limit, `STOP` or the owner's close-out, never on a count of trades: a week with no tradeable
    quote, or a put paying under the floor, is skipped and the calendar still runs to the end
    date. It carries `WEEKS` (the weeks to `--end-at`) for its wording only; `--times` is ignored.
