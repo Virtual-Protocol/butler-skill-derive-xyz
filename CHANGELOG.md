@@ -14,7 +14,11 @@ and `ondoperps-xyz`.
   `~/.options-trading` is moved into the vault on first read.
 - **The approval card is typed data** (`VenueAction` on domain `derive.xyz`), filed with
   `bevo-wallet sign-typed-data`; it replaces the "Butler approval" text card. The trading
-  key's registration and the withdrawal are typed-data cards too.
+  key's registration and the withdrawal are typed-data cards too. The key's card reads
+  Action, Permitted, Not permitted, Key and Valid until ("7 Mar 2027 (90 days)"); the
+  withdrawal's reads Action, Amount, To (the full recipient address), Network, Fee and, when
+  USDC is gathered, Gathers first. Every value starts with a capital and fits bevo-server's
+  row limits.
 - **`scripts/portfolio.py`** answers the hourly platforms sync, replacing the
   `options-account` duty.
 - **`scripts/venue.py`** closes a duty wallet out on delete: cancels resting orders and
