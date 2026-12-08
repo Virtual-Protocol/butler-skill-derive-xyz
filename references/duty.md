@@ -384,7 +384,8 @@ paragraph where a bullet will do.
    limit, `STOP` or the owner's close-out, never on a count of trades: a week with no tradeable
    quote, or a put paying under the floor, is skipped and the calendar still runs to the end
    date. It carries `WEEKS` (the weeks to `--end-at`) for its wording only; `--times` is ignored.
-   It runs every 300 seconds: no `--every`.
+   It runs every 300 seconds: no `--every`. It tells the owner of each of its own puts, so its
+   funding card is not a trade's card: file no `derive-lifecycle` for it (`SKILL.md` step 7).
 
 What it does every five minutes: once nothing is open and the last put has settled (no
 collateral locked, 20 minutes past its 08:00 UTC expiry), or none was sold yet, it quotes
