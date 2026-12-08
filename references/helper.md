@@ -153,8 +153,11 @@ put income's rule (`duty.md`): the strike nearest spot at least 8% out of the mo
 delta is 0.15 or less and that has a bid; none fits, it is refused saying so.
 
 `--risk conservative|aggressive` (sell `cash_secured_put` only) sets the tenor, `--otm-pct` and
-`--max-delta` from the `STRATEGIES` table, so leave those flags out with it. The quote then carries a
-`strategy` block: `name` (`put-income`), `risk`, `tenor`, `min_below_pct`, `max_delta`,
+`--max-delta` from the `STRATEGIES` table, so leave `--tenor`, `--otm-pct`, `--delta` and `--strike`
+out with it. The owner's own limits go with it as `--min-below-pct`, `--max-delta` and
+`--min-apr-pct` (also on `minimum`), each refused outside `OWN_LIMITS`. The quote then carries a
+`strategy` block: `name` (`put-income`), `risk` (`custom` when an own limit differs from the
+version's), `based_on` (the version), `tenor`, `min_below_pct`, `max_delta`,
 `min_apr_pct` (the yearly premium floor) and `below_floor` (true when `apr_pct` is under that floor,
 so a duty on this version would not sell it).
 

@@ -284,7 +284,9 @@ its "AI duty wallet"; never say "main wallet". Leave out the quote's `others_lin
 strategy runs on one venue. Its rule is built in (`--preset put-income`); write no
 `rule.py`. The numbers come from the `STRATEGIES` table in `quote.py`, pinned into the duty
 when it is filed. It comes in two versions, **Conservative** and **Aggressive**; never call
-either "safe", "guaranteed" or "low risk".
+either "safe", "guaranteed" or "low risk". An owner who names their own limits (how far below
+the price, the delta cap, the yearly floor) gets them in place of the version's, each inside
+`OWN_LIMITS` in `quote.py`; the numbers they did not name stay the version's.
 
 **When to offer it.** First, before any single put, when the owner wants to earn steadily:
 "steady yield", "regular income", "passive income", "income from puts", "every week", "keep
@@ -366,7 +368,16 @@ paragraph where a bullet will do.
    > - Only the fee is guaranteed.
 
    Only a plain yes to this offer is the yes to file. A new end date, loss limit, amount,
-   coin or version is not a yes: quote again with it and ask "Start?" once more.
+   coin, version or limit is not a yes: quote again with it and ask "Start?" once more.
+
+   **Their own limits.** "At least 7% below", "delta under 0.2", "nothing under 12% a year":
+   add `--min-below-pct 7`, `--max-delta 0.2`, `--min-apr-pct 12` to the same quote, with
+   `--risk` the version they chose (it fills the rest; none chosen yet: ask it as in the
+   pitch). Never guess a limit they did not say. The quote's `strategy.risk` is then `custom`:
+   the offer says "your own limits" with all three numbers, "based on Aggressive", and the
+   default loss limit is that version's share. A refusal (a limit outside `OWN_LIMITS`, or no
+   weekly put fits all of them now) is said as written, with the version's own number
+   offered in its place; file nothing.
 3. **On a plain yes to "Start?" only.** `bevo-wallet create --chain ethereum --label <name>`,
    then build it and do what it prints (Filing it, step 4: one funding card, the amount set
    aside plus 2%, at most $2):
@@ -377,11 +388,16 @@ paragraph where a bullet will do.
      --end-at <YYYY-MM-DD> --max-loss <USD> --param UNDERLYING=ETH
    ```
 
+   With their own limits, the same `--min-below-pct`, `--max-delta`, `--min-apr-pct` the quote
+   took, and `--need` from `derive.py minimum` run with them too.
+
    `<THE OFFER>` is what they said yes to, in one sentence, never their first words alone,
    with all three of the version's limits from the quote's `strategy` (`min_below_pct`,
    `max_delta`, `min_apr_pct`): "Sell one ETH put a week on Derive, Aggressive (at least 4%
    below the price, delta at most 0.30), none sold in a week paying under 15% a year, with
-   $500 set aside, until 8 Mar or $100 lost". It is the duty's description and what the
+   $500 set aside, until 8 Mar or $100 lost"; with their own: "Sell one ETH put a week on
+   Derive, your own limits based on Aggressive (at least 7% below the price, delta at most
+   0.20), none sold in a week paying under 12% a year, ...". It is the duty's description and what the
    filing's intent check reads: a limit left out of it holds the filing. `--risk`, `--end-at` and `--max-loss` are required. It stops only on its end date, the loss
    limit, `STOP` or the owner's close-out, never on a count of trades: a week with no tradeable
    quote, or a put paying under the floor, is skipped and the calendar still runs to the end
@@ -397,7 +413,10 @@ its free USDC. A put paying under `MIN_APR_PCT` is not sold: the duty is `on_hol
 again. While a put is open the duty is `holding` and its locked collateral is not short. The
 duty tells the owner of each put itself (`REPORTS_OWN_OPTIONS`), so `derive-lifecycle` skips
 its wallet. At the end date, the loss limit or `STOP` it finishes as Stopping it says. Change
-`MIN_BELOW_PCT`, `MAX_DELTA` or `MIN_APR_PCT` only when the owner asks.
+`MIN_BELOW_PCT`, `MAX_DELTA` or `MIN_APR_PCT` only when the owner asks, and only after a
+quote with the new limits passes (as "Their own limits" says): `duty_update` the params with
+the quote's `strategy` numbers and `RISK` set to its `strategy.risk`, every other setting
+unchanged. Never `duty_update` a limit the quote refused.
 
 **Closing a put early.** Only on the owner's ask. Chat cannot act for a duty's wallet, so it
 goes through the duty's settings. Quote the buyback and say its cost:
@@ -411,7 +430,7 @@ yes, `duty_update` the params with `CLOSE_INSTRUMENT` set to the instrument and
 `CLOSE_MAX_COST` to that ceiling, every other setting unchanged. The duty buys the put back
 at no more than the ceiling and then sells no new put until the next expiry window.
 
-**A newer table.** When a running duty's pinned numbers (`MIN_BELOW_PCT`, `MAX_DELTA`,
+**A newer table.** Never for a duty whose `RISK` is `custom`. When a running duty's pinned numbers (`MIN_BELOW_PCT`, `MAX_DELTA`,
 `MIN_APR_PCT`) differ from the installed `STRATEGIES`, say so, name both, and offer to
 `duty_update` the params to the installed numbers. Change nothing without their yes; the
 put already open is untouched.

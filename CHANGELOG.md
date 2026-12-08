@@ -29,6 +29,9 @@ and `ondoperps-xyz`.
   the duty tells the owner of each put itself, holds a put whose premium is under the version's
   floor, closes a put early on `CLOSE_INSTRUMENT` and `CLOSE_MAX_COST`, and stops at a loss
   limit. It replaces `--preset auto-roll`. `derive-lifecycle` skips its wallet.
+  The owner may name their own limits in place of the version's (`--min-below-pct`,
+  `--max-delta`, `--min-apr-pct` on `quote`, `minimum` and `make_duty.py`), each refused outside
+  `OWN_LIMITS`; such a duty is pinned with `RISK` `custom`.
 - **The Platforms row is refreshed for what the Butler cannot see.** The Butler syncs 8 s
   after a chat command or a duty note that runs this skill; the skill adds the background run
   that carries out an approved card (15 s after, once Derive lists the fill) and a balance

@@ -240,7 +240,7 @@ class StrategyRiskTest(unittest.TestCase):
             self.assertEqual(code, 0, err)
             self.assertEqual(q["instrument"], "ETH-20261218-%d-P" % strike)
             self.assertEqual(q["strategy"], {
-                "name": "put-income", "risk": risk, "tenor": "weekly",
+                "name": "put-income", "risk": risk, "based_on": risk, "tenor": "weekly",
                 "min_below_pct": h.STRATEGIES[risk]["min_below_pct"],
                 "max_delta": h.STRATEGIES[risk]["max_delta"],
                 "min_apr_pct": h.STRATEGIES[risk]["min_apr_pct"], "below_floor": False})
@@ -253,8 +253,7 @@ class StrategyRiskTest(unittest.TestCase):
 
     def test_risk_with_any_rule_flag_exits_2(self):
         h = risk_helper(30)
-        for flag in (("--tenor", "weekly"), ("--otm-pct", "10"), ("--max-delta", "0.2"), ("--delta", "0.2"),
-                     ("--strike", "1100")):
+        for flag in (("--tenor", "weekly"), ("--otm-pct", "10"), ("--delta", "0.2"), ("--strike", "1100")):
             code, _, err = run_cli(h, *PUT_ARGS, "--risk", "conservative", *flag)
             self.assertEqual(code, 2, flag)
             self.assertIn("--risk", err)
@@ -279,6 +278,47 @@ class StrategyRiskTest(unittest.TestCase):
         for key in ("tradeable", "reasons", "safeguards", "instrument", "size"):
             self.assertEqual(plain[key], risky[key], key)
 
+    def test_own_limits_replace_only_the_versions_numbers_they_name(self):
+        h = risk_helper(30)
+        code, q, err = run_cli(h, *PUT_ARGS, "--risk", "aggressive", "--min-below-pct", "7")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(q["instrument"], "ETH-20261218-1350-P")
+        self.assertEqual(q["strategy"], {
+            "name": "put-income", "risk": "custom", "based_on": "aggressive", "tenor": "weekly",
+            "min_below_pct": 7, "max_delta": 0.30, "min_apr_pct": 15, "below_floor": False})
+        code, q, err = run_cli(h, *PUT_ARGS, "--risk", "conservative", "--max-delta", "0.2",
+                               "--min-apr-pct", "12")
+        self.assertEqual(code, 0, err)
+        self.assertEqual((q["strategy"]["risk"], q["strategy"]["min_below_pct"], q["strategy"]["max_delta"],
+                          q["strategy"]["min_apr_pct"]), ("custom", 10, 0.2, 12))
+
+    def test_own_limits_equal_to_the_versions_keep_its_name(self):
+        code, q, err = run_cli(risk_helper(30), *PUT_ARGS, "--risk", "aggressive", "--min-below-pct", "4",
+                               "--max-delta", "0.3", "--min-apr-pct", "15")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(q["strategy"]["risk"], "aggressive")
+
+    def test_own_limits_outside_their_bounds_exit_2(self):
+        h = risk_helper(30)
+        for flag, why in ((("--min-below-pct", "0"), "1% to 25%"), (("--min-below-pct", "30"), "1% to 25%"),
+                          (("--max-delta", "0.01"), "0.05 to 0.45"), (("--max-delta", "0.6"), "0.05 to 0.45"),
+                          (("--min-apr-pct", "0"), "1% to 100%"), (("--min-apr-pct", "150"), "1% to 100%"),
+                          (("--min-below-pct", "nan"), "1% to 25%")):
+            code, _, err = run_cli(h, *PUT_ARGS, "--risk", "aggressive", *flag)
+            self.assertEqual(code, 2, flag)
+            self.assertIn(why, err)
+        for argv in ((*PUT_ARGS, "--tenor", "weekly", "--min-below-pct", "7"),
+                     (*PUT_ARGS, "--tenor", "weekly", "--min-apr-pct", "12"),
+                     ("minimum", "--underlying", "ETH", "--max-delta", "0.2")):
+            code, _, err = run_cli(h, *argv)
+            self.assertEqual(code, 2, argv)
+            self.assertIn("--risk", err)
+
+    def test_own_limits_no_put_fits_is_refused_saying_so(self):
+        h = risk_helper(30)
+        with self.assertRaisesRegex(h.VenueError, "no strike .* delta of 0.05"):
+            run_cli(h, *PUT_ARGS, "--risk", "aggressive", "--max-delta", "0.05")
+
     def test_minimum_takes_risk_too(self):
         h = risk_helper(30)
         code, m, err = run_cli(h, "minimum", "--underlying", "ETH", "--risk", "conservative")
@@ -289,6 +329,9 @@ class StrategyRiskTest(unittest.TestCase):
             code, _, err = run_cli(h, "minimum", "--underlying", "ETH", "--risk", "aggressive", *flag)
             self.assertEqual(code, 2, flag)
             self.assertIn("--risk", err)
+        code, m, err = run_cli(h, "minimum", "--underlying", "ETH", "--risk", "aggressive", "--min-below-pct", "7")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(m["strike"], 1350)
 
 
 SCRIPT = pathlib.Path(__file__).resolve().parent.parent / "scripts" / "quote.py"

@@ -16,8 +16,9 @@ secret; it files nothing and moves nothing.
       --end-at 2027-02-23 --max-loss 500 --param UNDERLYING=ETH
 
 `--preset put-income` is a rule this script holds (PUT_INCOME): a weekly put sold whenever nothing
-is open, by the strategy table's numbers for --risk conservative or aggressive, pinned into the duty,
-with everything sent back to the AI Wallet at the end.
+is open, by the strategy table's numbers for --risk conservative or aggressive, with any the owner
+named in their place (--min-below-pct, --max-delta, --min-apr-pct, each inside quote.py's OWN_LIMITS),
+pinned into the duty, with everything sent back to the AI Wallet at the end.
 
 Exit 0: one JSON object on stdout. Exit 2: the request cannot be built, with why on
 stderr.
@@ -36,7 +37,7 @@ import types
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
-from quote import STRATEGIES
+from quote import OWN_LIMITS, STRATEGIES, put_income_rule
 PROGRAM = os.path.join(HERE, "duty_program.py")
 SKILL_MD = os.path.join(HERE, "..", "SKILL.md")
 DERIVE_PY = os.path.join(HERE, "derive.py")
@@ -83,7 +84,7 @@ PUT_INCOME = '''UNDERLYING = str(P["UNDERLYING"]).upper()
 BELOW = float(P.get("MIN_BELOW_PCT", 10))
 ODDS = float(P.get("MAX_DELTA", 0.10))
 FLOOR = float(P.get("MIN_APR_PCT", 8))
-RISK_NAME = str(P.get("RISK") or "").capitalize()
+RISK_NAME = str(P.get("RISK") or "").capitalize().replace("Custom", "your own limits")
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 WEEKDAYS = ("Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed")
 WEEKDAYS_FULL = ("Thursday", "Friday", "Saturday", "Sunday", "Monday", "Tuesday", "Wednesday")
@@ -553,11 +554,12 @@ def build(a):
     if a.set_aside < MIN_VENUE_DEPOSIT:
         raise Refused("a duty that trades needs at least $%d set aside, Derive's minimum deposit; "
                       "for less, trade it in chat instead" % MIN_VENUE_DEPOSIT)
-    if a.risk and a.preset != "put-income":
-        raise Refused("--risk goes with --preset put-income only")
+    if (a.risk or a.min_below_pct is not None or a.max_delta is not None or a.min_apr_pct is not None) \
+            and a.preset != "put-income":
+        raise Refused("--risk, --min-below-pct, --max-delta and --min-apr-pct go with --preset put-income only")
     if a.preset == "put-income" and a.risk not in STRATEGIES:
         raise Refused("--preset put-income needs --risk conservative or aggressive: the version the owner "
-                      "chose")
+                      "chose, which their own numbers change")
     if a.preset:
         if a.every != 300:
             raise Refused("--preset %s runs every 300 seconds: leave out --every" % a.preset)
@@ -590,8 +592,11 @@ def build(a):
             raise Refused("--preset put-income needs --param UNDERLYING=ETH (or BTC): the asset it "
                           "sells puts on")
         extra["UNDERLYING"] = str(extra["UNDERLYING"]).strip().upper()
-        chosen = STRATEGIES[a.risk]
-        pinned = {"STRATEGY": "put-income", "RISK": a.risk, "MIN_BELOW_PCT": chosen["min_below_pct"],
+        try:
+            chosen = put_income_rule(a.risk, a.min_below_pct, a.max_delta, a.min_apr_pct)
+        except ValueError as exc:
+            raise Refused(str(exc))
+        pinned = {"STRATEGY": "put-income", "RISK": chosen["risk"], "MIN_BELOW_PCT": chosen["min_below_pct"],
                   "MAX_DELTA": chosen["max_delta"], "MIN_APR_PCT": chosen["min_apr_pct"],
                   "REPORTS_OWN_OPTIONS": True, "SKILL_VERSION": skill_version()}
     try_trigger(rule, {**pinned, **extra})
@@ -674,6 +679,13 @@ def main(argv=None):
                      help="a rule this script holds: put-income (duty.md)")
     p.add_argument("--risk", choices=sorted(STRATEGIES),
                    help="put-income: the version, conservative or aggressive")
+    p.add_argument("--min-below-pct", type=float, default=None,
+                   help="put-income: the owner's own least distance below the price, in %% (%g to %g)"
+                        % OWN_LIMITS["min_below_pct"][:2])
+    p.add_argument("--max-delta", type=float, default=None,
+                   help="put-income: the owner's own delta cap (%g to %g)" % OWN_LIMITS["max_delta"][:2])
+    p.add_argument("--min-apr-pct", type=float, default=None,
+                   help="put-income: the owner's own yearly floor, in %% (%g to %g)" % OWN_LIMITS["min_apr_pct"][:2])
     p.add_argument("--param", action="append", default=[], metavar="KEY=VALUE",
                    help="one of the rule's figures, read from P in the rule; repeat it")
     p.add_argument("--end-at", help="YYYY-MM-DD: no new trade from that day (00:00 UTC) on")

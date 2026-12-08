@@ -190,9 +190,11 @@ class PutIncomePreset(unittest.TestCase):
     def test_no_module_number_can_match_a_figure_in_the_offer(self):
         import ast
         args, _ = self.limits()
-        for risk in ("conservative", "aggressive"):
-            code, answer, err = self.run_it("--risk", risk, *args)
+        for own in (("--risk", "conservative"), ("--risk", "aggressive"),
+                    ("--risk", "aggressive", "--min-below-pct", "7", "--max-delta", "0.2", "--min-apr-pct", "12")):
+            code, answer, err = self.run_it(*own, *args)
             self.assertEqual(code, 0, err)
+            risk = own
             tree = ast.parse(make_duty.read(answer["saved"]))
             numbers = [(n.targets[0].id, n.value.value) for n in tree.body
                        if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)
@@ -232,6 +234,27 @@ class PutIncomePreset(unittest.TestCase):
             self.assertIn("TIMES = 0\n", saved)
             self.assertIn('"--otm-pct", "%g" % BELOW, "--max-delta", "%g" % ODDS', saved)
             self.assertNotIn("NotImplementedError", saved)
+
+    def test_own_limits_are_pinned_as_custom_with_the_rest_from_the_version(self):
+        args, _ = self.limits()
+        code, answer, err = self.run_it("--risk", "aggressive", "--min-below-pct", "7", "--min-apr-pct", "12", *args)
+        self.assertEqual(code, 0, err)
+        params = json.loads(answer["duty_create"]["params"])
+        self.assertEqual({k: params[k] for k in ("RISK", "MIN_BELOW_PCT", "MAX_DELTA", "MIN_APR_PCT")},
+                         {"RISK": "custom", "MIN_BELOW_PCT": 7, "MAX_DELTA": 0.30, "MIN_APR_PCT": 12})
+        self.assertIn('replace("Custom", "your own limits")', make_duty.read(answer["saved"]))
+        code, answer, err = self.run_it("--risk", "conservative", "--max-delta", "0.1", *args)
+        self.assertEqual(json.loads(answer["duty_create"]["params"])["RISK"], "conservative")
+
+    def test_own_limits_outside_their_bounds_file_nothing(self):
+        args, _ = self.limits()
+        for flag, why in ((("--min-below-pct", "40"), "1% to 25%"), (("--max-delta", "0.6"), "0.05 to 0.45"),
+                          (("--max-delta", "0.01"), "0.05 to 0.45"), (("--min-apr-pct", "0"), "1% to 100%"),
+                          (("--min-apr-pct", "inf"), "1% to 100%")):
+            code, _, err = self.run_it("--risk", "aggressive", *flag, *args)
+            self.assertEqual((code, why in err), (2, True), (flag, err))
+        code, _, err = self.run_it("--min-below-pct", "7", *args)
+        self.assertEqual((code, "needs --risk" in err), (2, True), err)
 
     def test_its_weeks_run_to_the_end_date_and_times_is_ignored(self):
         args, _ = self.limits()

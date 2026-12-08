@@ -150,6 +150,30 @@ STRATEGIES = {
     "aggressive": {"tenor": "weekly", "min_below_pct": 4, "max_delta": 0.30,
                    "min_apr_pct": 15, "max_loss_share": 0.20},
 }
+OWN_LIMITS = {
+    "min_below_pct": (1, 25, "the strike is 1% to 25% below the price: closer is a put at the money; "
+                             "further, Derive often lists no weekly put that far down"),
+    "max_delta": (0.05, 0.45, "the delta cap is 0.05 to 0.45: lower, Derive often lists no weekly put "
+                              "that fits; higher is a put at or in the money"),
+    "min_apr_pct": (1, 100, "the yearly floor is 1% to 100%: lower sells a put that pays next to nothing "
+                            "after fees; higher, a weekly put rarely pays it"),
+}
+
+
+def put_income_rule(risk, min_below_pct=None, max_delta=None, min_apr_pct=None):
+    base = STRATEGIES[risk]
+    rule = dict(base, risk=risk, based_on=risk)
+    named = {"min_below_pct": min_below_pct, "max_delta": max_delta, "min_apr_pct": min_apr_pct}
+    for key, value in named.items():
+        if value is None:
+            continue
+        low, high, why = OWN_LIMITS[key]
+        if not (math.isfinite(value) and low <= value <= high):
+            raise ValueError("%s, got %s" % (why, plain(value)))
+        rule[key] = int(value) if float(value).is_integer() and key != "max_delta" else value
+        if rule[key] != base[key]:
+            rule["risk"] = "custom"
+    return rule
 
 
 class VenueError(Exception):
@@ -1079,28 +1103,36 @@ def safeguard_list(text):
 
 
 def apply_risk(p, a, flags):
+    own = (a.min_below_pct, a.max_delta, a.min_apr_pct)
     if a.risk is None:
+        if a.min_below_pct is not None or a.min_apr_pct is not None:
+            p.error("--min-below-pct and --min-apr-pct go with --risk: the version they change")
+        a.rule = None
         return
     clash = [f for f in flags if getattr(a, f.replace("-", "_"), None) is not None]
     if clash:
-        p.error("--risk sets the tenor, the strike distance and the delta itself: leave out %s"
+        p.error("--risk sets the tenor, the strike distance and the delta itself: leave out %s; the "
+                "owner's own numbers go in --min-below-pct, --max-delta and --min-apr-pct"
                 % ", ".join("--" + f for f in clash))
-    chosen = STRATEGIES[a.risk]
-    a.tenor, a.otm_pct, a.max_delta = chosen["tenor"], float(chosen["min_below_pct"]), chosen["max_delta"]
+    try:
+        a.rule = put_income_rule(a.risk, *own)
+    except ValueError as exc:
+        p.error(str(exc))
+    a.tenor, a.otm_pct, a.max_delta = a.rule["tenor"], float(a.rule["min_below_pct"]), a.rule["max_delta"]
 
 
 def run_quote(p, a):
     if a.risk is not None:
         if a.side != "sell" or a.product != "cash_secured_put":
             p.error("--risk goes with quote --side sell --product cash_secured_put")
-        apply_risk(p, a, ("tenor", "otm-pct", "max-delta", "delta", "strike"))
+    apply_risk(p, a, ("tenor", "otm-pct", "delta", "strike"))
     out = offer_rfq(build_asked_quote(p, a))
-    if a.risk is not None:
-        chosen = STRATEGIES[a.risk]
+    if a.rule is not None:
+        chosen = a.rule
         apr = out.get("apr_pct")
-        out["strategy"] = {"name": "put-income", "risk": a.risk, "tenor": chosen["tenor"],
-                           "min_below_pct": chosen["min_below_pct"], "max_delta": chosen["max_delta"],
-                           "min_apr_pct": chosen["min_apr_pct"],
+        out["strategy"] = {"name": "put-income", "risk": chosen["risk"], "based_on": chosen["based_on"],
+                           "tenor": chosen["tenor"], "min_below_pct": chosen["min_below_pct"],
+                           "max_delta": chosen["max_delta"], "min_apr_pct": chosen["min_apr_pct"],
                            "below_floor": apr is not None and apr < chosen["min_apr_pct"]}
     return out
 
@@ -1166,7 +1198,7 @@ def main(argv=None):
     q.add_argument("--tenor", default=None, choices=sorted(TENOR_DAYS))
     q.add_argument("--risk", choices=sorted(STRATEGIES), default=None,
                    help="sell a cash-secured put by a put-income version's rule (duty.md); never with "
-                        "--tenor, --otm-pct, --max-delta, --delta or --strike")
+                        "--tenor, --otm-pct, --delta or --strike")
     q.add_argument("--waive", type=safeguard_list, default=(),
                    help="sell, buy: safeguards the owner chose to trade past (%s)" % ",".join(SAFEGUARDS))
     rule = q.add_mutually_exclusive_group()
@@ -1184,6 +1216,7 @@ def main(argv=None):
     m.add_argument("--tenor", default=None, choices=sorted(TENOR_DAYS))
     m.add_argument("--risk", choices=sorted(STRATEGIES), default=None,
                    help="a put-income version's tenor and strike rule; never with --tenor or --strike")
+    m.add_argument("--max-delta", type=float, default=None, help="with --risk: the owner's own delta cap")
     m.add_argument("--strike", type=float, default=None,
                    help="the strike the owner named, exactly; refused if the expiry does not list it")
 
@@ -1192,6 +1225,13 @@ def main(argv=None):
     c.add_argument("--underlying")
     c.add_argument("--tenor", default="monthly", choices=sorted(TENOR_DAYS))
     c.add_argument("--type", default="P", choices=["P", "C"])
+    for sp in (q, m):
+        sp.add_argument("--min-below-pct", type=float, default=None,
+                        help="with --risk: the owner's own least distance below the price, in %% (%g to %g)"
+                             % OWN_LIMITS["min_below_pct"][:2])
+        sp.add_argument("--min-apr-pct", type=float, default=None,
+                        help="with --risk: the owner's own yearly floor, in %% (%g to %g)"
+                             % OWN_LIMITS["min_apr_pct"][:2])
     for sp in (q, m, c):
         sp.add_argument("--expiry", type=utc_day, default=None,
                         help="YYYY-MM-DD (UTC): that day's expiry instead of the tenor's")
@@ -1207,7 +1247,9 @@ def main(argv=None):
     elif a.cmd == "quote":
         out = run_quote(p, a)
     elif a.cmd == "minimum":
-        a.otm_pct, a.max_delta = 10.0, None
+        a.otm_pct = 10.0
+        if a.risk is None and a.max_delta is not None:
+            p.error("minimum --max-delta goes with --risk: the version it changes")
         apply_risk(p, a, ("tenor", "strike"))
         out = build_minimum(a.underlying, a.tenor or "monthly", a.otm_pct, on=a.expiry, strike=a.strike,
                             max_delta=a.max_delta)
