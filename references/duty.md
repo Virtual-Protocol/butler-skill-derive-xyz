@@ -120,7 +120,8 @@ write only the rule, then run it.
      AI Wallet itself.
 4. **Do what it prints:**
    - `duty_create`: pass that object to the `duty_create` tool exactly as printed. It
-     names the saved program by `codePath`; never send `code`, never change a field.
+     names the saved program by `codePath`; never send `code` or `brief` (a `brief` has the
+     agent's coder write a different program), never leave out or change a field.
      Then say its `say` line: one funding card, the amount set aside plus 2%, at most $2,
      moved to the duty's wallet on Base, then deposited by the duty. Never ask them for a
      limit in chat: they named it.

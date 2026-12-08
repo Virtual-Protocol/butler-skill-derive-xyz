@@ -654,8 +654,10 @@ def build(a):
     then = ("one funding card for $%d moves it to the duty's wallet; the duty deposits it on "
             "Derive itself and says when it is ready" % payload["fundUsdc"])
     return {"duty_create": payload, "saved": path, "say": then,
-            "next": "pass `duty_create` to the duty_create tool exactly as printed; never retype "
-                    "the program or send `code`"}
+            "next": "pass `duty_create` to the duty_create tool exactly as printed, in one call: every "
+                    "field as it is, codePath and params included. The program is written and tested: "
+                    "never send `brief` (that asks the agent's coder for a different one), never send "
+                    "`code`, never retype or leave out a field"}
 
 
 def main(argv=None):
