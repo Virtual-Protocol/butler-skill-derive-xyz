@@ -74,13 +74,12 @@
       },
       "REPORTS_POSITIONS": {
         "type": "array",
-        "maxItems": 5,
         "items": {
           "type": "string",
           "minLength": 1,
           "maxLength": 120
         },
-        "description": "Options this duty tells the owner of itself, so the portfolio sync sends no expiry notice for them. Filed as [INSTRUMENT]."
+        "description": "Options this duty tells the owner of itself, so the portfolio sync sends no expiry notice for them. Filed as [INSTRUMENT]. At most 5."
       },
       "HEADS_UP_HOURS": {
         "type": "number",
