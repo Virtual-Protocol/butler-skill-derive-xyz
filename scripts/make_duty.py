@@ -87,10 +87,10 @@ RISK_NAME = str(P.get("RISK") or "").capitalize()
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 WEEKDAYS = ("Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed")
 WEEKDAYS_FULL = ("Thursday", "Friday", "Saturday", "Sunday", "Monday", "Tuesday", "Wednesday")
-SETTLE_GRACE = 1200
+SETTLE_GRACE = 20 * 60
 LATE = 6 * 3600
 ALERT_WITHIN = 48 * 3600
-ALERT_BAND = 0.03
+ALERT_BAND = 3 / 100
 
 
 def expiry_of(name):

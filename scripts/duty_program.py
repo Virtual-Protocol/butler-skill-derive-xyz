@@ -28,11 +28,12 @@ WITHDRAW = bool(P.get("WITHDRAW_ON_FINISH"))  # at the end, everything back to t
 OWN_REPORT = P.get("REPORTS_OWN_OPTIONS") is True
 LABEL = str(P.get("WALLET_LABEL") or "")
 HOME_WAIT = 24 * 3600  # how long a venue withdrawal may take to reach its wallet
-RUNS = 4  # runs of one command while its card is signed hands-free
 WHERE = "Derive"
-MIN_DEPOSIT = 11  # Derive's minimum deposit (derive.py deposit refuses less)
-#: What a deposit leaves in its wallet, so gathering its cash is never cut short (venue.py).
-DEPOSIT_MARGIN = 0.5
+LIMITS = {
+    "runs": 4,  # runs of one command while its card is signed hands-free
+    "min_deposit": 11,  # Derive's minimum deposit (derive.py deposit refuses less)
+    "deposit_margin": 0.5,  # what a deposit leaves in its wallet, so gathering its cash is never cut short (venue.py)
+}
 S = bevo.state
 
 
@@ -79,7 +80,7 @@ def trade(key, *args):
     if argv is None:
         return "unread", "its wallet is unread"
     why = ""
-    for attempt in range(RUNS):
+    for attempt in range(LIMITS["runs"]):
         if attempt:
             time.sleep(3)
         code, out, why = script(DERIVE_PY, *argv)
@@ -184,9 +185,9 @@ def move_in(free):
     if time.time() - S.get("deposit_at", 0) < 600:
         return False
     cash = bevo.balance().cash_usd
-    if cash is None or cash - DEPOSIT_MARGIN < MIN_DEPOSIT:
+    if cash is None or cash - LIMITS["deposit_margin"] < LIMITS["min_deposit"]:
         return False
-    amount = int(cash - DEPOSIT_MARGIN)
+    amount = int(cash - LIMITS["deposit_margin"])
     n = S.get("deposits", 0)
     key = bevo.key("deposit", bevo.SERVICE_ID, n)
     found = deposit_plan(amount, key)
@@ -213,7 +214,7 @@ def short(free, met, seen):
     """Short of the next trade: tell the owner once per balance, and once per missed fire."""
     gap = math.ceil(NEED - free)
     # Its wallet moves nothing to the venue under the minimum plus the margin it keeps.
-    ask = max(gap, math.ceil(MIN_DEPOSIT + DEPOSIT_MARGIN))
+    ask = max(gap, math.ceil(LIMITS["min_deposit"] + LIMITS["deposit_margin"]))
     if S.get("low_at") != round(free):
         S["low_at"] = round(free)
         bevo.notify(f"{NAME}: ${free:,.0f} free on {WHERE}; its next trade needs ${NEED:,.0f}. "

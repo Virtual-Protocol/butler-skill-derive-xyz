@@ -187,6 +187,20 @@ class PutIncomePreset(unittest.TestCase):
         return ("--wallet", "own", "--wallet-label", "eth-put-income", "--end-at", day, "--max-loss", "500",
                 "--param", "UNDERLYING=ETH"), epoch
 
+    def test_no_module_number_can_match_a_figure_in_the_offer(self):
+        import ast
+        args, _ = self.limits()
+        for risk in ("conservative", "aggressive"):
+            code, answer, err = self.run_it("--risk", risk, *args)
+            self.assertEqual(code, 0, err)
+            tree = ast.parse(make_duty.read(answer["saved"]))
+            numbers = [(n.targets[0].id, n.value.value) for n in tree.body
+                       if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)
+                       and n.targets[0].id.isupper() and isinstance(n.value, ast.Constant)
+                       and isinstance(n.value.value, (int, float)) and not isinstance(n.value.value, bool)
+                       and n.value.value not in (0, 1)]
+            self.assertEqual(numbers, [], risk)
+
     def test_its_payload_pins_the_versions_numbers_and_sends_everything_home(self):
         import quote
         args, epoch = self.limits()
