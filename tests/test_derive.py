@@ -432,7 +432,7 @@ class TwoRuns(Harness):
                           if k not in ("summary", "key", "detailsHash", "deadline")})
         self.assertEqual(rows["Action"], "Sell 0.10 %s (opens a put)" % PUT)
         self.assertEqual(rows["Order"], "IOC limit sell 0.10 at 18.1 or more per contract")
-        self.assertEqual(rows["You receive"], "at least $1.20 after fees")
+        self.assertEqual(rows["You receive"], "At least $1.20 after fees")
         self.assertEqual(rows["Collateral"], "$300.00 USDC locked until it settles")
         self.assertEqual(rows["Account"], "Derive subaccount 7 (PRIME)")
         self.assertEqual(rows["Platform fee"], "$0.00 (Virtuals)")
@@ -575,7 +575,7 @@ class Bounds(Harness):
         rows = rows_of(world.card())
         # (3 - 0.6018) / 0.1 = 23.98 -> 23.9, never up.
         self.assertEqual(rows["Order"], "IOC limit buy 0.10 at 23.9 or less per contract")
-        self.assertEqual(rows["You pay"], "at most $3.00, fees included")
+        self.assertEqual(rows["You pay"], "At most $3.00, fees included")
         world = World(ticker={"I": "3000", "M": "20", "a": "21", "b": "19", "minp": "30"})
         code, _, err = self.run_cli(world, *buy[:-1] + ["k:buy2"])
         self.assertEqual(code, 2)
@@ -621,8 +621,8 @@ class Funding(Harness):
         code, out, err = self.run_cli(world, *args)
         self.assertEqual(code, 0, err)
         rows = rows_of(world.card())
-        self.assertEqual(rows["Account"], "a new Derive ALT subaccount")
-        self.assertEqual(rows["Moves first"], "up to $15.00 USDC into it from your other Derive accounts")
+        self.assertEqual(rows["Account"], "A new Derive ALT subaccount")
+        self.assertEqual(rows["Moves first"], "Up to $15.00 USDC into it from your other Derive accounts")
         self.assertEqual(world.calls("private/transfer_spot"), [])
         world.sign()
         code, out, err = self.run_cli(world, *args)
@@ -639,7 +639,7 @@ class Funding(Harness):
         args = ["open", "--instrument", SOL_PUT, "--size", "0.1", "--min-premium", "0.1", "--max-collateral", "15",
                 "--idempotency-key", "k:sol2"]
         self.run_cli(world, *args)
-        self.assertEqual(rows_of(world.card())["Moves first"], "up to $11.00 USDC into it from your other Derive accounts")
+        self.assertEqual(rows_of(world.card())["Moves first"], "Up to $11.00 USDC into it from your other Derive accounts")
         world.sign()
         self.run_cli(world, *args)
         [transfer] = world.calls("private/transfer_spot")
@@ -797,6 +797,12 @@ class Withdraw(Harness):
         self.assertEqual((typed["message"]["module"], typed["message"]["signer"], typed["message"]["subaccountId"]),
                          (derive.MODULES["withdrawal"], OWNER, "7"))
         self.assertEqual(typed["message"]["data"], derive.encode_withdrawal(USDC, "1", OWNER, "25", 6))
+        reading = json.loads(world.flag(action, "--reading"))
+        # The To row is the recipient the signed data pays, in full: the one row the owner must check.
+        self.assertEqual(reading, {"Action": "Withdraw USDC to your wallet", "Amount": "$25.00 USDC", "To": OWNER,
+                                   "Network": "Ethereum", "Fee": "Up to $1.00 (Derive)",
+                                   "Gathers first": "$15.00 into subaccount 7"})
+        self.assertTrue(all(len(k) <= 40 and 0 < len(v) <= 80 for k, v in reading.items()), reading)
         self.assertEqual(world.calls("private/withdraw"), [])
         world.sign(login)
         code, out, _ = self.run_cli(world, *args)
@@ -883,6 +889,38 @@ class TradingKey(Harness):
         for name in os.listdir(self.tmp.name):
             with open(os.path.join(self.tmp.name, name)) as fh:
                 self.assertNotIn(held["key"][2:], fh.read(), name)
+
+    def key_card_rows(self, locale):
+        world = World()
+        world.locale = locale
+        self.run_cli(world, "login")
+        card = world.card("sign-typed-data")
+        reading = json.loads(world.flag(card, "--reading"))
+        # bevo-server takes at most 8 rows, labels of 40 characters and values of 80; over that it files nothing.
+        self.assertLessEqual(len(reading), 8)
+        self.assertTrue(all(len(k) <= 40 and 0 < len(v) <= 80 for k, v in reading.items()), reading)
+        self.assertLessEqual(len(world.flag(card, "--purpose")), 140)
+        return reading
+
+    def test_the_key_card_reads_what_the_key_may_do(self):
+        reading = self.key_card_rows("en")
+        self.assertEqual(list(reading), ["Action", "Permitted", "Not permitted", "Key", "Valid until"])
+        self.assertEqual(reading["Not permitted"], "Withdrawals, or sending funds out of your Derive account")
+        self.assertRegex(reading["Valid until"], r"^\d{1,2} [A-Z][a-z]{2} \d{4} \(365 days\)$")
+
+    def test_the_key_card_in_korean(self):
+        reading = self.key_card_rows("ko-KR")
+        self.assertEqual(list(reading), ["작업", "허용", "허용 안 됨", "키", "유효 기한"])
+        self.assertRegex(reading["유효 기한"], r"^\d{4}년 \d{1,2}월 \d{1,2}일 \(365일\)$")
+
+    def test_the_key_card_in_chinese(self):
+        reading = self.key_card_rows("zh-CN")
+        self.assertEqual(list(reading), ["操作", "允许", "不允许", "密钥", "有效期至"])
+        self.assertRegex(reading["有效期至"], r"^\d{4}年\d{1,2}月\d{1,2}日（365天）$")
+
+    def test_the_key_s_expiry_reads_as_a_date_and_its_days(self):
+        expiry = 1804404567
+        self.assertEqual(venue.valid_until(expiry, expiry - 90 * 86400), "7 Mar 2027 (90 days)")
 
     def test_a_card_the_server_never_filed_is_asked_anew_not_read_forever(self):
         world = World()

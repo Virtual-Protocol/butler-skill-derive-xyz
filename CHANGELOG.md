@@ -17,12 +17,17 @@ and `ondoperps-xyz`.
   `minimum`, `quote`, `ticker`, `settlement`, `account`), `setup`, `deposit`, `open`,
   `buy`, `close`, `cancel`, `orders` and `withdraw`. No `--venue`.
 - **The trading key is in the vault**, as `derive.<wallet>`, through `scripts/session.mjs`.
+  It lasts a year and is renewed in its last 30 days.
   One key per wallet; the read-only key is gone, and a read never files a card: a wallet
   with a Derive account and no key answers `action: setup`. A key in
   `~/.options-trading` is moved into the vault on first read.
 - **The approval card is typed data** (`VenueAction` on domain `derive.xyz`), filed with
   `bevo-wallet sign-typed-data`; it replaces the "Butler approval" text card. The trading
-  key's registration and the withdrawal are typed-data cards too.
+  key's registration and the withdrawal are typed-data cards too. The key's card reads
+  Action, Permitted, Not permitted, Key and Valid until ("8 Dec 2027 (365 days)"); the
+  withdrawal's reads Action, Amount, To (the full recipient address), Network, Fee and, when
+  USDC is gathered, Gathers first. Every value starts with a capital and fits bevo-server's
+  row limits.
 - **`scripts/portfolio.py`** answers the hourly platforms sync, replacing the
   `options-account` duty.
 - **`scripts/venue.py`** closes a duty wallet out on delete: cancels resting orders and
@@ -44,6 +49,9 @@ and `ondoperps-xyz`.
   after a chat command or a duty note that runs this skill; the skill adds the background run
   that carries out an approved card (15 s after, once Derive lists the fill) and a balance
   watcher per wallet for a deposit crediting, a resting order filling and an option settling.
+- **A deposit moves all of the wallet's cash, to the cent.** No $0.50 is kept back for
+  gathering (it costs a few cents, which the bot takes out of the amount), and a duty no
+  longer rounds down to whole dollars. A wallet holding exactly the amount deposits it.
 - **`withdraw --all`**, or `--amount` to 6 decimals, exactly one of them. `--all` takes every
   unit of USDC from an account with nothing open, so no sub-cent dust is left as a row; the
   teardown (`venue.py withdraw`) and a duty's money home use it.

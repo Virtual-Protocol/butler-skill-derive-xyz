@@ -1325,8 +1325,10 @@ def withdraw(args):
         rail.file_signature(["acp", "wallet", "sign-message", "--message", stamp, "--purpose",
                               rail.say("purpose_login_withdraw"), "--idempotency-key", tag + ":login"],
                              "acp wallet sign-message")
-        reading = {rail.label("Withdraw"): rail.say("wd_withdraw", usd=money(float(amount))),
-                   rail.label("To"): rail.say("wd_to", wallet=wallet), rail.label("Fee"): rail.say("wd_fee")}
+        reading = {rail.label("Action"): rail.say("wd_action"),
+                   rail.label("Amount"): rail.say("wd_amount", usd=money(float(amount))),
+                   rail.label("To"): wallet, rail.label("Network"): rail.say("wd_network"),
+                   rail.label("Fee"): rail.say("wd_fee")}
         if gather > 0:
             reading[rail.label("Gathers first")] = rail.say("wd_gather", usd=money(gather), id=main["subaccount_id"])
         rail.file_signature(["bevo-wallet", "sign-typed-data", "--data", json.dumps(typed), "--chain-id", "1",

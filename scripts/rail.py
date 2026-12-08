@@ -45,8 +45,6 @@ MIN_DEPOSIT_USD = 11
 DERIVE_ARRIVAL_FLOOR_USD = 10
 #: A USDC-to-USDC move: anything wider is a bad route, not slippage.
 SLIPPAGE_PCT = 0.5
-#: Gathering keeps this much headroom; under it the bot cuts the trade to what the chains fund.
-GATHER_HEADROOM_USD = 0.5
 ADDRESS = re.compile(r"^0x[0-9a-fA-F]{40}$")
 #: Set by --auto-execute: a duty's own wallet signs its cards hands-free.
 AUTO_EXECUTE = False
@@ -232,11 +230,12 @@ def preview(argv):
 
 def file_trade(argv, amount, floor=None):
     """Check the wallet covers it and the route lands enough, then file it (unless a dry run)."""
+    # No headroom: gathering from other chains costs a few cents, which the bot takes out of the
+    # amount, and the arrival floor below refuses a route that would land short.
     cash = wallet_stablecoins()
-    if cash < amount + GATHER_HEADROOM_USD:
-        raise Refused("your wallet holds $%.2f of stablecoins, under the $%.2f this needs "
-                      "($%.2f margin for gathering it); nothing was filed"
-                      % (cash, amount + GATHER_HEADROOM_USD, GATHER_HEADROOM_USD))
+    if cash < amount:
+        raise Refused("your wallet holds $%.2f of stablecoins, under the $%.2f this needs; nothing was filed"
+                      % (cash, amount))
     summary, lands = preview(argv)
     if floor is not None:
         if lands is None:
@@ -335,8 +334,9 @@ DERIVE_API = "https://api.derive.xyz/v3"
 #: Derive's action domain (the v2 Matching contract, on every network) and its key module.
 DERIVE_MATCHING = "0xeB8d770ec18DB98Db922E9D83260A585b9F0DeAD"
 DERIVE_SET_SESSION_KEY_MODULE = "0xe330CF64ff6EbF41699aad344Cb21d78db1D2bb6"
-#: As Butler's server keeps its own read key: 90 days, renewed inside the last 30.
-DERIVE_KEY_DAYS, RENEW_WITHIN_DAYS = 90, 30
+#: A year, renewed inside the last 30 days. Derive took a 10-year key (live, 2026-12-08), so a year is
+#: our choice, not its cap: a key that can only trade, never withdraw, kept for a bounded time.
+DERIVE_KEY_DAYS, RENEW_WITHIN_DAYS = 365, 30
 
 _RC = [0x0000000000000001, 0x0000000000008082, 0x800000000000808A, 0x8000000080008000,
        0x000000000000808B, 0x0000000080000001, 0x8000000080008081, 0x8000000000008009,
@@ -633,31 +633,34 @@ WORDS = {
         "order_sell": "{kind} limit sell {amount} at {price} or more per contract{ro}",
         "order_buy": "{kind} limit buy {amount} at {price} or less per contract{ro}",
         "reduce_only": ", reduce-only",
-        "recv_min": "at least {usd} after fees", "recv_price": "${price} per contract or more, before fees",
-        "pay_max": "at most {usd}, fees included",
+        "recv_min": "At least {usd} after fees", "recv_price": "${price} per contract or more, before fees",
+        "pay_max": "At most {usd}, fees included",
         "pay_price": "${price} per contract or less, before fees (up to {usd})",
         "coll_usdc": "{usd} USDC locked until it settles", "coll_asset": "{size} {asset} held until it settles",
         "platform_fee": "{usd} (Virtuals)",
-        "account_sub": "Derive subaccount {id} ({name})", "account_new": "a new Derive {name} subaccount",
+        "account_sub": "Derive subaccount {id} ({name})", "account_new": "A new Derive {name} subaccount",
         "account_id": "Derive subaccount {id}",
-        "moves_first": "up to {usd} USDC into it from your other Derive accounts",
+        "moves_first": "Up to {usd} USDC into it from your other Derive accounts",
         "cancel_order": "{side} {size} {instrument} at {price}, {filled} filled",
-        "side_buy": "buy", "side_sell": "sell",
+        "side_buy": "Buy", "side_sell": "Sell",
         "purpose_open": "Approve this Derive sale", "purpose_buy": "Approve this Derive buy",
         "purpose_close": "Approve closing this Derive option", "purpose_cancel": "Approve cancelling a Derive order",
         "purpose_login_withdraw": "Log in to Derive to withdraw",
         "purpose_withdraw": "Withdraw {amount} USDC from Derive to your wallet",
         "purpose_login_setup": "Set up option trading on your Derive account",
         "purpose_key": "Let Butler trade options on your Derive account (trading key)",
-        "wd_withdraw": "{usd} USDC from your Derive accounts", "wd_to": "your wallet {wallet} on Ethereum",
-        "wd_fee": "up to $1.00, taken by Derive", "wd_gather": "{usd} into subaccount {id}",
-        "key_allows": "option orders you approve, and moving USDC between your own Derive accounts",
-        "key_cannot": "withdraw, or send money out of your Derive accounts",
+        "wd_action": "Withdraw USDC to your wallet", "wd_amount": "{usd} USDC", "wd_network": "Ethereum",
+        "wd_fee": "Up to $1.00 (Derive)", "wd_gather": "{usd} into subaccount {id}",
+        "key_action": "Register a trading key",
+        "key_permitted": "Option orders you approve; moving USDC between your own Derive subaccounts",
+        "key_not_permitted": "Withdrawals, or sending funds out of your Derive account",
+        "key_valid_until": "{day} {mon} {year} ({days} days)",
+        "months": "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec",
         "L:Venue": "Venue", "L:Order": "Order", "L:You receive": "You receive", "L:You pay": "You pay",
         "L:Collateral": "Collateral", "L:Platform fee": "Platform fee", "L:Account": "Account",
-        "L:Moves first": "Moves first", "L:Withdraw": "Withdraw", "L:To": "To", "L:Fee": "Fee",
-        "L:Gathers first": "Gathers first", "L:Allows": "Allows", "L:Cannot": "Cannot", "L:Key": "Key",
-        "L:Expires": "Expires",
+        "L:Moves first": "Moves first", "L:Amount": "Amount", "L:To": "To", "L:Network": "Network", "L:Fee": "Fee",
+        "L:Gathers first": "Gathers first", "L:Action": "Action", "L:Permitted": "Permitted",
+        "L:Not permitted": "Not permitted", "L:Key": "Key", "L:Valid until": "Valid until",
         "n_cancelled": "Done: your {name} order on Derive is cancelled.",
         "n_sold": "Done: Sold {size} {name} on Derive", "n_bought": "Done: Bought {size} {name} on Derive",
         "n_sold_back": "Done: Sold back {size} {name} on Derive",
@@ -699,15 +702,18 @@ WORDS = {
         "purpose_withdraw": "Derive에서 내 지갑으로 {amount} USDC 출금",
         "purpose_login_setup": "Derive 계정에서 옵션 거래 설정",
         "purpose_key": "Butler가 Derive 계정에서 옵션을 거래하도록 허용 (거래 키)",
-        "wd_withdraw": "Derive 계정에서 {usd} USDC", "wd_to": "이더리움의 내 지갑 {wallet}",
-        "wd_fee": "최대 $1.00, Derive가 차감", "wd_gather": "하위 계정 {id}(으)로 {usd} 먼저 모음",
-        "key_allows": "내가 승인한 옵션 주문, 내 Derive 계정 간 USDC 이동",
-        "key_cannot": "출금 또는 Derive 계정 밖으로 송금",
+        "wd_action": "내 지갑으로 USDC 출금", "wd_amount": "{usd} USDC", "wd_network": "이더리움",
+        "wd_fee": "최대 $1.00 (Derive)", "wd_gather": "하위 계정 {id}(으)로 {usd} 먼저 모음",
+        "key_action": "거래 키 등록",
+        "key_permitted": "내가 승인한 옵션 주문, 내 Derive 하위 계정 간 USDC 이동",
+        "key_not_permitted": "출금 또는 Derive 계정 밖으로 송금",
+        "key_valid_until": "{year}년 {month}월 {day}일 ({days}일)",
+        "months": "1 2 3 4 5 6 7 8 9 10 11 12",
         "L:Venue": "거래소", "L:Order": "주문", "L:You receive": "받는 금액", "L:You pay": "내는 금액",
         "L:Collateral": "담보", "L:Platform fee": "플랫폼 수수료", "L:Account": "계정",
-        "L:Moves first": "먼저 이동", "L:Withdraw": "출금", "L:To": "받는 곳", "L:Fee": "수수료",
-        "L:Gathers first": "먼저 모음", "L:Allows": "허용", "L:Cannot": "불가", "L:Key": "키",
-        "L:Expires": "만료",
+        "L:Moves first": "먼저 이동", "L:Amount": "금액", "L:To": "받는 곳", "L:Network": "네트워크", "L:Fee": "수수료",
+        "L:Gathers first": "먼저 모음", "L:Action": "작업", "L:Permitted": "허용",
+        "L:Not permitted": "허용 안 됨", "L:Key": "키", "L:Valid until": "유효 기한",
         "n_cancelled": "완료: Derive의 {name} 주문이 취소되었습니다.",
         "n_sold": "완료: Derive에서 {name} {size} 매도", "n_bought": "완료: Derive에서 {name} {size} 매수",
         "n_sold_back": "완료: Derive에서 {name} {size} 되팔기",
@@ -748,15 +754,18 @@ WORDS = {
         "purpose_withdraw": "从 Derive 提现 {amount} USDC 到您的钱包",
         "purpose_login_setup": "在您的 Derive 账户上设置期权交易",
         "purpose_key": "允许 Butler 在您的 Derive 账户交易期权（交易密钥）",
-        "wd_withdraw": "从您的 Derive 账户提取 {usd} USDC", "wd_to": "您在以太坊上的钱包 {wallet}",
-        "wd_fee": "最多 $1.00，由 Derive 收取", "wd_gather": "先将 {usd} 归集到子账户 {id}",
-        "key_allows": "您批准的期权订单，以及在您自己的 Derive 账户间转移 USDC",
-        "key_cannot": "提现，或把资金转出您的 Derive 账户",
+        "wd_action": "提现 USDC 到您的钱包", "wd_amount": "{usd} USDC", "wd_network": "以太坊",
+        "wd_fee": "最多 $1.00（Derive）", "wd_gather": "先将 {usd} 归集到子账户 {id}",
+        "key_action": "注册交易密钥",
+        "key_permitted": "您批准的期权订单；在您自己的 Derive 子账户间转移 USDC",
+        "key_not_permitted": "提现，或把资金转出您的 Derive 账户",
+        "key_valid_until": "{year}年{month}月{day}日（{days}天）",
+        "months": "1 2 3 4 5 6 7 8 9 10 11 12",
         "L:Venue": "交易所", "L:Order": "订单", "L:You receive": "您收到", "L:You pay": "您支付",
         "L:Collateral": "抵押", "L:Platform fee": "平台费", "L:Account": "账户",
-        "L:Moves first": "先转入", "L:Withdraw": "提现", "L:To": "到", "L:Fee": "费用",
-        "L:Gathers first": "先归集", "L:Allows": "允许", "L:Cannot": "不能", "L:Key": "密钥",
-        "L:Expires": "到期",
+        "L:Moves first": "先转入", "L:Amount": "金额", "L:To": "到", "L:Network": "网络", "L:Fee": "费用",
+        "L:Gathers first": "先归集", "L:Action": "操作", "L:Permitted": "允许",
+        "L:Not permitted": "不允许", "L:Key": "密钥", "L:Valid until": "有效期至",
         "n_cancelled": "完成：您在 Derive 的 {name} 订单已取消。",
         "n_sold": "完成：在 Derive 卖出 {size} {name}", "n_bought": "完成：在 Derive 买入 {size} {name}",
         "n_sold_back": "完成：在 Derive 卖回 {size} {name}", "n_bought_back": "完成：在 Derive 买回 {size} {name}",
@@ -781,6 +790,13 @@ def say(key, **values):
 def label(name):
     """A card row's label as the owner reads it; the signed field name stays the English one."""
     return say("L:" + name) if ("L:" + name) in WORDS["en"] else name
+
+
+def valid_until(expiry, now):
+    """A key's expiry as the owner reads it: "8 Dec 2027 (365 days)", in UTC like the key itself."""
+    at = time.gmtime(expiry)
+    return say("key_valid_until", day=at.tm_mday, month=at.tm_mon, mon=say("months").split()[at.tm_mon - 1],
+               year=at.tm_year, days=round((expiry - now) / 86400))
 
 
 def parallel(*calls):
@@ -987,8 +1003,9 @@ def derive_session_key(wallet):
         file_signature(["bevo-wallet", "sign-typed-data", "--data", json.dumps(typed), "--chain-id", "1",
                         "--purpose", say("purpose_key"),
                         "--reading", json.dumps({
-                            label("Allows"): say("key_allows"), label("Cannot"): say("key_cannot"),
-                            label("Key"): address, label("Expires"): time.strftime("%Y-%m-%d", time.gmtime(expiry))},
+                            label("Action"): say("key_action"), label("Permitted"): say("key_permitted"),
+                            label("Not permitted"): say("key_not_permitted"), label("Key"): address,
+                            label("Valid until"): valid_until(expiry, now)},
                             ensure_ascii=False),
                         "--idempotency-key", tag + ":key"], "bevo-wallet sign-typed-data")
     states = [card_result(pending["tag"] + suffix) for suffix in (":login", ":key")]

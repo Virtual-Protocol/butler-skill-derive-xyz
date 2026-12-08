@@ -815,10 +815,10 @@ class Funding(unittest.TestCase):
         venue = Venue(free=0.0, cash=15.0)
         fake = run(minutes(3), venue, {"ACTION": "buy", "SIZE": 0.1, "WORST_PRICE": 56, "FEE_USD": 0.6})
         self.assertEqual(orders(fake, "deposit")[0][1], [
-            "trade", "--token-in", "usdc", "--chain-in", "8453", "--amount-in", "14", "--token-out", "usdc",
+            "trade", "--token-in", "usdc", "--chain-in", "8453", "--amount-in", "15", "--token-out", "usdc",
             "--chain-out", "1", "--recipient", PRIME_ADDRESS, "--slippage", "0.5", "--json"])
         self.assertEqual(venue.registered[0], [
-            "--amount", "14", "--idempotency-key", "om:duty-1:%s:deposit:0"
+            "--amount", "15", "--idempotency-key", "om:duty-1:%s:deposit:0"
             % fake.state["order"], "--plan", "--auto-execute", "--wallet", WALLET])
         self.assertTrue(fake.notes[0].startswith("ETH put order · Working your order to buy 0.1"))
 
@@ -827,8 +827,8 @@ class Funding(unittest.TestCase):
         fake = run(minutes(3), venue, {"ACTION": "buy", "SIZE": 0.1, "WORST_PRICE": 56, "FEE_USD": 0.6})
         self.assertIn(OPENING_ADDRESS, orders(fake, "deposit")[0][1])
 
-    def test_under_derives_minimum_plus_its_margin_it_deposits_nothing(self):
-        venue = Venue(free=0.0, cash=11.4)
+    def test_under_derives_minimum_it_deposits_nothing(self):
+        venue = Venue(free=0.0, cash=10.99)
         fake = run(minutes(3), venue, {"ACTION": "buy", "SIZE": 0.1, "WORST_PRICE": 56, "FEE_USD": 0.6})
         self.assertEqual(orders(fake, "deposit"), [])
         self.assertEqual(venue.registered, [])

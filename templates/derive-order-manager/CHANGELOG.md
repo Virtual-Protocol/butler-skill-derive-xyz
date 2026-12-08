@@ -35,8 +35,8 @@ A template takes its skill's version (`derive-order-manager@<derive-xyz version>
   wallet has it, else the address its first deposit opens PRIME with, so the wallet keeps
   one PRIME) and files one `acp trade` of its USDC there, hands-free from its own wallet:
   bevo-server runs a duty's own-wallet trade to another address as it runs its sends
-  (needs that server change). It keeps $0.50 so gathering is never cut short, and deposits
-  only $11 or more. Supersedes `options-order-manager@1`.
+  (needs that server change). It deposits all of its wallet's cash, to the cent, and only
+  $11 or more. Supersedes `options-order-manager@1`.
 
 ## 1
 
