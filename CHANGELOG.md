@@ -5,6 +5,14 @@
 The Derive half of `options-trading` 2.19.0 as a skill of its own, built like `aster-dex`
 and `ondoperps-xyz`.
 
+- **Expiry notices come from the portfolio sync; the `derive-lifecycle` template is removed.**
+  `scripts/portfolio.py` returns `notices` (a heads-up within a day of an option's expiry, a
+  note when no settlement price exists six hours after, and the outcome from Derive's
+  `private/get_option_settlement_history`, each once, in en, ko and zh) and `awakeUntil`, two
+  hours past the latest expiry held. The wording moved from the old template. A duty's
+  `REPORTS_OWN_POSITIONS` (renamed from `REPORTS_OWN_OPTIONS`) or `REPORTS_POSITIONS` (new, on
+  `derive-put-delivery`, replacing its `EXCEPT` in `derive-lifecycle`) silences them. SKILL.md
+  step 7 is gone and the steps after it are renumbered.
 - **One entry point.** `scripts/derive.py <command>`: the reads (`chain`, `screen`,
   `minimum`, `quote`, `ticker`, `settlement`, `account`), `setup`, `deposit`, `open`,
   `buy`, `close`, `cancel`, `orders` and `withdraw`. No `--venue`.

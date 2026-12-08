@@ -46,7 +46,7 @@ order in its account that is not the one it is working, and STOP ends an order e
 it cancels what rests and sends the receipt for what filled.
 
 It finishes with the receipt. What it bought or sold stays in its wallet's account, where
-the owner's `derive-lifecycle` duty watches it to expiry with every other option.
+the skill's portfolio sync tells the owner of its expiry with every other option.
 
 Settings: INSTRUMENT, ACTION, SIZE, WORST_PRICE, FEE_USD, WORK_MINUTES, STEP_MINUTES,
 TAKE_SAVING, SIZE_STEP, MIN_SIZE, TICK_SIZE, MAKER_FEE_RATE, FILL_NOW_PRICE, STOP, DERIVE_SCRIPTS.

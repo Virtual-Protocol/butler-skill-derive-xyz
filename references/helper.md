@@ -242,7 +242,7 @@ does it. A link install fetches the scripts named here.
   reads a duty's own wallet; `--full` lists each subaccount whole.
 - `scripts/derive.py`: `setup`, `deposit`, `open`, `buy`, `close`, `cancel`, `orders`,
   `withdraw` (steps 4 to 8). Each trade is two runs of one command: the first files an
-  approval card of exactly what it will do (SKILL.md step 9), the second, once the owner
+  approval card of exactly what it will do (SKILL.md step 8), the second, once the owner
   approved it, trades with the trading key. A background run does the second the moment
   they approve. Exit 0: done or waiting; 1: a read failed; 2: refused, nothing done; 3: it
   may have traded, never re-run.

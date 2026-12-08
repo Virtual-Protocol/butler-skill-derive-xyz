@@ -1,8 +1,8 @@
 """Watch one sold Derive put to its outcome, and buy the asset if it is assigned.
 
 A note is one cash-secured put the owner sold on Derive, fully collateralised. The
-derive-xyz skill files this duty for it, and leaves it out of `derive-lifecycle`
-(EXCEPT), only when the owner asked, before the open, to end up owning the asset.
+derive-xyz skill files this duty for it, and sets `REPORTS_POSITIONS` so the portfolio
+sync sends no notice for it, only when the owner asked, before the open, to end up owning the asset.
 Three moments matter and the owner should never have to ask about any of them:
 
     the day before   where the asset is, and which way the put is leaning

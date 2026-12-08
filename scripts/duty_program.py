@@ -25,7 +25,7 @@ END_AT = float(P.get("END_AT") or 0)  # an epoch: no new trade from then on
 MAX_LOSS = float(P.get("MAX_LOSS_USD") or 0)  # no new trade once this much of ALLOCATION is gone
 STOP = P.get("STOP") is True or str(P.get("STOP")).strip().lower() == "true"  # never "false" or "0"
 WITHDRAW = bool(P.get("WITHDRAW_ON_FINISH"))  # at the end, everything back to the AI Wallet
-OWN_REPORT = P.get("REPORTS_OWN_OPTIONS") is True
+OWN_REPORT = P.get("REPORTS_OWN_POSITIONS") is True
 LABEL = str(P.get("WALLET_LABEL") or "")
 HOME_WAIT = 24 * 3600  # how long a venue withdrawal may take to reach its wallet
 WHERE = "Derive"

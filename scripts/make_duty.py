@@ -59,7 +59,7 @@ def with_bridge(usd):
 
 OWN_SETTINGS = ("NAME", "ALLOCATION_USD", "NEED_USD", "TIMES", "WEEKS", "DERIVE_PY",
                 "END_AT", "MAX_LOSS_USD", "WITHDRAW_ON_FINISH", "WALLET_LABEL", "STOP",
-                "STRATEGY", "RISK", "MIN_BELOW_PCT", "MAX_DELTA", "MIN_APR_PCT", "REPORTS_OWN_OPTIONS",
+                "STRATEGY", "RISK", "MIN_BELOW_PCT", "MAX_DELTA", "MIN_APR_PCT", "REPORTS_OWN_POSITIONS",
                 "SKILL_VERSION", "CLOSE_INSTRUMENT", "CLOSE_MAX_COST")
 PROGRAM_PARTS = {"script", "own_wallet", "own", "trade", "read_account", "say", "quote", "free_on_venue",
                  "held", "move_in", "short", "missed", "follow_up", "stop_reason", "loss_check",
@@ -598,7 +598,7 @@ def build(a):
             raise Refused(str(exc))
         pinned = {"STRATEGY": "put-income", "RISK": chosen["risk"], "MIN_BELOW_PCT": chosen["min_below_pct"],
                   "MAX_DELTA": chosen["max_delta"], "MIN_APR_PCT": chosen["min_apr_pct"],
-                  "REPORTS_OWN_OPTIONS": True, "SKILL_VERSION": skill_version()}
+                  "REPORTS_OWN_POSITIONS": True, "SKILL_VERSION": skill_version()}
     try_trigger(rule, {**pinned, **extra})
 
     program = read(PROGRAM)

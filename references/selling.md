@@ -148,13 +148,13 @@ premium has been told half of it.
 
 **Derive settles in cash.** An in-the-money put reduces USDC by (strike - settlement
 price) x size; it does not deliver ETH. "You now own ETH at $2,300" is true only after
-a separate spot buy has filled. `derive-lifecycle` (SKILL.md step 7) never buys: it
-only reports, with `movesFunds: false`, so the owner gets no spending-limit card.
+a separate spot buy has filled. The portfolio sync's expiry notices never buy: they
+only report.
 
 Only when the owner asked before the open to end up owning the asset, file
-`derive-put-delivery` in SKILL.md step 7 (`recipe_search` gives its ref), and add that instrument to the lifecycle
-duty's `EXCEPT` (`duty_update` its params, keeping the names already there) so only one
-duty reports on the put. It watches the same way and buys the asset if the put is assigned:
+`derive-put-delivery` (SKILL.md Duty usage; `recipe_search` gives its ref) with `REPORTS_POSITIONS`
+set to `[INSTRUMENT]`, so the portfolio sync sends no notice for that put and only one
+duty reports on it. It watches the same way and buys the asset if the put is assigned:
 
 ```json
 {"recipe": "derive-put-delivery", "title": "Watch {INSTRUMENT}, buy {UNDERLYING} if assigned",

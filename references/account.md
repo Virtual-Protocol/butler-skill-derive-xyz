@@ -84,7 +84,7 @@ delay, not a discrepancy: answer from the read.
 ## A withdrawal
 
 "Withdraw my free USDC" means out of Derive, to the owner's wallet. It is `derive.py
-withdraw` (step 8), never an `acp trade` from the wallet to the owner's own address: that
+withdraw` (step 7), never an `acp trade` from the wallet to the owner's own address: that
 moves nothing and still costs a fee.
 
 - The amount is at most this turn's `freeForNewPutsUsd` (the total across accounts; the

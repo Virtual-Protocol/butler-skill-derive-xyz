@@ -192,10 +192,10 @@ needs a quote under 60 seconds old.
 If it does not fill, nobody bought at that floor; the price moved. Say exactly that,
 never "no liquidity", and re-quote before offering again, never re-filing the same
 floor. Offer RFQ with that re-quote (`references/rfq.md`). With `no live bid`, nobody is bidding for this option right now: holding it to
-expiry costs nothing, and the lifecycle duty reports the outcome.
+expiry costs nothing, and the owner hears the outcome from the portfolio sync.
 
 A close sells only what they hold (`reduce_only` on the venue). Nothing is filed or
-deleted after it: the lifecycle duty watches whatever the account still holds.
+deleted after it: the portfolio sync reads whatever the account still holds.
 
 ## At expiry
 
@@ -204,8 +204,8 @@ the money pays automatically into the Derive account: (settle - strike) x size f
 call, (strike - settle) x size for a put. Nothing has to be done to collect it. It
 stays in the account until withdrawn. One that ends out of the money pays nothing.
 
-The lifecycle duty (SKILL.md step 7) tells the owner the day before and again with the
-outcome, for every option the account holds. Nothing is filed for it per buy.
+The portfolio sync tells the owner the day before and again with the outcome, for every
+option the account holds. Nothing is filed for it per buy.
 
 A bought option pays cash and buys nothing, so it is never `derive-put-delivery`.
 

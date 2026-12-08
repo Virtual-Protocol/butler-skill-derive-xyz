@@ -7,6 +7,10 @@ it never signs with the wallet and never writes the vault.
 Derive says keylessly whether a wallet has an account (`not_used` when it has none). It shows
 the account itself only to a key the wallet registered, so the read goes under the trading key
 derive.py keeps in the vault for that wallet; an account with no key there is `NO_CREDENTIAL`.
+
+A done report also carries `notices`, the expiry events the owner should hear of (an option
+settling within a day, one with no settlement price yet, one that settled), and `awakeUntil`,
+two hours past the latest expiry held.
 """
 import datetime
 import json
@@ -20,10 +24,81 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import account  # noqa: E402
 import derive  # noqa: E402
+import market  # noqa: E402
 import rail  # noqa: E402
 
 LIMIT = 50
 BOUND = 1e15
+MAX_NOTICES = 10
+HEADS_UP_SECONDS = 24 * 3600
+UNSETTLED_SECONDS = 6 * 3600
+SETTLED_SPAN_SECONDS = 72 * 3600
+AWAKE_SLACK_SECONDS = 2 * 3600
+SEPARATOR = " · "
+PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+FIGURE = re.compile(r"[0-9$\u20ac\u00a3\u00a5%]")
+
+
+
+WORDS = {
+    "en": {
+        "heads_up_bought_itm": "{option}: {asset} is at ${spot}, so it is in the money: if it ends here it pays about ${pays} · It cost ${cost} · It settles in about {hours} hours.",
+        "heads_up_bought_otm": "{option}: {asset} is at ${spot}, so it is out of the money: it pays nothing unless {asset} ends past ${strike} · It settles in about {hours} hours.",
+        "heads_up_put_above": "{option}: {asset} is at ${spot}, above your ${strike}: if it ends there you keep the whole premium and your collateral is free again · It settles in about {hours} hours.",
+        "heads_up_put_under": "{option}: {asset} is at ${spot}, under your ${strike}: if it ends there you pay the difference, about ${owe}, out of your collateral · It settles in about {hours} hours.",
+        "heads_up_call_under": "{option}: {asset} is at ${spot}, under your ${strike}: if it ends there you keep the premium and your {asset} · It settles in about {hours} hours.",
+        "heads_up_call_above": "{option}: {asset} is at ${spot}, above your ${strike}: if it ends there your {asset} is sold at ${strike} · It settles in about {hours} hours.",
+        "settled_bought_paid": "{option}: {asset} settled at ${settled}, past your ${strike}: it paid ${paid} into your Derive account · Against the ${cost} it cost: {net}.",
+        "settled_bought_worthless": "{option}: {asset} settled at ${settled}, short of your ${strike}: it expired worthless · You paid ${cost} for it.",
+        "settled_put_kept": "{option}: {asset} settled at ${settled}, above your ${strike}. Your ${collateral} of collateral is free cash in your Derive account again · You keep the ${cost} premium.",
+        "settled_put_assigned": "{option}: {asset} settled at ${settled}, under your ${strike}. You agreed to buy {size} {asset} at ${strike}, which is ${owe} more than they are worth today · After the premium: {net} · Derive settles in cash, so you hold the loss in cash, not the {asset}; the rest of your collateral is free cash in your Derive account.",
+        "settled_call_kept": "{option}: {asset} settled at ${settled}, under your ${strike}. You keep your {asset}; its collateral is free again in your Derive account · You keep the ${cost} premium.",
+        "settled_call_sold": "{option}: {asset} settled at ${settled}, above your ${strike}. Your {size} {asset} was sold at ${strike}, giving up ${upside} of further upside · You keep the ${cost} premium.",
+        "no_settlement": "{option}: it expired {hours} hours ago and Derive has not published a settlement price yet, so I will not guess. Nothing is lost and I am still watching."
+    },
+    "ko": {
+        "heads_up_bought_itm": "{option}: {asset} 가격 ${spot}, 내가격이에요. 이대로 끝나면 약 ${pays}를 받아요 · 매수 비용 ${cost} · 약 {hours}시간 뒤 결제돼요.",
+        "heads_up_bought_otm": "{option}: {asset} 가격 ${spot}, 외가격이에요. 만기 가격이 행사가 ${strike}를 지나야만 지급돼요 · 약 {hours}시간 뒤 결제돼요.",
+        "heads_up_put_above": "{option}: {asset} 가격 ${spot}, 행사가 ${strike}보다 높아요. 이대로 끝나면 프리미엄을 전부 갖고 담보도 다시 풀려요 · 약 {hours}시간 뒤 결제돼요.",
+        "heads_up_put_under": "{option}: {asset} 가격 ${spot}, 행사가 ${strike}보다 낮아요. 이대로 끝나면 차액 약 ${owe}를 담보에서 내게 돼요 · 약 {hours}시간 뒤 결제돼요.",
+        "heads_up_call_under": "{option}: {asset} 가격 ${spot}, 행사가 ${strike}보다 낮아요. 이대로 끝나면 프리미엄과 보유한 {asset} 물량을 모두 그대로 가져가요 · 약 {hours}시간 뒤 결제돼요.",
+        "heads_up_call_above": "{option}: {asset} 가격 ${spot}, 행사가 ${strike}보다 높아요. 이대로 끝나면 보유한 {asset} 물량이 ${strike}에 팔려요 · 약 {hours}시간 뒤 결제돼요.",
+        "settled_bought_paid": "{option}: {asset} 결제가 ${settled}, 행사가 ${strike}를 지났어요. Derive 계정으로 ${paid}가 지급됐어요 · 매수 비용 ${cost} 대비: {net}.",
+        "settled_bought_worthless": "{option}: {asset} 결제가 ${settled}, 행사가 ${strike}에 못 미쳐 가치 없이 만기됐어요 · 매수 비용은 ${cost}였어요.",
+        "settled_put_kept": "{option}: {asset} 결제가 ${settled}, 행사가 ${strike}보다 높아요. 담보 ${collateral}가 다시 Derive 계정의 자유 현금이 됐어요 · 프리미엄 ${cost}는 그대로 가져가요.",
+        "settled_put_assigned": "{option}: {asset} 결제가 ${settled}, 행사가 ${strike}보다 낮아요. {size} {asset}만큼을 ${strike}에 사기로 했는데, 현재 가치보다 ${owe} 비싸요 · 프리미엄 반영 후: {net} · Derive는 현금으로 결제하므로 손실은 현금으로 남고 코인을 받지는 않아요. 나머지 담보는 Derive 계정의 자유 현금이에요.",
+        "settled_call_kept": "{option}: {asset} 결제가 ${settled}, 행사가 ${strike}보다 낮아요. 보유한 {asset} 물량은 그대로이고 담보도 Derive 계정에서 다시 풀렸어요 · 프리미엄 ${cost}는 그대로 가져가요.",
+        "settled_call_sold": "{option}: {asset} 결제가 ${settled}, 행사가 ${strike}보다 높아요. {size} {asset} 물량이 ${strike}에 팔려 추가 상승분 ${upside}를 포기했어요 · 프리미엄 ${cost}는 그대로 가져가요.",
+        "no_settlement": "{option}: 만기 후 {hours}시간이 지났지만 Derive가 아직 결제가를 공개하지 않아 추측하지 않을게요. 잃은 것은 없고 계속 지켜보고 있어요."
+    },
+    "zh": {
+        "heads_up_bought_itm": "{option}：{asset} 现价 ${spot}，处于价内：若在此结算，约可获得 ${pays} · 成本 ${cost} · 约 {hours} 小时后结算。",
+        "heads_up_bought_otm": "{option}：{asset} 现价 ${spot}，处于价外：除非结算价越过行权价 ${strike}，否则不会有任何支付 · 约 {hours} 小时后结算。",
+        "heads_up_put_above": "{option}：{asset} 现价 ${spot}，高于你的行权价 ${strike}：若在此结算，你保留全部权利金，抵押品也会释放 · 约 {hours} 小时后结算。",
+        "heads_up_put_under": "{option}：{asset} 现价 ${spot}，低于你的行权价 ${strike}：若在此结算，你需从抵押品中支付差价，约 ${owe} · 约 {hours} 小时后结算。",
+        "heads_up_call_under": "{option}：{asset} 现价 ${spot}，低于你的行权价 ${strike}：若在此结算，你保留权利金和你的 {asset} · 约 {hours} 小时后结算。",
+        "heads_up_call_above": "{option}：{asset} 现价 ${spot}，高于你的行权价 ${strike}：若在此结算，你的 {asset} 将以 ${strike} 卖出 · 约 {hours} 小时后结算。",
+        "settled_bought_paid": "{option}：{asset} 结算价 ${settled}，越过你的行权价 ${strike}：已向你的 Derive 账户支付 ${paid} · 相对成本 ${cost}：{net}。",
+        "settled_bought_worthless": "{option}：{asset} 结算价 ${settled}，未达你的行权价 ${strike}：已作废到期 · 你为其支付了 ${cost}。",
+        "settled_put_kept": "{option}：{asset} 结算价 ${settled}，高于你的行权价 ${strike}。你的 ${collateral} 抵押品已重新成为 Derive 账户中的可用现金 · 你保留 ${cost} 权利金。",
+        "settled_put_assigned": "{option}：{asset} 结算价 ${settled}，低于你的行权价 ${strike}。你同意以 ${strike} 买入 {size} {asset}，比其当前价值高出 ${owe} · 计入权利金后：{net} · Derive 以现金结算，所以亏损以现金体现，而不是 {asset}；其余抵押品是你 Derive 账户中的可用现金。",
+        "settled_call_kept": "{option}：{asset} 结算价 ${settled}，低于你的行权价 ${strike}。你保留你的 {asset}，其抵押品已在 Derive 账户中释放 · 你保留 ${cost} 权利金。",
+        "settled_call_sold": "{option}：{asset} 结算价 ${settled}，高于你的行权价 ${strike}。你的 {size} {asset} 以 ${strike} 卖出，放弃了 ${upside} 的进一步上涨 · 你保留 ${cost} 权利金。",
+        "no_settlement": "{option}：已到期 {hours} 小时，但 Derive 尚未公布结算价，所以我不会猜测。没有任何损失，我仍在关注。"
+    }
+}
+
+PUSH = {
+    "expiring": {"en": "Your {asset} option on Derive settles within a day",
+                 "ko": "Derive의 {asset} 옵션이 하루 안에 결제돼요",
+                 "zh": "你在 Derive 的 {asset} 期权将在一天内结算"},
+    "settled": {"en": "Your {asset} option on Derive has settled",
+                "ko": "Derive의 {asset} 옵션이 결제됐어요",
+                "zh": "你在 Derive 的 {asset} 期权已结算"},
+    "unsettled": {"en": "Your {asset} option on Derive has no settlement price yet",
+                  "ko": "Derive의 {asset} 옵션 결제가가 아직 없어요",
+                  "zh": "你在 Derive 的 {asset} 期权尚无结算价"},
+}
 
 
 class Failure(Exception):
@@ -98,6 +173,167 @@ def to_portfolio(wallet, view, as_of=None):
             "positions": positions[:LIMIT], "orders": orders[:LIMIT]}
 
 
+def shown(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return str(value)
+    if float(value).is_integer():
+        return format(int(value), ",")
+    return format(round(value, 2), ",")
+
+
+def fill(template, values):
+    parts = []
+    for part in template.split(SEPARATOR):
+        if any(values.get(name) in (None, "") for name in PLACEHOLDER.findall(part)):
+            continue
+        text = PLACEHOLDER.sub(lambda m: shown(values[m.group(1)]), part).strip()
+        if text:
+            parts.append(text)
+    return SEPARATOR.join(parts)
+
+
+def money(number):
+    return format(round(float(number), 2), ",.2f")
+
+
+def amount(number):
+    n = float(number)
+    return format(round(n, 2 if n < 100 else 0), ",.2f" if n < 100 else ",.0f")
+
+
+def signed(number):
+    return ("+$" if number >= 0 else "-$") + money(abs(number))
+
+
+def fmt(number):
+    return ("%.8f" % float(number)).rstrip("0").rstrip(".")
+
+
+def intrinsic(rec, at):
+    worth = at - rec["strike"] if rec["kind"] == "C" else rec["strike"] - at
+    return max(0.0, worth) * abs(rec["size"])
+
+
+def values_of(rec):
+    return {"option": rec["instrument"], "asset": rec["underlying"], "strike": amount(rec["strike"]),
+            "cost": money(rec["usd"]) if rec["usd"] is not None else None}
+
+
+def record(instrument, size, cost):
+    parts = account.derive_parts(instrument)
+    if not parts or not size:
+        return None
+    return {"instrument": instrument, "size": size, "usd": None if cost is None else abs(cost),
+            "strike": float(parts["strike"]), "kind": parts["type"], "expiry": parts["expirySec"],
+            "underlying": parts["underlying"]}
+
+
+def heads_up_of(rec, spot, now):
+    strike, call = rec["strike"], rec["kind"] == "C"
+    v = values_of(rec)
+    v.update(spot=amount(spot), hours=round(max(0, rec["expiry"] - now) / 3600.0))
+    if rec["size"] > 0:
+        worth = intrinsic(rec, spot)
+        if worth > 0:
+            return "heads_up_bought_itm", {**v, "pays": money(worth)}
+        return "heads_up_bought_otm", v
+    if not call:
+        if spot >= strike:
+            return "heads_up_put_above", v
+        return "heads_up_put_under", {**v, "owe": money(intrinsic(rec, spot))}
+    return ("heads_up_call_under" if spot <= strike else "heads_up_call_above"), v
+
+
+def outcome_of(rec, settled, pnl):
+    size, call, strike = abs(rec["size"]), rec["kind"] == "C", rec["strike"]
+    owed = intrinsic(rec, settled)
+    bought = rec["size"] > 0
+    if pnl is not None:
+        cost = owed - pnl if bought else pnl + owed
+        rec = {**rec, "usd": max(cost, 0.0) if cost > -0.005 else None}
+    v = values_of(rec)
+    v.update(settled=amount(settled), net=signed(pnl) if pnl is not None else None)
+    if bought:
+        if owed > 0:
+            return "settled_bought_paid", {**v, "paid": money(owed)}
+        return "settled_bought_worthless", v
+    if not call and settled >= strike:
+        return "settled_put_kept", {**v, "collateral": money(strike * size)}
+    if not call:
+        return "settled_put_assigned", {**v, "size": fmt(size), "owe": money(owed)}
+    if settled <= strike:
+        return "settled_call_kept", v
+    return "settled_call_sold", {**v, "size": fmt(size), "upside": money((settled - strike) * size)}
+
+
+def notice(key, subject, kind, name, values, expires):
+    text = {lang: fill(WORDS[lang][name], values) for lang in WORDS}
+    push = {lang: fill(line, values) for lang, line in PUSH[kind].items()}
+    if not all(text.values()):
+        return None
+    if not all(push.values()) or any(FIGURE.search(line) for line in push.values()):
+        push = None
+    return {"key": key[:80], "subject": subject[:120], "text": text, "push": push, "expiresAt": _iso(expires * 1000)}
+
+
+def held_of(view):
+    held = []
+    for a in view.get("accounts") or []:
+        for p in a.get("positions") or []:
+            rec = record(str(p.get("instrument") or ""), p.get("size"), p.get("costUsd"))
+            if rec:
+                held.append((a["subaccountId"], rec))
+    return held
+
+
+def notices_of(view, settlements, spots, now):
+    """(notices, awakeUntil) for what the account held and settled. `settlements` is None when
+    Derive's history could not be read (only the settled notices are then dropped); `spots` maps an
+    option to its underlying's index."""
+    out, held = {}, held_of(view)
+    for sub, rec in held:
+        left = rec["expiry"] - now
+        name = rec["instrument"]
+        if 0 < left <= HEADS_UP_SECONDS and spots.get(name):
+            kind, values = heads_up_of(rec, spots[name], now)
+            n = notice("expiring:%s:%s" % (sub, name), name, "expiring", kind, values, rec["expiry"])
+        elif -left >= UNSETTLED_SECONDS:
+            n = notice("unsettled:%s:%s" % (sub, name), name, "unsettled", "no_settlement",
+                       {"option": name, "asset": rec["underlying"], "hours": round(-left / 3600.0)}, rec["expiry"] + SETTLED_SPAN_SECONDS)
+        else:
+            continue
+        if n:
+            out[n["key"]] = n
+    for row in settlements or []:
+        rec = record(row["instrument"], row["size"], None)
+        age = now - row["expirySec"]
+        if not rec or not row.get("price") or not 0 <= age <= SETTLED_SPAN_SECONDS:
+            continue
+        kind, values = outcome_of(rec, row["price"], row.get("pnl"))
+        n = notice("settled:%s:%s" % (row["subaccountId"], row["instrument"]), row["instrument"], "settled", kind,
+                   values, row["expirySec"] + SETTLED_SPAN_SECONDS)
+        if n:
+            out[n["key"]] = n
+    notices = sorted(out.values(), key=lambda n: n["expiresAt"])[:MAX_NOTICES]
+    latest = max((rec["expiry"] for _, rec in held), default=None)
+    return notices, None if latest is None else _iso((latest + AWAKE_SLACK_SECONDS) * 1000)
+
+
+def venue_inputs(address, view, now):
+    spots = {}
+    for _, rec in held_of(view):
+        if 0 < rec["expiry"] - now <= HEADS_UP_SECONDS:
+            try:
+                spots[rec["instrument"]] = float(market.ticker(rec["instrument"])["index"])
+            except (rail.Unreadable, market.Unknown, KeyError, TypeError, ValueError):
+                continue
+    try:
+        settlements = account.derive_settlements(address, now - SETTLED_SPAN_SECONDS)
+    except (derive.DeriveError, rail.Unreadable, rail.Refused, KeyError, TypeError, ValueError):
+        settlements = None
+    return settlements, spots
+
+
 def read(address):
     read_only()
     try:
@@ -122,7 +358,11 @@ def read(address):
     view = body.get("account") or {}
     if not view.get("exists"):
         return {"ok": True, "status": "not_used"}
-    return {"ok": True, "status": "done", "data": to_portfolio(address, view)}
+    now = time.time()
+    settlements, spots = venue_inputs(address, view, now)
+    notices, awake = notices_of(view, settlements, spots, now)
+    return {"ok": True, "status": "done", "data": to_portfolio(address, view), "notices": notices,
+            "awakeUntil": awake}
 
 
 def _args(argv):

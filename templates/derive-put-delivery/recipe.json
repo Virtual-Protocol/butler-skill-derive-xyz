@@ -72,6 +72,16 @@
         "minimum": 0,
         "description": "USDC locked behind the put, as the open reported it (collateral). The most an assigned buy can cost, so the pocket is sized from it."
       },
+      "REPORTS_POSITIONS": {
+        "type": "array",
+        "maxItems": 5,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "description": "Options this duty tells the owner of itself, so the portfolio sync sends no expiry notice for them. Filed as [INSTRUMENT]."
+      },
       "HEADS_UP_HOURS": {
         "type": "number",
         "minimum": 1,

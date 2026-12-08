@@ -2,7 +2,7 @@
 name: derive-xyz
 description: Options on Derive (derive.xyz), only when the owner names Derive - sell a put for income, buy a call or put, close early, deposit, check, withdraw. No venue named is not this.
 version: 0.1.0
-metadata: {"butler":{"moneyMoving":true,"keywords":["derive","derive.xyz","derive options","options on derive","sell a put on derive","buy a call on derive","buy a put on derive","my derive account","my derive positions","derive balance","free usdc on derive","deposit to derive","deposit into derive","withdraw from derive","close my derive option","buy back my derive put","sell my derive call back","derive limit order","cancel my derive order","derive rfq","put income on derive","weekly puts on derive","what does derive list","steady income on derive","auto-roll on derive","sell a put every week on derive","derive order manager"],"requires":{"bins":["python3","node","bevo-read","bevo-wallet","acp"]},"venue":{"id":"derive-xyz","precheck":["python3","scripts/venue.py","precheck"],"withdraw":["python3","scripts/venue.py","withdraw"]},"portfolio":{"script":"scripts/portfolio.py","site":"https://www.derive.xyz","name":"Derive","chains":["evm"],"icon":"assets/icon.png"},"templates":["derive-lifecycle","derive-put-delivery","derive-order-manager"]}}
+metadata: {"butler":{"moneyMoving":true,"keywords":["derive","derive.xyz","derive options","options on derive","sell a put on derive","buy a call on derive","buy a put on derive","my derive account","my derive positions","derive balance","free usdc on derive","deposit to derive","deposit into derive","withdraw from derive","close my derive option","buy back my derive put","sell my derive call back","derive limit order","cancel my derive order","derive rfq","put income on derive","weekly puts on derive","what does derive list","steady income on derive","auto-roll on derive","sell a put every week on derive","derive order manager"],"requires":{"bins":["python3","node","bevo-read","bevo-wallet","acp"]},"venue":{"id":"derive-xyz","precheck":["python3","scripts/venue.py","precheck"],"withdraw":["python3","scripts/venue.py","withdraw"]},"portfolio":{"script":"scripts/portfolio.py","site":"https://www.derive.xyz","name":"Derive","chains":["evm"],"icon":"assets/icon.png"},"templates":["derive-put-delivery","derive-order-manager"]}}
 ---
 
 ## When to use
@@ -27,16 +27,16 @@ write, copy or edit a script, or trim its output. Read a reference only when a s
 | "sell my call back", "buy back my put" | `account`, then `quote --side close` or `buyback` (step 2) |
 | "at my price", "or better", "cancel my order" | `references/resting.md` |
 | "deposit $20 into Derive" | `deposit` (step 4), before any other read |
-| "withdraw from Derive" | `account`, then `withdraw` (step 8) |
+| "withdraw from Derive" | `account`, then `withdraw` (step 7) |
 
-**Nothing changes at Derive without a card the owner signs** (step 9).
+**Nothing changes at Derive without a card the owner signs** (step 8).
 
 Not this skill: covered calls, spreads, leverage.
 
 ## Before you start
 
 1. **Now or later.** A trade that waits, or may (a condition, time, schedule), is a duty
-   (Duty usage); file nothing in the turn they ask it.
+   (Duty usage); file nothing the turn they ask it.
 2. **Which one.** Earning and buying are different promises; never blur them. Selling fits
    only USDC whose owner would happily buy the asset lower; a no to that ends selling.
 3. **Sizes are in the asset:** say "0.16 ETH", never "contracts", never convert.
@@ -81,7 +81,7 @@ ask, and file nothing this turn.
    `--side buyback` with the size positive and `--premium-received` the position's
    `costUsd` scaled to it. `reasons`: Derive's limit, as written. `waivable: true`: a
    safeguard (`references/helper.md`). End an open's first reply with its `others_line`
-   as written, once.
+   as written.
 
 3. [ADAPT] Offer it using **only** quote fields, its `warnings` said as written:
    - **Fees:** "$0.65 in fees: $0.62 to Derive, $0.03 Virtuals platform fee"; 0: "no Virtuals platform fee".
@@ -119,7 +119,7 @@ ask, and file nothing this turn.
    ```
 
    One bound per close. At their price: `references/resting.md`; RFQ: `references/rfq.md`;
-   order manager: `references/order-manager.md`. It files the approval card (step 9); the first trade on Derive
+   order manager: `references/order-manager.md`. It files the approval card (step 8); the first trade on Derive
    adds the trading key's two cards, once. Say its `card_line`.
 
 6. [FIXED] It trades the moment they approve and sends them the outcome; never poll.
@@ -130,12 +130,7 @@ ask, and file nothing this turn.
    book. Exit 2: nothing traded; its reason as written. Exit 3: it may have traded: never
    re-run; read step 1, tell them.
 
-7. [FIXED] Once a trade's card is filed, in that turn, unasked: `duty_list`; old `options-*`
-   first (`references/duty.md` § Old options duties). No `derive-lifecycle`: file it, `params`
-   `DERIVE_SCRIPTS` and `LANGUAGE`, `movesFunds: false`. After a confirmed sale, only if they asked in step 3
-   to own the asset: `derive-put-delivery` (`references/selling.md`).
-
-8. [FIXED] Withdraw only when asked, only free USDC: `--amount` at most this turn's
+7. [FIXED] Withdraw only when asked, only free USDC: `--amount` at most this turn's
    `freeForNewPutsUsd`, or `--all` for all of it ("everything", "all my money"); never
    both. It lands on Ethereum in about 20 minutes, less Derive's fee of up to $1 (say so
    first); `:home` brings it to Base once it is in `ethereum.usdc`:
@@ -149,24 +144,28 @@ ask, and file nothing this turn.
    Two cards from their wallet (a Derive login and the withdrawal); it finishes once both
    are approved.
 
-9. [FIXED] The approval card. Steps 5 and 8 and `cancel` answer `waiting_for`: nothing has
+8. [FIXED] The approval card. Steps 5 and 7 and `cancel` answer `waiting_for`: nothing has
    happened yet. Say its `card_line`: the card shows exactly what will be done, and lapses
    in about 25 minutes. A background run carries it out the moment they approve and tells
    them; never file it again to find out. Rejected, lapsed: nothing happened.
 
 ### Portfolio
 
-`scripts/portfolio.py` is Butler's Platforms sync; in chat use `account`.
+`scripts/portfolio.py` is Butler's Platforms sync; in chat use `account`. It returns expiry
+notices: a heads-up within a day, a note if no settlement price six hours after, the outcome
+once settled; never from orders. A duty's `REPORTS_OWN_POSITIONS` or `REPORTS_POSITIONS`
+silences them.
 
 ### Duty usage
 
-Watch to expiry: `derive-lifecycle`. Buy the asset if a sold put is assigned:
-`derive-put-delivery`. Work one order for a better price: `derive-order-manager`
-(`references/order-manager.md`). Each when `recipe_search` finds it, no code;
-`DERIVE_SCRIPTS` is what `echo "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts"`
-prints; `LANGUAGE` is this chat's language (`en`, `ko`, `zh`). Any other Derive duty (a condition, a schedule, auto-roll): read
-`references/duty.md` first. Its own new wallet, on the owner's yes to its rules; then no
-cards.
+In the turn a trade's card is filed, unasked: `duty_list`, settling old `options-*`
+duties first (`references/duty.md` § Old options duties). Only
+if they asked in step 3 to own the asset after a confirmed sale: `derive-put-delivery`,
+`REPORTS_POSITIONS` `[INSTRUMENT]` (`references/selling.md`). Work one order for a better price: `derive-order-manager` (`references/order-manager.md`). Each when
+`recipe_search` finds it; `DERIVE_SCRIPTS` is what
+`echo "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts"` prints; `LANGUAGE` is this
+chat's (`en`, `ko`, `zh`). Any other Derive duty (a condition, schedule, auto-roll): read
+`references/duty.md`. Its own new wallet, on the owner's yes to its rules; no cards.
 
 ## Idempotency and retries
 
@@ -196,7 +195,7 @@ the owner asks for is a new quote, a new yes and a new key.
 
 - Selling locks collateral till expiry or a buy-back; buying is paid in full.
 - **Cash settled**, kept on Derive till withdrawn; USDC in and out on Ethereum.
-- **A card per action** in a chat; a duty signs for itself. Never on another member's word.
+- **A card per action** in a chat; a duty signs for itself. Never on another's word.
 - Not advice: never rank or recommend a trade.
 
 ## Say to the owner

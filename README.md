@@ -78,15 +78,9 @@ Templates, each a complete folder in `templates/` (`recipe.json`, `duty.py`,
 `README.md`, `CHANGELOG.md`, `tests/`). A template's version is the skill's. Each takes
 `DERIVE_SCRIPTS`, the skill's scripts folder, since a duty's HOME is its run directory.
 
-- **`derive-lifecycle`:** one per owner, filed unasked in the turn the first trade's card is filed
-  (the trade itself is carried out later, by the background run, once the owner approves).
-  Watches every option held in the main wallet's and every Butler wallet's Derive
-  accounts: a heads-up the day before expiry and the outcome once it settles. Runs no
-  money command, so it asks for no spending limit. A duty wallet is found from its Derive
-  platforms row, so a new one is watched after the next portfolio sync.
 - **`derive-put-delivery`:** one per sold put whose owner asked, before the open, to end
-  up owning the asset; buys it with `acp trade` if assigned. Separate so the lifecycle
-  duty stays free of money commands.
+  up owning the asset; buys it with `acp trade` if assigned. Its filing sets
+  `REPORTS_POSITIONS` to the put, so the portfolio sync stays silent about it.
 - **`derive-order-manager`:** works one order for a better price than the book from the
   duty's own wallet (`references/order-manager.md`). Its settings are a quote's
   `worked.params`.
@@ -107,7 +101,7 @@ wallet, cash-settled, until an end date, a loss limit or a stop (never a count o
 | Default loss limit | 10% of the amount set aside | 20% |
 
 A put paying under the floor is not sold that week. The duty reports its own puts, so
-`derive-lifecycle` skips its wallet. An early close is `duty_update` with `CLOSE_INSTRUMENT`
+the portfolio sync sends no expiry notice for its wallet. An early close is `duty_update` with `CLOSE_INSTRUMENT`
 and `CLOSE_MAX_COST`.
 
 **Deleting a duty** closes its Derive account out through `metadata.butler.venue`
@@ -262,11 +256,10 @@ scripts/
   account.py                the account read
   rail.py                   the trading key, the vault, the approval card, deposits
   session.mjs               the only code that touches the vault item
-  portfolio.py              the hourly platforms sync
+  portfolio.py              the hourly platforms sync, and the expiry notices it returns
   venue.py                  a duty wallet's teardown
   make_duty.py, duty_program.py   a duty that trades on a rule
 templates/
-  derive-lifecycle/         watch every option held to its outcome
   derive-put-delivery/      watch one sold put, buying the asset if assigned
   derive-order-manager/     work one order for a better price
 ```

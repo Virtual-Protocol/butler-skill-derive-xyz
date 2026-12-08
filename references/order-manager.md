@@ -54,8 +54,8 @@ yes, and a quote run after their last answer.
    One wallet per worked order, never one that holds money or serves another duty.
    Tell the owner to approve the funding card. No order is filed from the chat: the
    duty runs `derive.py` from its own wallet (`--wallet`, `--auto-execute`), whose cards
-   that wallet signs itself. Make sure SKILL.md step 7's `derive-lifecycle` duty exists: it watches
-   what this wallet's account holds to expiry, as it does every other option.
+   that wallet signs itself. The portfolio sync
+   reads what this wallet's account holds and tells the owner of its expiry, as for every other option.
 4. The duty tells the owner when it starts, on each part fill, and at the end with a
    receipt: the average price, what that saved against the book, and where each fill
    came from. Then it finishes. Never poll it; `duty_show` and `duty_logs` when they
@@ -81,7 +81,7 @@ list`).
   and the book only). To close now: step 5's `derive.py close … --wallet <its address>`, a card.
 - **Bring the money home:** `account.md` § A duty's own wallet: out of Derive into this
   wallet, then into the AI Wallet, a card each. `duty_delete` is refused until then.
-- At expiry Derive settles in cash into that same account; the lifecycle duty gives
+- At expiry Derive settles in cash into that same account; the portfolio sync gives
   the heads-up and the outcome, naming this wallet.
 
 ## Say to the owner

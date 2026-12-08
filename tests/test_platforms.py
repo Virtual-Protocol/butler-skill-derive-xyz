@@ -15,7 +15,9 @@ from unittest import mock
 
 import test_derive as td
 from test_derive import venue as rail
+import account
 import derive
+import portfolio
 import venue
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -290,6 +292,129 @@ class Teardown(unittest.TestCase):
         with mock.patch.object(venue, "_read", lambda address: None):
             out = venue.precheck(WALLET)
         self.assertEqual((out["readable"], out["freeUsd"], out["positions"]), (True, 0, []))
+
+
+class Notices(unittest.TestCase):
+    EXPIRY = 1798185600
+    INSTRUMENT = "ETH-20261225-3000-P"
+
+    def view(self, size, cost, instrument=None, sub=7):
+        name = instrument or self.INSTRUMENT
+        row = {"instrument_name": name, "amount": str(size), "average_price": str(cost / abs(size)),
+               "mark_price": str(cost / abs(size))}
+        return {"accounts": [{"subaccountId": sub, "positions": [
+            account.describe_position(row, account.derive_parts(name))]}]}
+
+    def settled(self, size, price, pnl, instrument=None, sub=7):
+        parts = account.derive_parts(instrument or self.INSTRUMENT)
+        return {"instrument": instrument or self.INSTRUMENT, "subaccountId": sub, "size": size, "price": price,
+                "value": None, "pnl": pnl, "expirySec": parts["expirySec"]}
+
+    def test_a_sold_put_within_a_day_gets_one_heads_up_keyed_by_option_and_subaccount(self):
+        now = self.EXPIRY - 5 * 3600
+        notices, awake = portfolio.notices_of(self.view(-0.5, 120), [], {self.INSTRUMENT: 2800.0}, now)
+        self.assertEqual([n["key"] for n in notices], ["expiring:7:" + self.INSTRUMENT])
+        n = notices[0]
+        self.assertEqual((n["subject"], n["expiresAt"]), (self.INSTRUMENT, "2026-12-25T08:00:00Z"))
+        self.assertIn("under your $3,000", n["text"]["en"])
+        self.assertIn("about $100.00", n["text"]["en"])
+        self.assertNotIn("·", n["text"]["en"][:3])
+        self.assertEqual(set(n["text"]), {"en", "ko", "zh"})
+        self.assertEqual(n["push"]["en"], "Your ETH option on Derive settles within a day")
+        self.assertEqual(awake, "2026-12-25T10:00:00Z")
+
+    def test_no_heads_up_before_the_last_day_or_without_a_spot(self):
+        far = portfolio.notices_of(self.view(-0.5, 120), [], {self.INSTRUMENT: 2800.0}, self.EXPIRY - 30 * 3600)
+        self.assertEqual(far[0], [])
+        blind = portfolio.notices_of(self.view(-0.5, 120), [], {}, self.EXPIRY - 3600)
+        self.assertEqual(blind[0], [])
+
+    def test_a_position_still_held_six_hours_after_expiry_is_told_once_as_unsettled(self):
+        self.assertEqual(portfolio.notices_of(self.view(1, 40), [], {}, self.EXPIRY + 5 * 3600)[0], [])
+        notices, _ = portfolio.notices_of(self.view(1, 40), [], {}, self.EXPIRY + 7 * 3600)
+        self.assertEqual([n["key"] for n in notices], ["unsettled:7:" + self.INSTRUMENT])
+        self.assertIn("7 hours ago", notices[0]["text"]["en"])
+        self.assertEqual(notices[0]["push"]["zh"], "你在 Derive 的 ETH 期权尚无结算价")
+
+    def test_a_settled_option_is_told_from_the_history_for_72_hours_with_the_derived_net(self):
+        now = self.EXPIRY + 3600
+        row = self.settled(-0.5, 2600.0, -150.0)
+        notices, _ = portfolio.notices_of({"accounts": []}, [row], {}, now)
+        self.assertEqual([n["key"] for n in notices], ["settled:7:" + self.INSTRUMENT])
+        text = notices[0]["text"]["en"]
+        self.assertIn("settled at $2,600", text)
+        self.assertIn("$200.00 more", text)
+        self.assertIn("-$150.00", text)
+        self.assertEqual(notices[0]["expiresAt"], "2026-12-28T08:00:00Z")
+        self.assertEqual(portfolio.notices_of({"accounts": []}, [row], {}, self.EXPIRY + 73 * 3600)[0], [])
+
+    def test_a_bought_call_that_paid_reports_what_it_paid_and_cost(self):
+        name = "ETH-20261225-3000-C"
+        row = self.settled(0.5, 3400.0, 150.0, name)
+        notices, _ = portfolio.notices_of({"accounts": []}, [row], {}, self.EXPIRY + 600)
+        text = notices[0]["text"]["en"]
+        self.assertIn("it paid $200.00", text)
+        self.assertIn("$50.00 it cost: +$150.00", text)
+
+    def test_a_failed_history_read_drops_only_the_settled_notices(self):
+        now = self.EXPIRY - 3600
+        notices, awake = portfolio.notices_of(self.view(-0.5, 120), None, {self.INSTRUMENT: 3100.0}, now)
+        self.assertEqual([n["key"] for n in notices], ["expiring:7:" + self.INSTRUMENT])
+        self.assertTrue(awake)
+
+    def test_push_lines_carry_no_figures_and_at_most_ten_notices_have_unique_keys(self):
+        rows = [self.settled(-1, 2500.0, 10.0, sub=d) for d in range(1, 16)]
+        notices, awake = portfolio.notices_of({"accounts": []}, rows, {}, self.EXPIRY)
+        self.assertEqual(len(notices), 10)
+        self.assertEqual(len({n["key"] for n in notices}), 10)
+        self.assertIsNone(awake)
+        for n in notices:
+            self.assertFalse(any(portfolio.FIGURE.search(line) for line in n["push"].values()), n["push"])
+            self.assertTrue(all(0 < len(t) <= 1000 for t in n["text"].values()))
+
+    def test_every_language_has_every_wording(self):
+        self.assertEqual({lang: set(words) for lang, words in portfolio.WORDS.items()}["ko"],
+                         set(portfolio.WORDS["en"]))
+        self.assertEqual(set(portfolio.WORDS["zh"]), set(portfolio.WORDS["en"]))
+        for table in portfolio.PUSH.values():
+            self.assertEqual(set(table), {"en", "ko", "zh"})
+
+    def test_the_settlement_history_is_read_for_the_wallet_under_its_trading_key(self):
+        calls = []
+        cred = {"header": {"timestamp": "1", "signature": "0xs"}, "expiry_sec": 9e12}
+        body = {"settlements": [
+            {"instrument_name": self.INSTRUMENT, "subaccount_id": 7, "amount": "-0.5", "expiry": self.EXPIRY,
+             "settlement_price": "2600", "settlement_value": "-200", "option_settlement_pnl": "-150"},
+            {"instrument_name": self.INSTRUMENT, "subaccount_id": 8, "amount": "-0.5", "expiry": 1000},
+            {"instrument_name": "garbage", "amount": "1", "expiry": self.EXPIRY}]}
+        with mock.patch.object(account, "derive_read_cred", lambda w: cred), \
+                mock.patch.object(account.derive, "rpc", lambda m, p, h=None: calls.append((m, p, h)) or body):
+            rows = account.derive_settlements(WALLET, self.EXPIRY - 100)
+        self.assertEqual(calls[0][:2], ("private/get_option_settlement_history", {"wallet": WALLET}))
+        self.assertEqual(calls[0][2]["X-DeriveSignature"], "0xs")
+        self.assertEqual(rows, [{"instrument": self.INSTRUMENT, "subaccountId": 7, "size": -0.5, "price": 2600.0,
+                                 "value": -200.0, "pnl": -150.0, "expirySec": self.EXPIRY}])
+        with mock.patch.object(account, "derive_read_cred", lambda w: account.NEEDS_SETUP):
+            with self.assertRaises(account.Refused):
+                account.derive_settlements(WALLET, 0)
+
+    def test_a_done_report_carries_notices_and_a_failed_read_still_reports_the_account(self):
+        view = self.view(-0.5, 120)
+        view.update(usdc=0, worthUsd=10)
+        body = {"account": {"exists": True, **view}}
+        now = self.EXPIRY - 3600
+        with mock.patch.object(portfolio, "read_only", lambda: None), \
+                mock.patch.object(portfolio.account, "derive_subaccount_ids", lambda a: [7]), \
+                mock.patch.object(portfolio.account, "read_derive", lambda a: body), \
+                mock.patch.object(portfolio.time, "time", lambda: now), \
+                mock.patch.object(portfolio.market, "ticker", lambda i: {"index": "2900"}), \
+                mock.patch.object(portfolio.account, "derive_settlements",
+                                  mock.Mock(side_effect=portfolio.rail.Unreadable("down"))):
+            out = portfolio.read(WALLET)
+        self.assertEqual((out["ok"], out["status"]), (True, "done"))
+        self.assertEqual([n["key"] for n in out["notices"]], ["expiring:7:" + self.INSTRUMENT])
+        self.assertEqual(out["awakeUntil"], "2026-12-25T10:00:00Z")
+        self.assertIn("data", out)
 
 
 class ListingTest(unittest.TestCase):

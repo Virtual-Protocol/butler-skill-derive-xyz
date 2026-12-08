@@ -1,7 +1,7 @@
 # A duty that trades options
 
-The `derive-lifecycle` and `derive-put-delivery` duties only watch and report (SKILL.md
-step 7). This file is for any trade the owner wants to happen
+The portfolio sync tells the owner of every option's expiry, and `derive-put-delivery` only
+watches and reports (SKILL.md Duty usage). This file is for any trade the owner wants to happen
 later, without them in the chat: set off by a condition (a price, a move, any signal), at
 a set time, or on a schedule, once or again and again. That is a duty whose own code
 trades, never a trade filed from chat now.
@@ -26,11 +26,12 @@ holds part of the free USDC), say so in one line; touch it only when they ask.
 ## Old options duties
 
 The `options-trading` skill filed duties of its own before this skill existed. Each time
-`duty_list` is read (SKILL.md step 7, or before filing any duty here), settle them first:
+`duty_list` is read (SKILL.md Duty usage, or before filing any duty here), settle them first:
 
 - **`options-lifecycle` and `options-account`**: they only read and report. Delete each
   with `duty_delete`, without asking, and say so in one line ("I removed your old options
-  watcher; derive-lifecycle does that now"). Then file `derive-lifecycle` if it is missing.
+  watcher; the portfolio sync tells you about expiries now"). Also delete a filed
+  a filed duty titled "Derive options to expiry" the same way.
 - **`options-put-delivery`, `options-order-manager`, or any options duty with a wallet of its
   own**: it moves money. Never delete it unasked, and never file a `derive-put-delivery` or
   `derive-order-manager` for an instrument it names: two duties would both buy on
@@ -128,8 +129,8 @@ write only the rule, then run it.
    - `error: …`: nothing was built; fix what it names. Under $11 set aside, its wallet
      cannot deposit: offer to trade it in chat instead.
 
-Nothing is filed to watch what it trades: SKILL.md step 7's `derive-lifecycle` duty
-watches every option held, in a duty's own wallet too.
+Nothing is filed to watch what it trades: the portfolio sync tells the owner of every
+option's expiry, in a duty's own wallet too.
 
 ## The rule
 
@@ -405,7 +406,7 @@ paragraph where a bullet will do.
    quote, or a put paying under the floor, is skipped and the calendar still runs to the end
    date. It carries `WEEKS` (the weeks to `--end-at`) for its wording only; `--times` is ignored.
    It runs every 300 seconds: no `--every`. It tells the owner of each of its own puts, so its
-   funding card is not a trade's card: file no `derive-lifecycle` for it (`SKILL.md` step 7).
+   funding card is not a trade's card.
    Once filed, say the card and stop: no list of what they could change next.
 
 What it does every five minutes: once nothing is open and the last put has settled (no
@@ -414,8 +415,8 @@ this week's put by the pinned rule (the strike at least `MIN_BELOW_PCT` under sp
 delta of `MAX_DELTA` or less and a bid; the expiry nearest 9 days out, a Friday), sized to all
 its free USDC. A put paying under `MIN_APR_PCT` is not sold: the duty is `on_hold` and checks
 again. While a put is open the duty is `holding` and its locked collateral is not short. The
-duty tells the owner of each put itself (`REPORTS_OWN_OPTIONS`), so `derive-lifecycle` skips
-its wallet. At the end date, the loss limit or `STOP` it finishes as Stopping it says. Change
+duty tells the owner of each put itself (`REPORTS_OWN_POSITIONS`), so the portfolio sync
+sends no expiry notice for its wallet. At the end date, the loss limit or `STOP` it finishes as Stopping it says. Change
 `MIN_BELOW_PCT`, `MAX_DELTA` or `MIN_APR_PCT` only when the owner asks, and only after a
 quote with the new limits passes (as "Their own limits" says): `duty_update` the params with
 the quote's `strategy` numbers and `RISK` set to its `strategy.risk`, every other setting

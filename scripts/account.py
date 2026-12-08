@@ -413,6 +413,32 @@ def read_derive(wallet):
     return body
 
 
+def derive_settlements(wallet, since_sec):
+    """Every option of the wallet that settled at or after `since_sec`, from Derive's settlement
+    history under the trading key, as {instrument, subaccountId, size, price, value, pnl, expirySec}
+    (the numbers None when Derive sent none). A key the wallet lacks raises Refused: nothing is read."""
+    cred = derive_read_cred(wallet)
+    if cred is NEEDS_SETUP:
+        raise Refused("this butler has no trading key for the wallet")
+    headers = rail.derive_headers(wallet, cred["header"]["timestamp"], cred["header"]["signature"])
+    body = derive.rpc("private/get_option_settlement_history", {"wallet": wallet}, headers) or {}
+    out = []
+    for row in body.get("settlements") or []:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("instrument_name") or "")
+        parts = derive_parts(name)
+        raw = price(row.get("expiry"))
+        expiry = (raw / 1000 if raw > 1e11 else raw) if raw else (parts or {}).get("expirySec")
+        if not parts or not expiry or expiry < since_sec or not price(row.get("amount")):
+            continue
+        out.append({"instrument": name, "subaccountId": int(num(row.get("subaccount_id"))),
+                    "size": price(row.get("amount")), "price": price(row.get("settlement_price")),
+                    "value": price(row.get("settlement_value")), "pnl": price(row.get("option_settlement_pnl")),
+                    "expirySec": int(expiry)})
+    return out
+
+
 def derive_lines(body):
     lines = ["wallet %s (Derive)" % shown(body.get("wallet"))]
     a = body.get("account") or {}

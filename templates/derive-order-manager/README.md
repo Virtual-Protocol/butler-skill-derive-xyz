@@ -40,7 +40,7 @@ At the deadline (`WORK_MINUTES` from the start, never later than an hour before 
 it cancels, asks the makers to beat the book, takes the book at `WORST_PRICE`, and
 sends a receipt: the average, the saving, and where each fill came from.
 
-It finishes there. What it holds is watched to expiry by `derive-lifecycle`.
+It finishes there. What it holds is reported at expiry by the skill's portfolio sync.
 
 ## What it will not do
 

@@ -65,11 +65,11 @@ the option can expire. Never say where an order or position stands from earlier 
 conversation. Read `account` first and say what it shows; an order no longer in
 `openOrders` has ended.
 
-## The lifecycle duty
+## Expiry notices
 
-Nothing is filed for a resting order. SKILL.md step 7's lifecycle duty watches what the
-account holds, so it picks the option up from its first fill, at what it cost, and an
-order that ends with nothing filled leaves it nothing to watch.
+Nothing is filed for a resting order. The portfolio sync reads what the account holds, so
+it picks the option up from its first fill, at what it cost, and an order that ends with
+nothing filled leaves it nothing to tell.
 
 ## When the market passes their price
 

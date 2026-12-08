@@ -40,6 +40,16 @@ def order():
 '''
 
 
+class Silencing(unittest.TestCase):
+    TEMPLATES = os.path.join(SCRIPTS, "..", "templates")
+
+    def test_two_templates_ship_and_put_delivery_takes_reports_positions(self):
+        self.assertEqual(sorted(os.listdir(self.TEMPLATES)), ["derive-order-manager", "derive-put-delivery"])
+        with open(os.path.join(self.TEMPLATES, "derive-put-delivery", "recipe.json")) as f:
+            props = json.load(f)["params"]["properties"]
+        self.assertEqual((props["REPORTS_POSITIONS"]["type"], props["REPORTS_POSITIONS"]["maxItems"]), ("array", 5))
+
+
 class Build(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.TemporaryDirectory()
@@ -214,11 +224,11 @@ class PutIncomePreset(unittest.TestCase):
             table = quote.STRATEGIES[risk]
             params = json.loads(duty["params"])
             self.assertEqual({k: params[k] for k in ("STRATEGY", "RISK", "MIN_BELOW_PCT", "MAX_DELTA", "MIN_APR_PCT",
-                                                     "REPORTS_OWN_OPTIONS", "WITHDRAW_ON_FINISH", "UNDERLYING",
+                                                     "REPORTS_OWN_POSITIONS", "WITHDRAW_ON_FINISH", "UNDERLYING",
                                                      "END_AT", "MAX_LOSS_USD", "WALLET_LABEL", "WEEKS")},
                              {"STRATEGY": "put-income", "RISK": risk, "MIN_BELOW_PCT": table["min_below_pct"],
                               "MAX_DELTA": table["max_delta"], "MIN_APR_PCT": table["min_apr_pct"],
-                              "REPORTS_OWN_OPTIONS": True, "WITHDRAW_ON_FINISH": True, "UNDERLYING": "ETH",
+                              "REPORTS_OWN_POSITIONS": True, "WITHDRAW_ON_FINISH": True, "UNDERLYING": "ETH",
                               "END_AT": epoch, "MAX_LOSS_USD": 500.0, "WALLET_LABEL": "eth-put-income",
                               "WEEKS": 13})
             self.assertNotIn("TIMES", params)
@@ -288,7 +298,7 @@ class PutIncomePreset(unittest.TestCase):
             code, _, err = self.run_it(*extra)
             self.assertEqual((code, why in err), (2, True), (extra, err))
         for reserved in ("RISK=aggressive", "STRATEGY=x", "MIN_APR_PCT=1", "MIN_BELOW_PCT=1", "MAX_DELTA=1",
-                         "REPORTS_OWN_OPTIONS=false", "SKILL_VERSION=9", "CLOSE_INSTRUMENT=x", "CLOSE_MAX_COST=1"):
+                         "REPORTS_OWN_POSITIONS=false", "SKILL_VERSION=9", "CLOSE_INSTRUMENT=x", "CLOSE_MAX_COST=1"):
             code, _, err = self.run_it("--risk", "aggressive", *args, "--param", reserved)
             self.assertEqual((code, "set by this script" in err), (2, True), reserved)
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stop:
@@ -311,7 +321,7 @@ class PutIncomePreset(unittest.TestCase):
             out.truncate(0)
             self.assertEqual(make_duty.main(base), 0)
         params = json.loads(json.loads(out.getvalue())["duty_create"]["params"])
-        for key in ("STRATEGY", "RISK", "REPORTS_OWN_OPTIONS", "SKILL_VERSION", "MIN_APR_PCT"):
+        for key in ("STRATEGY", "RISK", "REPORTS_OWN_POSITIONS", "SKILL_VERSION", "MIN_APR_PCT"):
             self.assertNotIn(key, params)
 
     def test_its_rule_passes_the_builders_checks(self):
@@ -1003,7 +1013,7 @@ FILL = {"filled_size": 4.54, "net_usd": 39.21, "premium_usd": 41.77, "fee_usd": 
         "venue_fee_usd": 2.56}
 PI = {"UNDERLYING": "ETH", "ALLOCATION_USD": 5000, "NEED_USD": 150, "WEEKS": 13, "WITHDRAW_ON_FINISH": True,
       "WALLET_LABEL": "eth-puts", "MAX_LOSS_USD": 500, "STRATEGY": "put-income", "RISK": "conservative",
-      "MIN_BELOW_PCT": 10, "MAX_DELTA": 0.1, "MIN_APR_PCT": 8, "REPORTS_OWN_OPTIONS": True,
+      "MIN_BELOW_PCT": 10, "MAX_DELTA": 0.1, "MIN_APR_PCT": 8, "REPORTS_OWN_POSITIONS": True,
       "SKILL_VERSION": "0.1.0"}
 
 
