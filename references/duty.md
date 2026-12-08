@@ -205,7 +205,7 @@ The same for every duty, and why none of it is yours to write:
   --plan` works out its own wallet's address on Derive (its PRIME account, or the address
   that opens it), then the
   duty files one `acp trade` there itself, hands-free from its own wallet as its sends
-  are. It keeps $0.50 in the wallet so the trade is never cut short. Once it is there it
+  are. It moves all of the wallet's cash, to the cent. Once it is there it
   says it is ready, and only then reads the trigger. A wallet still empty after 30
   minutes (a funding card declined or left waiting) is said once, with a push.
 - **Short** is checked on every run once it is ready, before the trigger matters: the
@@ -238,9 +238,8 @@ duty tries again on its next trigger. Say first that makers may not quote a smal
 
 On a short note, in chat: say what it is short and ask if they want to top it up, and by
 how much. Nothing moves without their yes. Then `bevo-wallet fund --wallet "<label>"
---amount <usd>`, at least $12 (the venue's $11 minimum deposit plus the $0.50 it keeps:
-less never reaches the venue), one card from the main wallet; the duty moves it to the
-venue on its next run.
+--amount <usd>`, at least $11 (the venue's minimum deposit: less never reaches the venue),
+one card from the main wallet; the duty moves it to the venue on its next run.
 
 ## What comes back
 

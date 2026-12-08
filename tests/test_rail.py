@@ -181,12 +181,18 @@ class NeverShort(unittest.TestCase):
         self.assertIn("minimum deposit is $11", err)
         self.assertEqual(world.calls, [])
 
-    def test_a_wallet_short_of_the_amount_and_margin_files_nothing(self):
-        world = World(cash=25.3)
+    def test_a_wallet_short_of_the_amount_files_nothing(self):
+        world = World(cash=24.9)
         code, _, err = run(world, "--amount", "25", *KEY)
         self.assertEqual(code, 2)
-        self.assertIn("under the $25.50", err)
+        self.assertIn("under the $25.00", err)
         self.assertEqual(world.trades, [])
+
+    def test_a_wallet_holding_exactly_the_amount_files_it(self):
+        world = World(cash=25.0)
+        code, _, _ = run(world, "--amount", "25", *KEY)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(world.trades), 1)
 
     def test_a_route_the_bot_would_refuse_is_never_filed(self):
         world = World(preview="⚠ Would fail: no route")

@@ -298,8 +298,6 @@ MAX_CHAIN = 3
 CHAIN_SECONDS = 40
 #: Derive keeps a deposit that lands under $10; the extra dollar covers the bridge.
 MIN_DEPOSIT_USD = 11
-#: What a deposit leaves in the wallet, so the trade that gathers its cash is never cut short.
-DEPOSIT_MARGIN = 0.5
 DEPOSIT_WAIT = 600
 UNFUNDED_AFTER = 1800
 #: The derive-xyz skill's scripts, given at filing: a duty's HOME is its run directory.
@@ -732,7 +730,7 @@ def deposit_plan(amount, key):
     """Where its own wallet's USDC must land on Derive (`derive.py deposit --plan`): PRIME's own
     deposit address once the wallet has it, else the address whose first deposit opens it, never
     a second. The plan, or None when it could not be worked out."""
-    code, found, why = skill("deposit", "--amount", str(amount),
+    code, found, why = skill("deposit", "--amount", ("%.2f" % amount).rstrip("0").rstrip("."),
                              "--idempotency-key", key, "--plan", "--auto-execute", "--wallet", S["wallet"])
     plan = found.get("plan")
     if not isinstance(plan, dict) or not ADDRESS.match(str(plan.get("recipient") or "")):
@@ -754,7 +752,7 @@ def set_up(account, now):
             cash = bevo.balance().cash_usd
         except bevo.BevoError:
             cash = None
-        amount = int(cash - DEPOSIT_MARGIN) if cash is not None else 0
+        amount = math.floor(cash * 100) / 100 if cash is not None else 0
         n = int(S.get("deposits") or 0)
         key = bevo.key("om", bevo.SERVICE_ID, ORDER_TAG, "deposit", n)
         plan = deposit_plan(amount, key) if amount >= MIN_DEPOSIT_USD else None

@@ -18,7 +18,7 @@ worse price the owner named. For a quick order set `WORK_MINUTES` (15, say).
 
 ## What it does
 
-It finds its wallet in `/wallets` (the one bound to it), then deposits its USDC on Derive: `derive.py deposit --plan` names its own Derive account's deposit address (PRIME's, or the one that opens it), and it files one `acp trade` of its wallet's USDC (less $0.50 it keeps) there, hands-free from its own wallet. Once its account exists it sets up its trading key the same way (`derive.py setup`, two cards its wallet signs), when `derive.py account --full --wallet` answers `action: setup`. Prices are Derive's public ticker (`derive.py ticker`). The scripts are `DERIVE_SCRIPTS`. The target is the mark moved toward the book by `(step / steps)²`
+It finds its wallet in `/wallets` (the one bound to it), then deposits its USDC on Derive: `derive.py deposit --plan` names its own Derive account's deposit address (PRIME's, or the one that opens it), and it files one `acp trade` of all its wallet's USDC there, to the cent,, hands-free from its own wallet. Once its account exists it sets up its trading key the same way (`derive.py setup`, two cards its wallet signs), when `derive.py account --full --wallet` answers `action: setup`. Prices are Derive's public ticker (`derive.py ticker`). The scripts are `DERIVE_SCRIPTS`. The target is the mark moved toward the book by `(step / steps)²`
 of the gap, never past `WORST_PRICE`. A resting order is pulled on prices older than 2
 minutes, and for 15 minutes after a 0.3% index move against it within 5. Then the first
 of these that applies, and the next while the minute lasts (3 commands at most):

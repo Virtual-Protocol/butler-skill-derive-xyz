@@ -29,8 +29,6 @@ HOME_WAIT = 24 * 3600  # how long a venue withdrawal may take to reach its walle
 RUNS = 4  # runs of one command while its card is signed hands-free
 WHERE = "Derive"
 MIN_DEPOSIT = 11  # Derive's minimum deposit (derive.py deposit refuses less)
-#: What a deposit leaves in its wallet, so gathering its cash is never cut short (venue.py).
-DEPOSIT_MARGIN = 0.5
 S = bevo.state
 
 
@@ -181,7 +179,7 @@ def order():
 
 def deposit_plan(amount, key):
     """Where its own wallet's money lands on Derive (derive.py deposit --plan), or {"error": why}."""
-    args = own(["deposit", "--amount", str(amount), "--idempotency-key", key, "--plan"])
+    args = own(["deposit", "--amount", ("%.2f" % amount).rstrip("0").rstrip("."), "--idempotency-key", key, "--plan"])
     if args is None:
         return {"error": "its wallet is unread"}
     code, answer, why = script(DERIVE_PY, *args)
@@ -193,9 +191,9 @@ def move_in(free):
     if time.time() - S.get("deposit_at", 0) < 600:
         return False
     cash = bevo.balance().cash_usd
-    if cash is None or cash - DEPOSIT_MARGIN < MIN_DEPOSIT:
+    if cash is None or cash < MIN_DEPOSIT:
         return False
-    amount = int(cash - DEPOSIT_MARGIN)
+    amount = math.floor(cash * 100) / 100
     n = S.get("deposits", 0)
     key = bevo.key("deposit", bevo.SERVICE_ID, n)
     found = deposit_plan(amount, key)
@@ -203,7 +201,7 @@ def move_in(free):
     if not plan:
         S["deposit_at"] = time.time()  # tried: the next try is ten minutes on
         why = found.get("error") or found.get("card_line") or "it could not work out where to deposit"
-        say("deposit", f"{NAME}: its ${amount:,} did not go to {WHERE} yet: {why}", f"{NAME} not deposited")
+        say("deposit", f"{NAME}: its ${amount:,.2f} did not go to {WHERE} yet: {why}", f"{NAME} not deposited")
         return False
     # Its own wallet's USDC to the venue's address for that wallet, by its own key: hands-free
     # from its own wallet, as its sends are (butler.md, a trade from its own wallet).
@@ -222,8 +220,8 @@ def move_in(free):
 def short(free, met, seen):
     """Short of the next trade: tell the owner once per balance, and once per missed fire."""
     gap = math.ceil(NEED - free)
-    # Its wallet moves nothing to the venue under the minimum plus the margin it keeps.
-    ask = max(gap, math.ceil(MIN_DEPOSIT + DEPOSIT_MARGIN))
+    # Its wallet moves nothing to the venue under the minimum deposit.
+    ask = max(gap, MIN_DEPOSIT)
     if S.get("low_at") != round(free):
         S["low_at"] = round(free)
         bevo.notify(f"{NAME}: ${free:,.0f} free on {WHERE}; its next trade needs ${NEED:,.0f}. "

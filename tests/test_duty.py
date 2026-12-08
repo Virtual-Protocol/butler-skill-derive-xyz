@@ -486,9 +486,9 @@ class OwnWallet(unittest.TestCase):
                  "met": lambda w: w["px"] < 1500, "script": {1: {"cash": 1020}, 6: {"px": 1480}}}
         notes, statuses, commands = run(world, 12)
         self.assertEqual(kinds(commands), ["deposit", "open"])
-        self.assertEqual(commands[0], "acp trade --token-in usdc --chain-in 8453 --amount-in 1019 --token-out usdc "
+        self.assertEqual(commands[0], "acp trade --token-in usdc --chain-in 8453 --amount-in 1020 --token-out usdc "
                          "--chain-out 1 --recipient %s --slippage 0.5 --idempotency-key deposit:svc:0 --json" % DEPOSIT_TO)
-        self.assertEqual(world["plans"][0], ["deposit", "--amount", "1019", "--idempotency-key",
+        self.assertEqual(world["plans"][0], ["deposit", "--amount", "1020", "--idempotency-key",
                                              "deposit:svc:0", "--plan", "--wallet", OWN_ADDRESS, "--auto-execute"])
         self.assertTrue(commands[1].endswith("--idempotency-key trade:svc:0:0"))
         self.assertEqual(world["plans"][0][-3:], ["--wallet", OWN_ADDRESS, "--auto-execute"])
@@ -512,13 +512,13 @@ class OwnWallet(unittest.TestCase):
         self.assertEqual(kinds(commands), ["deposit", "open"])
 
     def test_short_is_said_once_and_asks_at_least_the_minimum_deposit(self):
-        # $11 deposits only from $11.50: it keeps $0.50 so gathering its cash is never cut short.
+        # It deposits all of its cash, to the cent, and nothing under Derive's $11 minimum.
         world = {"free": None, "cash": 11.5, "px": 1480, "fates": ["executed", "executed"],
-                 "met": lambda w: w["tick"] in (4, 9, 12, 16), "script": {7: {"cash": 11.2}, 11: {"cash": 15}}}
+                 "met": lambda w: w["tick"] in (4, 9, 12, 16), "script": {7: {"cash": 10.9}, 11: {"cash": 15}}}
         notes, _, commands = run(world, 20, ALLOCATION_USD=11, NEED_USD=9.79, TIMES=2)
-        self.assertEqual(count(notes, "Top it up by $12 and it carries on"), 1)
+        self.assertEqual(count(notes, "Top it up by $11 and it carries on"), 1)
         self.assertEqual(count(notes, "so nothing traded. Top it up"), 1)
-        self.assertEqual([c.split()[7] for c in commands if c.startswith("acp trade ")], ["11", "14"])
+        self.assertEqual([c.split()[7] for c in commands if c.startswith("acp trade ")], ["11.5", "15"])
         self.assertEqual(count(notes, "done,"), 2)
 
     def test_its_trading_key_is_set_up_hands_free_when_its_account_first_needs_one(self):
@@ -676,7 +676,7 @@ class Finishing(unittest.TestCase):
         world = {"free": None, "cash": 1020, "px": 1480, "met": lambda w: False, "fates": ["executed"]}
         notes, statuses, commands = run(world, 8, END_AT=1e9 + 1 * TICK, **HOME)
         self.assertEqual(kinds(commands), ["deposit", "withdraw", "bevo-wallet"])
-        self.assertEqual(amounts(world), [1008.8])
+        self.assertEqual(amounts(world), [1009.79])
         self.assertIn("finishing", statuses)
         self.assertEqual(notes[-1], "DONE")
 
@@ -716,12 +716,12 @@ class Finishing(unittest.TestCase):
         self.assertEqual(count(notes, "losses reached"), 0)
 
     def test_a_loss_counts_from_what_it_deposited(self):
-        # $1,019 deposited for $1,000 set aside: back to $1,000 is a $19 loss, past a $15 limit.
+        # $1,020 deposited for $1,000 set aside: back to $1,000 is a $20 loss, past a $15 limit.
         world = {"free": None, "cash": 1020, "px": 1480, "met": lambda w: False, "fates": ["executed"],
                  "script": {6: {"free": 1000.0}}}
         notes, statuses, commands = run(world, 90, ALLOCATION_USD=1000, NEED_USD=100,
                                         MAX_LOSS_USD=15, **HOME)
-        self.assertEqual(world["state"]["deposited"], 1019)
+        self.assertEqual(world["state"]["deposited"], 1020)
         self.assertEqual(count(notes, "its losses reached $15, so it makes no new trades"), 1)
         self.assertEqual(kinds(commands), ["deposit", "withdraw", "bevo-wallet"])
 
@@ -870,7 +870,7 @@ class AutoRoll(unittest.TestCase):
             "--max-collateral 4995 --idempotency-key trade:svc:0:0"))
         self.assertTrue(commands[2].endswith("--idempotency-key trade:svc:1:0"))
         self.assertEqual(world["cmd_ticks"][2], 44)  # 08:20: twenty minutes after expiry
-        self.assertIn("--collateral 5048.01 --tenor weekly --otm-pct 8 --max-delta 0.15", world["quotes"][0])
+        self.assertIn("--collateral 5049.00 --tenor weekly --otm-pct 8 --max-delta 0.15", world["quotes"][0])
         self.assertIn("Its new put is on its way", world["seen"])  # the put not yet in the account
         self.assertIn("Holding $1,500 put, 4 Dec", world["seen"])
         self.assertIn("Its last put is settling", world["seen"])

@@ -31,6 +31,9 @@ and `ondoperps-xyz`.
   after a chat command or a duty note that runs this skill; the skill adds the background run
   that carries out an approved card (15 s after, once Derive lists the fill) and a balance
   watcher per wallet for a deposit crediting, a resting order filling and an option settling.
+- **A deposit moves all of the wallet's cash, to the cent.** No $0.50 is kept back for
+  gathering (it costs a few cents, which the bot takes out of the amount), and a duty no
+  longer rounds down to whole dollars. A wallet holding exactly the amount deposits it.
 - **`withdraw --all`**, or `--amount` to 6 decimals, exactly one of them. `--all` takes every
   unit of USDC from an account with nothing open, so no sub-cent dust is left as a row; the
   teardown (`venue.py withdraw`) and a duty's money home use it.
