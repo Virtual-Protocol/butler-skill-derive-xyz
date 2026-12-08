@@ -37,6 +37,7 @@ Filed with `recipe: "derive-put-delivery"` only once the open has filled (the se
 | `COLLATERAL_USD` | US dollars | USDC locked behind the put; sizes the pocket |
 | `HEADS_UP_HOURS` | hours, default `24` | how long before expiry the heads-up is sent |
 | `DERIVE_SCRIPTS` | path | the skill's scripts folder |
+| `LANGUAGE` | `en`, `ko` or `zh` | the language every note is written in, for good: the chat's when it is filed; unset, the owner's app language |
 
 ## Where it reads
 

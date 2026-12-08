@@ -284,7 +284,6 @@ def deposit_derive(amount, text, key, mode):
                         "what lands there a few minutes after the bridge." % (text, address)}
     out = finish(out, argv, mode)
     if out["filed"]:
-        deposit_filed(wallet, account)
         watch_balance(wallet, deposit=True, usdc=(account or {}).get("usdc"), deposit_key=key)
     return out
 
@@ -1342,13 +1341,11 @@ def notify(line):
 
 #: The hub installs the skill under its name: the folder above scripts/.
 HUB_NAME = os.path.basename(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) or "derive-xyz"
-#: Commands whose approved run changes what the Derive account holds.
+#: Commands whose approved run changes what the Derive account holds. The Butler refreshes the
+#: Platforms row itself 8 s after a chat command or a duty's note that runs this skill; what it
+#: cannot see is what happens after the command returned: a card's run once the owner approves it,
+#: a deposit crediting, a resting order filling, an option settling. Only those are refreshed here.
 BALANCE_OPS = ("open", "buy", "close", "cancel", "withdraw")
-#: Per wallet, what the last `account` read held, so a change Derive made by itself (a resting
-#: order filling, a deposit crediting, an option settling) refreshes the row when a read first sees it.
-PLATFORMS_FILE = "platforms.json"
-#: An entry no command used for this long is dropped: a container runs one duty wallet after another.
-PLATFORMS_KEEP_SEC = 90 * 86400
 
 
 def _platforms_here():
@@ -1379,35 +1376,8 @@ def refresh_platforms(wallet, delay=0):
         pass
 
 
-def _platforms_entry(wallet, update):
-    """Applies `update(entry or None)` to `wallet`'s entry and stamps it; never fails the command."""
-    if not _platforms_here():
-        return
-    path = os.path.join(STATE_DIR, PLATFORMS_FILE)
-    try:
-        with open(path) as fh:
-            book = json.load(fh)
-        if not isinstance(book, dict):
-            book = {}
-    except (OSError, ValueError):
-        book = {}
-    now = time.time()
-    book = {w: e for w, e in book.items()
-            if isinstance(e, dict) and now - float(e.get("at") or now) < PLATFORMS_KEEP_SEC}
-    book[wallet.lower()] = {**update(book.get(wallet.lower())), "at": now}
-    try:
-        os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
-        tmp = "%s.%d.tmp" % (path, os.getpid())
-        with open(tmp, "w") as fh:
-            json.dump(book, fh)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
-    except OSError:
-        pass
-
-
 def holdings_mark(account):
-    """What a sync would show differently, from an `account` read's view: the USDC to the cent, each
+    """What a sync would show differently, from an account view: the USDC to the cent, each
     position's size and each resting order's fill. Mark prices are left out: they move every read."""
     if not isinstance(account, dict) or not account.get("exists"):
         return "none"
@@ -1419,36 +1389,12 @@ def holdings_mark(account):
     }, sort_keys=True)
 
 
-def account_read(wallet, account):
-    """An `account` read: refresh the row when what the wallet holds changed since the last read. A
-    wallet's first read only records. An action in between does not count as a read: its own refresh
-    may have run before Derive listed all of it, so the read after it still compares."""
-    mark, changed = holdings_mark(account), []
-
-    def update(entry):
-        if entry and entry.get("mark") != mark and (entry.get("mark") is not None or entry.get("acted")):
-            changed.append(True)
-        return {"mark": mark}
-
-    _platforms_entry(wallet, update)
-    if changed:
-        refresh_platforms(wallet)
+def note_expiries(wallet, account):
+    """An account read: each held option's settlement is refreshed once, 30 minutes after its expiry,
+    whoever opened it (the Butler sees no expiry)."""
     held = [p.get("expirySec") for p in (account or {}).get("positions") or [] if p.get("expirySec")]
     if held:
         watch_balance(wallet, expiries=held)
-
-
-def balance_changed(wallet):
-    """An approved action changed the account: refresh once Derive has listed it."""
-    _platforms_entry(wallet, lambda entry: {**(entry or {"mark": None}), "acted": True})
-    refresh_platforms(wallet, SETTLE_SEC)
-
-
-def deposit_filed(wallet, account):
-    """A deposit was filed: the row changes only once Derive credits it, which a later `account` read
-    sees against what the account held now."""
-    mark = holdings_mark(account)
-    _platforms_entry(wallet, lambda entry: {"mark": mark})
 
 
 #: How long the balance watcher follows a deposit (the card may wait 25 minutes, then the bridge)
@@ -1538,12 +1484,7 @@ def balance_watch_loop(wallet, read, now=time.time, sleep=time.sleep):
     """The background run `watch_balance` starts: read the account (`read()`, the account view) until
     nothing is left to follow, refreshing the row whenever the holdings change. A deposit is followed
     until the USDC rises; each resting order until it is no longer open."""
-    started, fails, first_usdc = now(), 0, None
-    try:
-        with open(os.path.join(STATE_DIR, PLATFORMS_FILE)) as fh:
-            last = (json.load(fh).get(wallet.lower()) or {}).get("mark")
-    except (OSError, ValueError, AttributeError):
-        last = None
+    started, fails, first_usdc, last = now(), 0, None, None
     while True:
         following = _read_watch(wallet)
         view = None
@@ -1559,14 +1500,16 @@ def balance_watch_loop(wallet, read, now=time.time, sleep=time.sleep):
             if view is not None:
                 mark = holdings_mark(view)
                 usdc = round(float(view.get("usdc") or 0), 2)
-                if last is not None and mark != last:
-                    _platforms_entry(wallet, lambda entry: {"mark": mark})
-                    refresh_platforms(wallet)
+                changed = last is not None and mark != last
                 last = mark
                 first_usdc = usdc if first_usdc is None else first_usdc
                 if plan.get("deposit_until") and usdc > plan.get("deposit_from", first_usdc):
+                    # Credited, even before this run's first read: the read that sees it refreshes.
+                    changed = True
                     for k in ("deposit_until", "deposit_from", "deposit_key"):
                         plan.pop(k, None)
+                if changed:
+                    refresh_platforms(wallet)
                 open_ids = {str(o.get("orderId")) for o in view.get("openOrders") or []}
                 plan["orders"] = {k: v for k, v in (plan.get("orders") or {}).items() if k in open_ids and v > t}
             if plan.get("deposit_until") and plan.get("deposit_key") and _deposit_unsent(plan["deposit_key"]):
@@ -1595,15 +1538,15 @@ def balance_watch_loop(wallet, read, now=time.time, sleep=time.sleep):
 
 
 def _after(args, code, out):
-    """Once an approved action is final (or may have acted), refresh the row: never on a replay or
-    while a card waits."""
+    """The background run's approved action is final (or may have acted): refresh the row, which no
+    chat command will. Never on a replay or while a card waits."""
     out = out or {}
     if getattr(args, "op", None) not in BALANCE_OPS or code not in (0, 3) or getattr(args, "dry_run", False):
         return
     if out.get("waiting_for") or out.get("already_done") or (code == 0 and not out):
         return
     try:
-        balance_changed(wallet_of_owner())
+        refresh_platforms(wallet_of_owner(), SETTLE_SEC)
     except (Refused, Unreadable, OSError, ValueError):
         pass
 
@@ -1659,7 +1602,6 @@ def serve(run, args, anomaly):
         code, out, why, _ = _attempt(run, args, anomaly)
     if code == 0 and key and out.get("waiting_for"):
         out = watch(out, key)
-    _after(args, code, out)
     print(json.dumps(envelope(code, out, why), indent=2))
     if why:
         print(why, file=sys.stderr)

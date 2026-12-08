@@ -4,6 +4,8 @@ A template takes its skill's version (`derive-put-delivery@<derive-xyz version>`
 
 ## derive-xyz 0.1.0
 
+- **Push lines that say what happened** for the heads-up and both alarms. (Its final outcome is
+  `bevo.done`, whose push the runtime words.)
 - **Never buys twice.** Before buying the asset on assignment it reads the duty list, and
   leaves the buy to another live duty already set to deliver the same option (an old
   `options-put-delivery`, or a second of these), saying so. An unreadable list buys nothing

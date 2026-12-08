@@ -46,10 +46,238 @@ import time
 
 PARAMS = json.loads(os.environ.get("PARAMS", "{}"))
 
+
+#: What this duty tells its owner, in each language it can speak, written and reviewed with the
+#: skill. A value is never translated: the option's Derive name, prices, sizes and the owner's own
+#: labels go in as they are.
+WORDS = {
+    "en": {
+        "heads_up_bought_itm": {
+            "text": "{wallet} · {option}: {asset} is at ${spot}, so it is in the money: if it ends here it pays about ${pays} · It cost ${cost} · It settles in about {hours} hours.",
+            "push": "{option} settles in ~{hours} h: in the money, pays ~${pays}"
+        },
+        "heads_up_bought_otm": {
+            "text": "{wallet} · {option}: {asset} is at ${spot}, so it is out of the money: it pays nothing unless {asset} ends past ${strike} · It settles in about {hours} hours.",
+            "push": "{option} settles in ~{hours} h: out of the money"
+        },
+        "heads_up_put_above": {
+            "text": "{wallet} · {option}: {asset} is at ${spot}, above your ${strike}: if it ends there you keep the whole premium and your collateral is free again · It settles in about {hours} hours.",
+            "push": "{option} settles in ~{hours} h: {asset} ${spot}, above your strike"
+        },
+        "heads_up_put_under": {
+            "text": "{wallet} · {option}: {asset} is at ${spot}, under your ${strike}: if it ends there you pay the difference, about ${owe}, out of your collateral · It settles in about {hours} hours.",
+            "push": "{option} settles in ~{hours} h: {asset} ${spot}, under your strike"
+        },
+        "heads_up_call_under": {
+            "text": "{wallet} · {option}: {asset} is at ${spot}, under your ${strike}: if it ends there you keep the premium and your {asset} · It settles in about {hours} hours.",
+            "push": "{option} settles in ~{hours} h: {asset} ${spot}, under your strike"
+        },
+        "heads_up_call_above": {
+            "text": "{wallet} · {option}: {asset} is at ${spot}, above your ${strike}: if it ends there your {asset} is sold at ${strike} · It settles in about {hours} hours.",
+            "push": "{option} settles in ~{hours} h: {asset} ${spot}, above your strike"
+        },
+        "settled_bought_paid": {
+            "text": "{wallet} · {option}: {asset} settled at ${settled}, past your ${strike}: it paid ${paid} into your Derive account · Against the ${cost} it cost: {net}.",
+            "push": "{option} settled: paid you ${paid} · {net} overall"
+        },
+        "settled_bought_worthless": {
+            "text": "{wallet} · {option}: {asset} settled at ${settled}, short of your ${strike}: it expired worthless · You paid ${cost} for it.",
+            "push": "{option} settled: expired worthless · {net} overall"
+        },
+        "settled_put_kept": {
+            "text": "{wallet} · {option}: {asset} settled at ${settled}, above your ${strike}. Your ${collateral} of collateral is free cash in your Derive account again · You keep the ${cost} premium.",
+            "push": "{option} settled: you kept the premium · ${cost}"
+        },
+        "settled_put_assigned": {
+            "text": "{wallet} · {option}: {asset} settled at ${settled}, under your ${strike}. You agreed to buy {size} {asset} at ${strike}, which is ${owe} more than they are worth today · After the premium: {net} · Derive settles in cash, so you hold the loss in cash, not the {asset}; the rest of your collateral is free cash in your Derive account.",
+            "push": "{option} settled: you pay ${owe} · {net} overall"
+        },
+        "settled_call_kept": {
+            "text": "{wallet} · {option}: {asset} settled at ${settled}, under your ${strike}. You keep your {asset}; its collateral is free again in your Derive account · You keep the ${cost} premium.",
+            "push": "{option} settled: you kept your {asset} and the premium"
+        },
+        "settled_call_sold": {
+            "text": "{wallet} · {option}: {asset} settled at ${settled}, above your ${strike}. Your {size} {asset} was sold at ${strike}, giving up ${upside} of further upside · You keep the ${cost} premium.",
+            "push": "{option} settled: your {asset} was sold at ${strike}"
+        },
+        "no_settlement": {
+            "text": "{wallet} · {option}: it expired {hours} hours ago and Derive has not published a settlement price yet, so I will not guess. Nothing is lost and I am still watching.",
+            "push": "{option}: no settlement price yet; still watching"
+        }
+    },
+    "ko": {
+        "heads_up_bought_itm": {
+            "text": "{wallet} · {option}: {asset} 가격 ${spot}, 내가격이에요. 이대로 끝나면 약 ${pays}를 받아요 · 매수 비용 ${cost} · 약 {hours}시간 뒤 결제돼요.",
+            "push": "{option} 약 {hours}시간 뒤 결제: 내가격, 약 ${pays} 수령 예상"
+        },
+        "heads_up_bought_otm": {
+            "text": "{wallet} · {option}: {asset} 가격 ${spot}, 외가격이에요. 만기 가격이 행사가 ${strike}를 지나야만 지급돼요 · 약 {hours}시간 뒤 결제돼요.",
+            "push": "{option} 약 {hours}시간 뒤 결제: 외가격"
+        },
+        "heads_up_put_above": {
+            "text": "{wallet} · {option}: {asset} 가격 ${spot}, 행사가 ${strike}보다 높아요. 이대로 끝나면 프리미엄을 전부 갖고 담보도 다시 풀려요 · 약 {hours}시간 뒤 결제돼요.",
+            "push": "{option} 약 {hours}시간 뒤 결제: {asset} ${spot}, 행사가 위"
+        },
+        "heads_up_put_under": {
+            "text": "{wallet} · {option}: {asset} 가격 ${spot}, 행사가 ${strike}보다 낮아요. 이대로 끝나면 차액 약 ${owe}를 담보에서 내게 돼요 · 약 {hours}시간 뒤 결제돼요.",
+            "push": "{option} 약 {hours}시간 뒤 결제: {asset} ${spot}, 행사가 아래"
+        },
+        "heads_up_call_under": {
+            "text": "{wallet} · {option}: {asset} 가격 ${spot}, 행사가 ${strike}보다 낮아요. 이대로 끝나면 프리미엄과 보유한 {asset} 물량을 모두 그대로 가져가요 · 약 {hours}시간 뒤 결제돼요.",
+            "push": "{option} 약 {hours}시간 뒤 결제: {asset} ${spot}, 행사가 아래"
+        },
+        "heads_up_call_above": {
+            "text": "{wallet} · {option}: {asset} 가격 ${spot}, 행사가 ${strike}보다 높아요. 이대로 끝나면 보유한 {asset} 물량이 ${strike}에 팔려요 · 약 {hours}시간 뒤 결제돼요.",
+            "push": "{option} 약 {hours}시간 뒤 결제: {asset} ${spot}, 행사가 위"
+        },
+        "settled_bought_paid": {
+            "text": "{wallet} · {option}: {asset} 결제가 ${settled}, 행사가 ${strike}를 지났어요. Derive 계정으로 ${paid}가 지급됐어요 · 매수 비용 ${cost} 대비: {net}.",
+            "push": "{option} 결제: ${paid} 지급 · 전체 {net}"
+        },
+        "settled_bought_worthless": {
+            "text": "{wallet} · {option}: {asset} 결제가 ${settled}, 행사가 ${strike}에 못 미쳐 가치 없이 만기됐어요 · 매수 비용은 ${cost}였어요.",
+            "push": "{option} 결제: 가치 없이 만기 · 전체 {net}"
+        },
+        "settled_put_kept": {
+            "text": "{wallet} · {option}: {asset} 결제가 ${settled}, 행사가 ${strike}보다 높아요. 담보 ${collateral}가 다시 Derive 계정의 자유 현금이 됐어요 · 프리미엄 ${cost}는 그대로 가져가요.",
+            "push": "{option} 결제: 프리미엄 확보 · ${cost}"
+        },
+        "settled_put_assigned": {
+            "text": "{wallet} · {option}: {asset} 결제가 ${settled}, 행사가 ${strike}보다 낮아요. {size} {asset}만큼을 ${strike}에 사기로 했는데, 현재 가치보다 ${owe} 비싸요 · 프리미엄 반영 후: {net} · Derive는 현금으로 결제하므로 손실은 현금으로 남고 코인을 받지는 않아요. 나머지 담보는 Derive 계정의 자유 현금이에요.",
+            "push": "{option} 결제: ${owe} 지불 · 전체 {net}"
+        },
+        "settled_call_kept": {
+            "text": "{wallet} · {option}: {asset} 결제가 ${settled}, 행사가 ${strike}보다 낮아요. 보유한 {asset} 물량은 그대로이고 담보도 Derive 계정에서 다시 풀렸어요 · 프리미엄 ${cost}는 그대로 가져가요.",
+            "push": "{option} 결제: 보유 {asset} 물량과 프리미엄 유지"
+        },
+        "settled_call_sold": {
+            "text": "{wallet} · {option}: {asset} 결제가 ${settled}, 행사가 ${strike}보다 높아요. {size} {asset} 물량이 ${strike}에 팔려 추가 상승분 ${upside}를 포기했어요 · 프리미엄 ${cost}는 그대로 가져가요.",
+            "push": "{option} 결제: {asset} 물량이 ${strike}에 매도됨"
+        },
+        "no_settlement": {
+            "text": "{wallet} · {option}: 만기 후 {hours}시간이 지났지만 Derive가 아직 결제가를 공개하지 않아 추측하지 않을게요. 잃은 것은 없고 계속 지켜보고 있어요.",
+            "push": "{option}: 아직 결제가 없음, 계속 지켜보는 중"
+        }
+    },
+    "zh": {
+        "heads_up_bought_itm": {
+            "text": "{wallet} · {option}：{asset} 现价 ${spot}，处于价内：若在此结算，约可获得 ${pays} · 成本 ${cost} · 约 {hours} 小时后结算。",
+            "push": "{option} 约 {hours} 小时后结算：价内，预计获得 ${pays}"
+        },
+        "heads_up_bought_otm": {
+            "text": "{wallet} · {option}：{asset} 现价 ${spot}，处于价外：除非结算价越过行权价 ${strike}，否则不会有任何支付 · 约 {hours} 小时后结算。",
+            "push": "{option} 约 {hours} 小时后结算：价外"
+        },
+        "heads_up_put_above": {
+            "text": "{wallet} · {option}：{asset} 现价 ${spot}，高于你的行权价 ${strike}：若在此结算，你保留全部权利金，抵押品也会释放 · 约 {hours} 小时后结算。",
+            "push": "{option} 约 {hours} 小时后结算：{asset} ${spot}，高于行权价"
+        },
+        "heads_up_put_under": {
+            "text": "{wallet} · {option}：{asset} 现价 ${spot}，低于你的行权价 ${strike}：若在此结算，你需从抵押品中支付差价，约 ${owe} · 约 {hours} 小时后结算。",
+            "push": "{option} 约 {hours} 小时后结算：{asset} ${spot}，低于行权价"
+        },
+        "heads_up_call_under": {
+            "text": "{wallet} · {option}：{asset} 现价 ${spot}，低于你的行权价 ${strike}：若在此结算，你保留权利金和你的 {asset} · 约 {hours} 小时后结算。",
+            "push": "{option} 约 {hours} 小时后结算：{asset} ${spot}，低于行权价"
+        },
+        "heads_up_call_above": {
+            "text": "{wallet} · {option}：{asset} 现价 ${spot}，高于你的行权价 ${strike}：若在此结算，你的 {asset} 将以 ${strike} 卖出 · 约 {hours} 小时后结算。",
+            "push": "{option} 约 {hours} 小时后结算：{asset} ${spot}，高于行权价"
+        },
+        "settled_bought_paid": {
+            "text": "{wallet} · {option}：{asset} 结算价 ${settled}，越过你的行权价 ${strike}：已向你的 Derive 账户支付 ${paid} · 相对成本 ${cost}：{net}。",
+            "push": "{option} 已结算：获付 ${paid} · 总计 {net}"
+        },
+        "settled_bought_worthless": {
+            "text": "{wallet} · {option}：{asset} 结算价 ${settled}，未达你的行权价 ${strike}：已作废到期 · 你为其支付了 ${cost}。",
+            "push": "{option} 已结算：作废到期 · 总计 {net}"
+        },
+        "settled_put_kept": {
+            "text": "{wallet} · {option}：{asset} 结算价 ${settled}，高于你的行权价 ${strike}。你的 ${collateral} 抵押品已重新成为 Derive 账户中的可用现金 · 你保留 ${cost} 权利金。",
+            "push": "{option} 已结算：保留权利金 · ${cost}"
+        },
+        "settled_put_assigned": {
+            "text": "{wallet} · {option}：{asset} 结算价 ${settled}，低于你的行权价 ${strike}。你同意以 ${strike} 买入 {size} {asset}，比其当前价值高出 ${owe} · 计入权利金后：{net} · Derive 以现金结算，所以亏损以现金体现，而不是 {asset}；其余抵押品是你 Derive 账户中的可用现金。",
+            "push": "{option} 已结算：你需支付 ${owe} · 总计 {net}"
+        },
+        "settled_call_kept": {
+            "text": "{wallet} · {option}：{asset} 结算价 ${settled}，低于你的行权价 ${strike}。你保留你的 {asset}，其抵押品已在 Derive 账户中释放 · 你保留 ${cost} 权利金。",
+            "push": "{option} 已结算：保留你的 {asset} 和权利金"
+        },
+        "settled_call_sold": {
+            "text": "{wallet} · {option}：{asset} 结算价 ${settled}，高于你的行权价 ${strike}。你的 {size} {asset} 以 ${strike} 卖出，放弃了 ${upside} 的进一步上涨 · 你保留 ${cost} 权利金。",
+            "push": "{option} 已结算：你的 {asset} 以 ${strike} 卖出"
+        },
+        "no_settlement": {
+            "text": "{wallet} · {option}：已到期 {hours} 小时，但 Derive 尚未公布结算价，所以我不会猜测。没有任何损失，我仍在关注。",
+            "push": "{option}：尚无结算价，仍在关注"
+        }
+    }
+}
+
+SEPARATOR = " · "
+PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_language = None
+
+
+def speaks():
+    """The language this duty speaks for good: LANGUAGE as filed (the chat's), else the owner's
+    app language, else English."""
+    asked = str(PARAMS.get("LANGUAGE") or "").strip().lower()[:2]
+    if asked in WORDS:
+        return asked
+    try:
+        me = bevo.read("/me") or {}
+        locale = str((me.get("user") or me).get("locale") or "").strip().lower()[:2]
+    except Exception:  # noqa: BLE001 - not knowing the app's language is English, never a failed run
+        locale = ""
+    return locale if locale in WORDS else "en"
+
+
+def shown(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return str(value)
+    if float(value).is_integer():
+        return format(int(value), ",")
+    return format(round(value, 2), ",")
+
+
+def fill(template, values):
+    """`{name}` filled from `values`. A " · " part naming a value that is unknown (None or "") is
+    left out, not guessed: the way Butler fills a template."""
+    parts = []
+    for part in template.split(SEPARATOR):
+        names = PLACEHOLDER.findall(part)
+        if any(values.get(name) in (None, "") for name in names):
+            continue
+        text = PLACEHOLDER.sub(lambda m: shown(values[m.group(1)]), part).strip()
+        if text:
+            parts.append(text)
+    return SEPARATOR.join(parts)
+
+
+def worded(name, values):
+    global _language
+    if _language is None:
+        _language = speaks()
+    entry = WORDS[_language].get(name) or WORDS["en"][name]
+    return fill(entry["text"], values), fill(entry.get("push") or "", values) or None
+
+
+def tell(name, quiet=False, **values):
+    """One note to the owner, in the duty's language, with the line its lock screen shows."""
+    text, push = worded(name, values)
+    return bevo.notify(text, quiet=quiet, push=push)
+
+
+def tell_done(name, **values):
+    """The note a finished duty ends with. Its push is Butler's own "done" line, in the duty's
+    language, so these notes have none."""
+    bevo.done(worded(name, values)[0])
+
 HEADS_UP_SECONDS = float(PARAMS.get("HEADS_UP_HOURS") or 24) * 3600
 EXCEPT = {str(name).strip().upper() for name in PARAMS.get("EXCEPT") or []}
 
-VENUE_NAMES = {"derive": "Derive"}
 #: The derive-xyz skill's scripts, given at filing: a duty's HOME is its run directory.
 SKILL = str(PARAMS.get("DERIVE_SCRIPTS") or "")
 DERIVE_HOST = "derive.xyz"
@@ -95,14 +323,27 @@ def fmt(number):
     return ("%.8f" % float(number)).rstrip("0").rstrip(".")
 
 
-def usd(number):
-    return "$%s" % format(round(float(number), 2), ",.2f")
+def money(number):
+    """A dollar value for a note, with its cents: the note writes the "$"."""
+    return format(round(float(number), 2), ",.2f")
 
 
-def price(number):
-    """Prices are read aloud, so trim them to something a person says."""
+def amount(number):
+    """A price for a note, trimmed to what a person says: the note writes the "$"."""
     n = float(number)
-    return "$%s" % format(round(n, 2 if n < 100 else 0), ",.2f" if n < 100 else ",.0f")
+    return format(round(n, 2 if n < 100 else 0), ",.2f" if n < 100 else ",.0f")
+
+
+def signed(number):
+    """A result with its sign, "+$1.77" or "-$10.73": no word to translate."""
+    return ("+$" if number >= 0 else "-$") + money(abs(number))
+
+
+def values_of(rec):
+    """What every note about one option takes. The option by its Derive name, never a word: a note's
+    words are translated into the owner's language, its values are not."""
+    return {"wallet": rec["where"] or None, "option": rec["instrument"], "asset": rec["underlying"],
+            "strike": amount(rec["strike"]), "cost": money(rec["usd"]) if rec["usd"] is not None else None}
 
 
 def parse_name(venue, name):
@@ -236,17 +477,6 @@ def wallet_accounts(main_wallet):
     return out
 
 
-def label(rec):
-    day = datetime.datetime.fromtimestamp(rec["expiry"], datetime.timezone.utc)
-    return "%s %s %s, %d %s" % (rec["underlying"], price(rec["strike"]),
-                                "call" if rec["kind"] == "C" else "put", day.day, day.strftime("%b"))
-
-
-def account_name(rec):
-    venue = VENUE_NAMES.get(rec["venue"], rec["venue"])
-    return "“%s” wallet's %s account" % (rec["where"], venue) if rec["wallet"] else "%s account" % venue
-
-
 def intrinsic(rec, at):
     worth = at - rec["strike"] if rec["kind"] == "C" else rec["strike"] - at
     return max(0.0, worth) * abs(rec["size"])
@@ -263,74 +493,60 @@ def heads_up(rec, now):
     if spot <= 0:
         say("no index for %s this run; its heads-up waits" % rec["instrument"])
         return False
-    asset, strike, call = rec["underlying"], rec["strike"], rec["kind"] == "C"
-    kind = "call" if call else "put"
+    strike, call, hours = rec["strike"], rec["kind"] == "C", round(max(0, rec["expiry"] - now) / 3600.0)
+    v = values_of(rec)
     if rec["size"] > 0:
         worth = intrinsic(rec, spot)
         if worth > 0:
-            leaning = "Your %s is in the money: if it ends here it pays about %s" % (kind, usd(worth))
-            if rec["usd"] is not None:
-                leaning += ", against the %s it cost" % usd(rec["usd"])
+            tell("heads_up_bought_itm", wallet=v["wallet"], option=v["option"], asset=v["asset"],
+                        spot=amount(spot), pays=money(worth), cost=v["cost"], hours=hours)
         else:
-            leaning = "Your %s is out of the money: it pays nothing unless %s ends %s %s" % (
-                kind, asset, "above" if call else "below", price(strike))
+            tell("heads_up_bought_otm", wallet=v["wallet"], option=v["option"], asset=v["asset"],
+                        spot=amount(spot), strike=v["strike"], hours=hours)
+    elif not call and spot >= strike:
+        tell("heads_up_put_above", wallet=v["wallet"], option=v["option"], asset=v["asset"],
+                    spot=amount(spot), strike=v["strike"], hours=hours)
     elif not call:
-        leaning = ("That is above your %s: if it ends there you keep the whole premium and your collateral is "
-                   "free again" % price(strike) if spot >= strike else
-                   "That is under your %s: if it ends there you pay the difference, about %s, out of your "
-                   "collateral" % (price(strike), usd(intrinsic(rec, spot))))
+        tell("heads_up_put_under", wallet=v["wallet"], option=v["option"], asset=v["asset"],
+                    spot=amount(spot), strike=v["strike"], owe=money(intrinsic(rec, spot)), hours=hours)
+    elif spot <= strike:
+        tell("heads_up_call_under", wallet=v["wallet"], option=v["option"], asset=v["asset"],
+                    spot=amount(spot), strike=v["strike"], hours=hours)
     else:
-        leaning = ("That is under your %s: if it ends there you keep the premium and your %s" % (price(strike), asset)
-                   if spot <= strike else
-                   "That is above your %s: if it ends there your %s is sold at %s" % (price(strike), asset,
-                                                                                    price(strike)))
-    hours = round(max(0, rec["expiry"] - now) / 3600.0)
-    bevo.notify("%s: %s is at %s. %s. It settles in about %d hours." % (
-        label(rec), asset, price(spot), leaning, hours))
+        tell("heads_up_call_above", wallet=v["wallet"], option=v["option"], asset=v["asset"],
+                    spot=amount(spot), strike=v["strike"], hours=hours)
     return True
 
 
-def after(rec, text, net):
-    """`text` with what the premium leaves the owner up or down, when the account said it."""
-    if rec["usd"] is None:
-        return ""
-    return text % (usd(rec["usd"]), "down" if net < 0 else "up", usd(abs(net)))
-
-
-def cash_outcome(rec, settled):
-    """What a Derive option did at `settled`, in the owner's terms."""
-    asset, strike, size, call = rec["underlying"], rec["strike"], abs(rec["size"]), rec["kind"] == "C"
-    kind, where = "call" if call else "put", account_name(rec)
-    head = "%s settled at %s, " % (asset, price(settled))
+def tell_outcome(rec, settled):
+    """Tell the owner what a Derive option did at `settled`, as one of `notes`' outcomes."""
+    size, call, cost, strike = abs(rec["size"]), rec["kind"] == "C", rec["usd"], rec["strike"]
+    v = values_of(rec)
+    at = amount(settled)
     if rec["size"] > 0:
         paid = intrinsic(rec, settled)
         if paid > 0:
-            return (head + "%s your %s: your %s paid %s into your %s.%s" % (
-                "above" if call else "under", price(strike), kind, usd(paid), where,
-                after(rec, " After the %s it cost, you are %s %s.", paid - (rec["usd"] or 0))))
-        lost = ", so the %s you paid is lost" % usd(rec["usd"]) if rec["usd"] is not None else ""
-        return head + "%s your %s: the %s expired worthless%s." % (
-            "at or under" if call else "at or above", price(strike), kind, lost)
-    kept = " and the %s premium" % usd(rec["usd"]) if rec["usd"] is not None else ""
-    if not call:
-        if settled >= strike:
-            return (head + "above your %s. You kept your %s%s. What is left of your collateral is free "
-                    "cash in your %s." % (price(strike), usd(strike * size), kept, where))
-        shortfall = (strike - settled) * size
-        return (head + "under your %s. You agreed to buy %s %s at %s, which is "
-                "%s more than they are worth today.%s %s settles in cash, so you are holding the loss "
-                "in cash, not the %s. What is left of your collateral is free cash in your %s." % (
-                    price(strike), fmt(size), asset, price(strike), usd(shortfall),
-                    after(rec, " After the %s premium you are %s %s.", (rec["usd"] or 0) - shortfall),
-                    VENUE_NAMES.get(rec["venue"], rec["venue"]), asset, where))
-    if settled <= strike:
-        return (head + "under your %s. You kept your %s%s. Your %s collateral is free again in your %s." % (
-            price(strike), asset, kept, asset, where))
-    return (head + "above your %s. Your %s %s was sold at %s. You gave up %s of further upside%s. What "
-            "is left of your %s collateral is free again in your %s." % (
-                price(strike), fmt(size), asset, price(strike), usd((settled - strike) * size),
-                (", and kept the %s premium" % usd(rec["usd"])) if rec["usd"] is not None else "",
-                asset, where))
+            tell("settled_bought_paid", wallet=v["wallet"], option=v["option"], asset=v["asset"],
+                        settled=at, strike=v["strike"], paid=money(paid), cost=v["cost"],
+                        net=signed(paid - cost) if cost is not None else None)
+        else:
+            tell("settled_bought_worthless", wallet=v["wallet"], option=v["option"], asset=v["asset"],
+                        settled=at, strike=v["strike"], cost=v["cost"],
+                        net=signed(-cost) if cost is not None else None)
+    elif not call and settled >= strike:
+        tell("settled_put_kept", wallet=v["wallet"], option=v["option"], asset=v["asset"], settled=at,
+                    strike=v["strike"], collateral=money(strike * size), cost=v["cost"])
+    elif not call:
+        owed = (strike - settled) * size
+        tell("settled_put_assigned", wallet=v["wallet"], option=v["option"], asset=v["asset"], settled=at,
+                    strike=v["strike"], size=fmt(size), owe=money(owed),
+                    net=signed(cost - owed) if cost is not None else None)
+    elif settled <= strike:
+        tell("settled_call_kept", wallet=v["wallet"], option=v["option"], asset=v["asset"], settled=at,
+                    strike=v["strike"], cost=v["cost"])
+    else:
+        tell("settled_call_sold", wallet=v["wallet"], option=v["option"], asset=v["asset"], settled=at,
+                    strike=v["strike"], size=fmt(size), upside=money((settled - strike) * size), cost=v["cost"])
 
 
 def settle(rec, now):
@@ -342,13 +558,13 @@ def settle(rec, now):
         say("could not read %s's settlement: %s" % (rec["instrument"], exc))
         settled = None
     if settled:
-        bevo.notify("%s: %s" % (label(rec), cash_outcome(rec, settled)))
+        tell_outcome(rec, settled)
         return True
     late = now - rec["expiry"]
     if late > SETTLE_ALARM_SECONDS and not rec.get("alarm"):
         rec["alarm"] = True
-        bevo.notify("%s: it expired %d hours ago and Derive has not published a settlement price yet, so I "
-                    "will not guess. Nothing is lost and I am still watching." % (label(rec), round(late / 3600)))
+        tell("no_settlement", wallet=values_of(rec)["wallet"], option=rec["instrument"],
+                    hours=round(late / 3600))
     return False
 
 

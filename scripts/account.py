@@ -498,7 +498,7 @@ def main(argv=None):
             wallet = rail.wallet_of_owner()
         body = read(wallet)
         if body.get("available"):
-            rail.account_read(wallet, body.get("account"))
+            rail.note_expiries(wallet, body.get("account"))
     except Refused as exc:
         print("refused: %s" % exc, file=sys.stderr)
         return 2

@@ -48,29 +48,36 @@ class Platforms(td.Harness):
     def sync(self, wallet=td.OWNER):
         return ["bevo-platforms", "sync", "--venue", rail.HUB_NAME, "--wallet", wallet]
 
-    def book(self):
-        with open(os.path.join(rail.STATE_DIR, rail.PLATFORMS_FILE)) as fh:
-            return json.load(fh)
-
     def synced_now(self):
         """Each refresh as the sync it runs, the delay (seconds, 0 for at once) first."""
         syncs = [a for a in self.synced if "watch-balance" not in a]
         return [(float(a[3]), a[4:]) if a[0] == rail.sys.executable else (0, a) for a in syncs]
 
-    def test_a_trade_refreshes_once_derive_lists_it_and_never_on_a_replay(self):
+    def background(self, world, *argv):
+        """The background run that finishes an approved card (rail.watch), as the Butler starts it."""
+        with mock.patch.dict(os.environ, {rail.WATCH_ENV: "1"}), mock.patch.object(rail, "notify", lambda line: None):
+            return self.run_cli(world, *argv)
+
+    def test_a_chat_command_leaves_the_refresh_to_the_butler(self):
         world = td.World()
         code, out, _ = self.run_cli(world, *td.OPEN)
         self.assertEqual((code, out["ok"], out["waiting_for"]), (0, True, "approval"))
-        self.assertEqual(self.synced, [])
         world.sign()
         code, out, err = self.run_cli(world, *td.OPEN)
         self.assertEqual(code, 0, err)
-        self.assertEqual(self.synced_now(), [(rail.SETTLE_SEC, self.sync())])
+        self.assertEqual(self.synced_now(), [], "the Butler syncs 8 s after a chat command itself")
         self.assertEqual([a[-3:] for a in self.synced if "watch-balance" in a],
                          [["watch-balance", "--wallet", td.OWNER]], "its settlement is watched for")
-        code, out, _ = self.run_cli(world, *td.OPEN)
-        self.assertTrue(out["already_done"])
-        self.assertEqual(len(self.synced), 2)
+
+    def test_the_background_run_refreshes_once_derive_lists_the_fill_and_never_on_a_replay(self):
+        world = td.World()
+        self.run_cli(world, *td.OPEN)
+        world.sign()
+        code, out, err = self.background(world, *td.OPEN)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.synced_now(), [(rail.SETTLE_SEC, self.sync())])
+        self.background(world, *td.OPEN)
+        self.assertEqual(len(self.synced_now()), 1, "a replay refreshes nothing")
 
     def test_a_refused_trade_refreshes_nothing_and_says_so_on_stdout(self):
         world = td.World(subs=[td.sub(7, 1, 10)])
@@ -80,42 +87,15 @@ class Platforms(td.Harness):
         self.assertIn(out["error"]["message"], err)
         self.assertEqual(self.synced, [])
 
-    def test_a_withdrawal_refreshes_once_it_is_sent(self):
+    def test_a_withdrawal_finished_in_the_background_refreshes_once(self):
         world = td.World(subs=[td.sub(7, 1, 30)])
         args = ["withdraw", "--amount", "25", "--idempotency-key", "k:pw"]
         self.run_cli(world, *args)
         world.sign(world.card("sign-message"))
         world.sign(world.card("sign-typed-data"))
-        code, out, err = self.run_cli(world, *args)
+        code, out, err = self.background(world, *args)
         self.assertEqual(code, 0, err)
         self.assertEqual(self.synced_now(), [(rail.SETTLE_SEC, self.sync())])
-
-    def test_an_account_read_refreshes_only_when_what_it_holds_changed(self):
-        wallet = td.OWNER
-        held = {"exists": True, "accounts": [{"subaccountId": 7, "usdc": 20.0}], "positions": [], "openOrders": []}
-        bought = {**held, "positions": [{"instrument": td.PUT, "size": -0.1}]}
-        with mock.patch.object(rail, "subprocess", types.SimpleNamespace(
-                DEVNULL=subprocess.DEVNULL, Popen=lambda argv, **kw: self.synced.append(argv))):
-            rail.account_read(wallet, held)
-            self.assertEqual(self.synced, [], "a wallet's first read only records")
-            rail.account_read(wallet, bought)
-            self.assertEqual(self.synced_now(), [(0, self.sync())], "an order that filled later")
-            rail.balance_changed(wallet)
-            self.assertEqual(len(self.synced), 2)
-            rail.account_read(wallet, bought)
-            self.assertEqual(len(self.synced), 2, "an action that changed nothing Derive lists")
-            rail.balance_changed(wallet)
-            rail.account_read(wallet, held)
-            self.assertEqual(len(self.synced), 4, "the read after an action still compares with before it")
-            rail.account_read(wallet, held)
-            self.assertEqual(len(self.synced), 4)
-            rail.deposit_filed(wallet, held)
-            rail.account_read(wallet, {**held, "accounts": [{"subaccountId": 7, "usdc": 31.0}]})
-            self.assertEqual(len(self.synced), 5, "the read that first sees a deposit credited refreshes")
-            other = "0x" + "2" * 40
-            rail.balance_changed(other)
-            rail.account_read(other, held)
-            self.assertEqual(len(self.synced), 7, "an action on a wallet never read before: its next read refreshes")
 
     def watcher(self, reads, plan, ledger=None):
         """Runs the balance watcher over `reads` (account views) from `plan`; the refreshes it made."""
@@ -139,7 +119,6 @@ class Platforms(td.Harness):
         self.assertEqual(syncs, [(0, self.sync())])
 
     def test_a_deposit_credited_before_the_first_read_still_refreshes(self):
-        rail.account_read(td.OWNER, self.view(20))
         syncs = self.watcher([self.view(31)], {"deposit_until": 1e9, "deposit_from": 20})
         self.assertEqual(syncs, [(0, self.sync())])
 
@@ -175,8 +154,8 @@ class Platforms(td.Harness):
                                      Popen=lambda argv, **kw: spawned.append(argv) or types.SimpleNamespace(pid=os.getpid()))
         held = {**self.view(20), "positions": [{"instrument": td.PUT, "size": -0.1, "expirySec": 4102444800}]}
         with mock.patch.object(rail, "subprocess", fake):
-            rail.account_read(td.OWNER, held)
-            rail.account_read(td.OWNER, held)
+            rail.note_expiries(td.OWNER, held)
+            rail.note_expiries(td.OWNER, held)
         self.assertEqual(len(spawned), 1)
         self.assertEqual(rail._read_watch(td.OWNER)["at"], [4102444800 + rail.SETTLE_AFTER_SEC])
 
@@ -192,22 +171,12 @@ class Platforms(td.Harness):
         plan = rail._read_watch(td.OWNER)
         self.assertEqual((plan["deposit_from"], list(plan["orders"])), (20, ["o-9"]))
 
-    def test_entries_unused_for_90_days_are_dropped(self):
-        held = {"exists": False}
-        with mock.patch.object(rail, "subprocess", types.SimpleNamespace(
-                DEVNULL=subprocess.DEVNULL, Popen=lambda argv, **kw: self.synced.append(argv))):
-            with mock.patch("time.time", lambda: 1_000):
-                rail.account_read("0x" + "1" * 40, held)
-            with mock.patch("time.time", lambda: 1_000 + rail.PLATFORMS_KEEP_SEC + 1):
-                rail.account_read(td.OWNER, held)
-        self.assertEqual(list(self.book()), [td.OWNER.lower()])
-
     def test_outside_a_butler_nothing_is_kept_or_run(self):
         with mock.patch.object(rail.shutil, "which", lambda name: None), \
                 mock.patch.object(rail, "subprocess", types.SimpleNamespace(Popen=lambda *a, **k: 1 / 0)):
-            rail.account_read(td.OWNER, {"exists": False})
-            rail.balance_changed(td.OWNER)
-        self.assertFalse(os.path.exists(os.path.join(rail.STATE_DIR, rail.PLATFORMS_FILE)))
+            rail.refresh_platforms(td.OWNER, rail.SETTLE_SEC)
+            rail.watch_balance(td.OWNER, deposit=True, usdc=20)
+        self.assertFalse(os.path.exists(rail._watch_path(td.OWNER)))
 
 
 class WalletCash(unittest.TestCase):

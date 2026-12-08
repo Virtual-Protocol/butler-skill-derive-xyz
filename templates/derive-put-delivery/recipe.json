@@ -83,6 +83,15 @@
         "type": "string",
         "minLength": 1,
         "description": "Full path of the derive-xyz skill's scripts folder: what `echo \"${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts\"` prints in the chat that files it (a duty's HOME is its run directory)."
+      },
+      "LANGUAGE": {
+        "type": "string",
+        "enum": [
+          "en",
+          "ko",
+          "zh"
+        ],
+        "description": "The language this duty speaks for good: the language of the chat it is filed in (en, ko or zh). Unset, it speaks the owner's app language."
       }
     }
   },

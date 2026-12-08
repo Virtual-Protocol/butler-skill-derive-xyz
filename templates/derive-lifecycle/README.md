@@ -1,6 +1,6 @@
 # derive-lifecycle
 
-Watches **every Derive option the owner holds** to its outcome: sold or bought, in the main wallet's Derive account and in every Butler wallet's own. One duty per owner, with nothing to set. The derive-xyz skill files it once, after the first confirmed trade, and never per trade.
+Watches **every Derive option the owner holds** to its outcome: sold or bought, in the main wallet's Derive account and in every Butler wallet's own. One duty per owner, with nothing to set. The derive-xyz skill files it once, in the turn its first trade's card is filed, and never per trade.
 
 ## How it is filed
 
@@ -32,6 +32,7 @@ Watches **every Derive option the owner holds** to its outcome: sold or bought, 
 | `HEADS_UP_HOURS` | hours, default `24` | how long before expiry each heads-up is sent |
 | `EXCEPT` | list of option names, default none | options another duty reports on (`derive-put-delivery`) |
 | `DERIVE_SCRIPTS` | path | the skill's scripts folder |
+| `LANGUAGE` | `en`, `ko` or `zh` | the language every note is written in, for good: the chat's when it is filed; unset, the owner's app language |
 
 ## Trigger
 

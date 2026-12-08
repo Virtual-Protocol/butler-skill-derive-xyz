@@ -78,7 +78,8 @@ Templates, each a complete folder in `templates/` (`recipe.json`, `duty.py`,
 `README.md`, `CHANGELOG.md`, `tests/`). A template's version is the skill's. Each takes
 `DERIVE_SCRIPTS`, the skill's scripts folder, since a duty's HOME is its run directory.
 
-- **`derive-lifecycle`:** one per owner, filed unasked after the first confirmed trade.
+- **`derive-lifecycle`:** one per owner, filed unasked in the turn the first trade's card is filed
+  (the trade itself is carried out later, by the background run, once the owner approves).
   Watches every option held in the main wallet's and every Butler wallet's Derive
   accounts: a heads-up the day before expiry and the outcome once it settles. Runs no
   money command, so it asks for no spending limit. A duty wallet is found from its Derive
@@ -130,20 +131,18 @@ never files a card or writes the vault: no key is `NO_CREDENTIAL`, no account is
 `not_used`. It replaces the `options-account` duty, whose alert on a resting order left
 behind the market is gone. `icon` is `assets/icon.png`, Derive's mark on an opaque tile.
 
-The row is refreshed between hourly syncs (`bevo-platforms sync --venue derive-xyz
---wallet <wallet>`, in the background, never failing the command):
+Between hourly syncs the Butler refreshes the row itself, 8 s after a chat command or a
+duty's note that runs this skill. What it cannot see happens after the command returned, and
+only that is refreshed here (`bevo-platforms sync --venue derive-xyz --wallet <wallet>`, in the
+background, never failing the command):
 
-- when an approved `open`, `buy`, `close`, `cancel` or `withdraw` is carried out (or may
-  have been: exit 3), whether by the run the owner asked for or the background run that
-  finishes their card. Never on a replay of a key that already ran.
-- when an `account` read (chat, or a duty's every run) first sees the wallet hold something
-  different from the last read: USDC to the cent, a position's size, a resting order's fill.
-  That covers what Derive does by itself: a deposit crediting, a resting order filling, an
-  option settling at expiry. Mark prices are not compared. A wallet's first read, and the
-  first read after one of the refreshes above, only record.
+- the background run that carries out an approved card (`open`, `buy`, `close`, `cancel`,
+  `withdraw`), 15 s after it is done, once Derive lists the fill. Never on a replay.
+- one balance watcher per wallet: a deposit until Derive credits it (no longer once its card is
+  turned down), a resting order until it leaves the book (at most 3 days), and once 30 minutes
+  after each held option's expiry (registered by trades and by every `account` read).
 
-What each wallet held is kept in `$DERIVE_XYZ_HOME/platforms.json`, an entry dropped after 90
-days unused. Outside a Butler (no `bevo-platforms` on `PATH`) nothing is kept or run.
+Outside a Butler (no `bevo-platforms` on `PATH`) nothing is run.
 
 ## Open before release
 

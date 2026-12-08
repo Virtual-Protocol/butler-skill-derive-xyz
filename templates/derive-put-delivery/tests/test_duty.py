@@ -38,6 +38,42 @@ PUT = {
 }
 
 
+def _words():
+    """duty.py's WORDS, read without running it."""
+    for node in ast.parse((ROOT / "duty.py").read_text()).body:
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "WORDS":
+            return ast.literal_eval(node.value)
+    raise AssertionError("duty.py has no WORDS")
+
+
+WORDS = _words()
+NOTES = WORDS["en"]
+SEPARATOR = " · "
+
+
+def fill(template, values):
+    """The container's fill: a " · " part that names a missing value is left out, and numbers
+    are written en-US with at most 2 decimals."""
+    out = []
+    for part in template.split(SEPARATOR):
+        missing = False
+
+        def value(match):
+            nonlocal missing
+            v = values.get(match.group(1))
+            if v is None or v == "":
+                missing = True
+                return ""
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                return format(v, ",") if float(v).is_integer() else format(round(v, 2), ",")
+            return str(v)
+
+        text = re.sub(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", value, part)
+        if not missing and text.strip():
+            out.append(text.strip())
+    return SEPARATOR.join(out)
+
+
 class BevoError(Exception):
     pass
 
@@ -54,25 +90,39 @@ class FakeBevo:
         self.state = dict(state)
         self.now = None
         self.logs, self.notes, self.fails, self.dones = [], [], [], []
+        self.pushes, self.named = [], []
         self.lines = []
         self.read_calls, self.acp_calls = [], []
 
     def log(self, message):
         self.logs.append(str(message))
 
-    def notify(self, text, quiet=False, push=None):
+    def render(self, name, values):
+        """A named note, rendered the way the container renders it, in English."""
+        self.named.append(name)
+        note = NOTES[name]
+        return fill(note["text"], values), fill(note.get("push") or "", values) or None
+
+    def notify(self, text, quiet=False, push=None, **values):
+        if values:
+            text, push = self.render(text, values)
         self.notes.append(str(text))
+        self.pushes.append(push)
         return {"ok": True}
 
     def fail(self, reason):
         self.fails.append(str(reason))
 
-    def done(self, summary=None):
+    def done(self, summary=None, **values):
+        if values:
+            summary, push = self.render(summary, values)
+            self.pushes.append(push)
         self.dones.append(summary)
         raise SystemExit(0)
 
     def read(self, path, params=None):
-        self.read_calls.append((path, dict(params or {})))
+        if path != "/me":  # the owner's language, read once for the notes: not what these tests count
+            self.read_calls.append((path, dict(params or {})))
         value = self.reads.get(path)
         if callable(value):
             value = value(params or {})
@@ -168,8 +218,15 @@ class HeadsUp(unittest.TestCase):
     def test_once_inside_the_window(self):
         fake = run(PUT, [EXPIRY - hours(30), EXPIRY - hours(20), EXPIRY - hours(19)], dict(priced("2705.5"), **SOLD))
         self.assertEqual(len(fake.notes), 1)
-        self.assertIn("ETH is at $2,706. That is above your $2,450: if it ends there you keep the whole premium",
-                      fake.notes[0])
+        self.assertEqual(fake.notes, ["ETH note · ETH-20261030-2450-P: ETH is at $2,706, above your $2,450: if it "
+                                      "ends there you keep the whole premium and your collateral is free again · "
+                                      "It settles in about 20 hours."])
+
+    def test_the_push_says_which_side(self):
+        above = run(PUT, [EXPIRY - hours(20)], dict(priced("2705.5"), **SOLD))
+        self.assertEqual(above.pushes, ["ETH-20261030-2450-P settles in ~20 h: ETH $2,706, above your strike"])
+        under = run(PUT, [EXPIRY - hours(5)], dict(priced("2300"), **SOLD))
+        self.assertEqual(under.pushes, ["ETH-20261030-2450-P settles in ~5 h: ETH $2,300, under your strike"])
 
     def test_under_the_strike_says_it_will_buy(self):
         fake = run(PUT, [EXPIRY - hours(5)], dict(priced("2300"), **SOLD))
@@ -358,6 +415,63 @@ class Boundary(unittest.TestCase):
         for fake in worlds:
             for text in fake.notes + [d for d in fake.dones if d]:
                 self.assertIsNone(ASKS.search(text), text)
+
+
+
+class Languages(unittest.TestCase):
+    """Every note in en, ko and zh, from duty.py's own reviewed table: the same notes, the same
+    values, and a push that fits the lock screen."""
+
+    #: The longest values a note is filled with.
+    LONG = {"option": "BTC-20261231-100000-P", "asset": "BTC", "wallet": "weekly-btc-puts",
+            "duty": "weekly-btc-puts", "hours": 168, "size": "12.34", "done": "12.34",
+            "until": "23:59 UTC", "stopped_at": "23:59 UTC", "other": "weekly-btc-puts"}
+
+    def test_every_language_words_every_note_with_the_same_values(self):
+        names = lambda text: set(re.findall(r"\{(\w+)\}", text or ""))
+        for lang, notes in WORDS.items():
+            self.assertEqual(set(notes), set(NOTES), lang)
+            for name, note in notes.items():
+                for field in ("text", "push"):
+                    self.assertEqual(names(note.get(field)), names(NOTES[name].get(field)), (lang, name, field))
+
+    def test_a_push_fits_the_lock_screen_with_the_longest_values(self):
+        for lang, notes in WORDS.items():
+            for name, note in notes.items():
+                if note.get("push"):
+                    values = {k: self.LONG.get(k, "-$123,456.78") for k in re.findall(r"\{(\w+)\}", note["push"])}
+                    self.assertLessEqual(len(fill(note["push"], values)), 80, (lang, name))
+
+    def test_every_note_is_sent_and_only_through_the_table(self):
+        source = (ROOT / "duty.py").read_text()
+        self.assertEqual(set(re.findall(r'\btell(?:_done)?\("([a-z_]+)"', source)), set(NOTES))
+        self.assertEqual(re.findall(r"bevo\.(?:notify|done)\(", source), ["bevo.notify(", "bevo.done("])
+
+    def test_korean_as_filed(self):
+        fake = run(dict(PUT, LANGUAGE="ko"), [SETTLED_AT], settled("2200"), acp=[answer(executed=True)])
+        self.assertEqual(fake.dones, ["ETH note · ETH-20261030-2450-P: ETH 결제가 $2,200, 행사가 $2,450보다 낮아요. "
+                                      "2.04 ETH만큼을 $2,450에 사기로 했는데, 현재 가치보다 $510.00 비싸요 · 프리미엄 "
+                                      "$55.17 반영 후: -$454.83 · 제가 대신 ETH 코인을 샀고, 이제 약 2.04 ETH만큼 보유하고 "
+                                      "있어요 · 나머지 담보는 Derive 계정의 자유 현금이에요."])
+
+    def test_chinese_from_the_app_language_when_none_was_filed(self):
+        fake = run(PUT, [EXPIRY - hours(5)], dict(priced("2300"), **SOLD, **{"/me": {"user": {"locale": "zh-CN"}}}))
+        self.assertTrue(fake.notes[0].startswith("ETH note · ETH-20261030-2450-P：ETH 现价 $2,300，低于你的行权价 $2,450"),
+                        fake.notes[0])
+        self.assertEqual(fake.pushes, ["ETH-20261030-2450-P 约 5 小时后结算：ETH $2,300，低于行权价"])
+
+    def test_a_finished_note_has_no_push_of_its_own(self):
+        fake = run(PUT, [SETTLED_AT], settled("2600"))
+        self.assertEqual(len(fake.dones), 1)
+        self.assertEqual(fake.pushes, [])
+
+    def test_an_assignment_reads_whole(self):
+        fake = run(PUT, [SETTLED_AT], settled("2200"), acp=[answer(executed=True)])
+        self.assertEqual(fake.dones, ["ETH note · ETH-20261030-2450-P: ETH settled at $2,200, under your $2,450. "
+                                      "You agreed to buy 2.04 ETH at $2,450, which is $510.00 more than they are "
+                                      "worth today · After the $55.17 premium: -$454.83 · I have bought the ETH "
+                                      "for you, so you now own about 2.04 ETH · The rest of your collateral is "
+                                      "free cash in your Derive account."])
 
 
 if __name__ == "__main__":

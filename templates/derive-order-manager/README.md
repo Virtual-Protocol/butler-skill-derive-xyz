@@ -78,3 +78,4 @@ It finishes there. What it holds is watched to expiry by `derive-lifecycle`.
 | `FILL_NOW_PRICE` | default `WORST_PRICE` | the book's price at filing, for the receipt |
 | `STOP` | `true` | cancel what rests, send the receipt, finish |
 | `DERIVE_SCRIPTS` | path | the skill's scripts folder |
+| `LANGUAGE` | `en`, `ko` or `zh` | the language every note is written in, for good: the chat's when it is filed; unset, the owner's app language |
