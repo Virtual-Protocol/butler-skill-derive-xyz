@@ -160,7 +160,7 @@ duty reports on the put. It watches the same way and buys the asset if the put i
 {"recipe": "derive-put-delivery", "title": "Watch {INSTRUMENT}, buy {UNDERLYING} if assigned",
  "triggers": [{"kind": "timer", "intervalSeconds": 900}],
  "spendBasis": {"perTrade": "COLLATERAL_USD", "times": 1},
- "params": {"DERIVE_SCRIPTS": "<SKILL.md Duty usage>", "INSTRUMENT": "<instrument>", "UNDERLYING": "<prefix>",
+ "params": {"DERIVE_SCRIPTS": "<SKILL.md Duty usage>", "LANGUAGE": "<SKILL.md Duty usage>", "INSTRUMENT": "<instrument>", "UNDERLYING": "<prefix>",
  "TOKEN_ID": "<pin>", "STRIKE": <strike>, "SIZE": <filled_size>,
  "PREMIUM_USD": <net_usd>, "COLLATERAL_USD": <collateral, in dollars>}}
 ```

@@ -32,6 +32,7 @@ Watches **every Derive option the owner holds** to its outcome: sold or bought, 
 | `HEADS_UP_HOURS` | hours, default `24` | how long before expiry each heads-up is sent |
 | `EXCEPT` | list of option names, default none | options another duty reports on (`derive-put-delivery`) |
 | `DERIVE_SCRIPTS` | path | the skill's scripts folder |
+| `LANGUAGE` | `en`, `ko` or `zh` | the language every note is written in, for good: the chat's when it is filed; unset, the owner's app language |
 
 ## Trigger
 

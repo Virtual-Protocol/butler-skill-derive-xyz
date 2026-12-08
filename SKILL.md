@@ -131,8 +131,8 @@ ask, and file nothing this turn.
    re-run; read step 1, tell them.
 
 7. [FIXED] Once a trade's card is filed, in that turn, unasked: `duty_list`; old `options-*`
-   first (`references/duty.md` § Old options duties). No `derive-lifecycle`: file it, `params` only
-   `DERIVE_SCRIPTS`, `movesFunds: false`. After a confirmed sale, only if they asked in step 3
+   first (`references/duty.md` § Old options duties). No `derive-lifecycle`: file it, `params`
+   `DERIVE_SCRIPTS` and `LANGUAGE`, `movesFunds: false`. After a confirmed sale, only if they asked in step 3
    to own the asset: `derive-put-delivery` (`references/selling.md`).
 
 8. [FIXED] Withdraw only when asked, only free USDC: `--amount` at most this turn's
@@ -152,11 +152,11 @@ ask, and file nothing this turn.
 9. [FIXED] The approval card. Steps 5 and 8 and `cancel` answer `waiting_for`: nothing has
    happened yet. Say its `card_line`: the card shows exactly what will be done, and lapses
    in about 25 minutes. A background run carries it out the moment they approve and tells
-   them; never file it again to find out. Rejected or lapsed: nothing happened; say so.
+   them; never file it again to find out. Rejected, lapsed: nothing happened.
 
 ### Portfolio
 
-`scripts/portfolio.py` is Butler's Platforms sync, never chat: in chat it is `account`.
+`scripts/portfolio.py` is Butler's Platforms sync; in chat use `account`.
 
 ### Duty usage
 
@@ -164,14 +164,14 @@ Watch to expiry: `derive-lifecycle`. Buy the asset if a sold put is assigned:
 `derive-put-delivery`. Work one order for a better price: `derive-order-manager`
 (`references/order-manager.md`). Each when `recipe_search` finds it, no code;
 `DERIVE_SCRIPTS` is what `echo "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts"`
-prints. Any other Derive duty (a condition, a schedule, auto-roll): read
+prints; `LANGUAGE` is this chat's language (`en`, `ko`, `zh`). Any other Derive duty (a condition, a schedule, auto-roll): read
 `references/duty.md` first. Its own new wallet, on the owner's yes to its rules; then no
 cards.
 
 ## Idempotency and retries
 
 One key per errand (`drv:eth:20261030:2600c:1`) plus `:deposit`, `:open`, `:buy`, `:close`,
-`:cancel`, `:withdraw` or `:home`. The same key never trades twice: run it again for its outcome. Exit 3, an error, a timeout or an
+`:cancel`, `:withdraw` or `:home`. The same key never trades twice. Exit 3, an error, a timeout or an
 unclear answer: **do not re-run** with a new key; read the account. A deposit still
 crediting has not failed: wait. Look up `:home` and `:deposit` with
 `bevo-read request <KEY> --route trade`: `not_found` means nothing was filed. A new attempt

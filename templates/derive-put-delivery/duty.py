@@ -34,6 +34,211 @@ import time
 
 PARAMS = json.loads(os.environ.get("PARAMS", "{}"))
 
+
+#: What this duty tells its owner, in each language it can speak, written and reviewed with the
+#: skill. A value is never translated: the option's Derive name, prices, sizes and the owner's own
+#: labels go in as they are.
+WORDS = {
+    "en": {
+        "heads_up_above": {
+            "text": "{duty} · {option}: {asset} is at ${spot}, above your ${strike}: if it ends there you keep the whole premium and your collateral is free again · It settles in about {hours} hours.",
+            "push": "{option} settles in ~{hours} h: {asset} ${spot}, above your strike"
+        },
+        "heads_up_under": {
+            "text": "{duty} · {option}: {asset} is at ${spot}, under your ${strike}, so you may end up buying {asset} at ${strike}; if it settles there, I will buy the {asset} for you · It settles in about {hours} hours.",
+            "push": "{option} settles in ~{hours} h: {asset} ${spot}, under your strike"
+        },
+        "settlement_unreadable": {
+            "text": "{duty} · {option}: it has expired and I cannot read what it settled at, so I will not guess and I will buy nothing until I can. Your money is not at risk from this; it is my read that is broken. I will keep trying.",
+            "push": "{option}: settlement unreadable; buying nothing until it is"
+        },
+        "no_settlement": {
+            "text": "{duty} · {option}: it expired {hours} hours ago and Derive has not published a settlement price yet. Nothing is lost and I am still watching.",
+            "push": "{option}: no settlement price yet; still watching"
+        },
+        "expired_above": {
+            "text": "{duty} · {option}: {asset} settled at ${settled}, above your ${strike}. You kept your ${collateral} and the ${premium} premium, so there was nothing to buy · The rest of your collateral is free cash in your Derive account."
+        },
+        "assigned_bought": {
+            "text": "{duty} · {option}: {asset} settled at ${settled}, under your ${strike}. You agreed to buy {size} {asset} at ${strike}, which is ${owe} more than they are worth today · After the ${premium} premium: {net} · I have bought the {asset} for you, so you now own about {size} {asset} · The rest of your collateral is free cash in your Derive account."
+        },
+        "assigned_waiting": {
+            "text": "{duty} · {option}: {asset} settled at ${settled}, under your ${strike}. You agreed to buy {size} {asset} at ${strike}, which is ${owe} more than they are worth today · After the ${premium} premium: {net} · Buying the {asset} is waiting on your approval; until it goes through you hold the loss in cash, not the {asset} · The rest of your collateral is free cash in your Derive account."
+        },
+        "assigned_refused": {
+            "text": "{duty} · {option}: {asset} settled at ${settled}, under your ${strike}. You agreed to buy {size} {asset} at ${strike}, which is ${owe} more than they are worth today · After the ${premium} premium: {net} · I could not buy the {asset}, so you hold the loss in cash · The rest of your collateral is free cash in your Derive account."
+        },
+        "assigned_unknown": {
+            "text": "{duty} · {option}: {asset} settled at ${settled}, under your ${strike}. You agreed to buy {size} {asset} at ${strike}, which is ${owe} more than they are worth today · After the ${premium} premium: {net} · I am not certain whether the {asset} purchase went through; check before buying again · The rest of your collateral is free cash in your Derive account."
+        },
+        "assigned_twin": {
+            "text": "{duty} · {option}: {asset} settled at ${settled}, under your ${strike}. You agreed to buy {size} {asset} at ${strike}, which is ${owe} more than they are worth today · After the ${premium} premium: {net} · Another duty ({other}) is set to buy the {asset} for this same put, so I left it to that one and bought nothing, rather than buy it twice · The rest of your collateral is free cash in your Derive account."
+        },
+        "assigned_missing": {
+            "text": "{duty} · {option}: {asset} settled at ${settled}, under your ${strike}. You agreed to buy {size} {asset} at ${strike}, which is ${owe} more than they are worth today · After the ${premium} premium: {net} · Your put was missing from your Derive account at my last check before expiry, so I did not buy the {asset}; check your positions · The rest of your collateral is free cash in your Derive account."
+        },
+        "closed_early": {
+            "text": "{duty} · {option}: it was bought back before expiry, so there is nothing left to watch or buy."
+        },
+        "bad_settings": {
+            "text": "{duty} · This duty does nothing until its settings are fixed: {problem}.",
+            "push": "This duty's settings need fixing"
+        }
+    },
+    "ko": {
+        "heads_up_above": {
+            "text": "{duty} · {option}: {asset} 가격 ${spot}, 행사가 ${strike}보다 높아요. 이대로 끝나면 프리미엄을 전부 갖고 담보도 다시 풀려요 · 약 {hours}시간 뒤 결제돼요.",
+            "push": "{option} 약 {hours}시간 뒤 결제: {asset} ${spot}, 행사가 위"
+        },
+        "heads_up_under": {
+            "text": "{duty} · {option}: {asset} 가격 ${spot}, 행사가 ${strike}보다 낮아요. {asset} 코인을 ${strike}에 사게 될 수 있고, 그 가격에 결제되면 제가 대신 {asset} 코인을 사 드릴게요 · 약 {hours}시간 뒤 결제돼요.",
+            "push": "{option} 약 {hours}시간 뒤 결제: {asset} ${spot}, 행사가 아래"
+        },
+        "settlement_unreadable": {
+            "text": "{duty} · {option}: 만기됐지만 결제가를 읽을 수 없어요. 추측하지 않고, 읽을 수 있을 때까지 아무것도 사지 않을게요. 이 문제로 자금이 위험해지지는 않아요. 제 조회가 실패한 것뿐이고 계속 다시 시도할게요.",
+            "push": "{option}: 결제가 확인 불가, 확인될 때까지 매수 안 함"
+        },
+        "no_settlement": {
+            "text": "{duty} · {option}: 만기 후 {hours}시간이 지났지만 Derive가 아직 결제가를 공개하지 않았어요. 잃은 것은 없고 계속 지켜보고 있어요.",
+            "push": "{option}: 아직 결제가 없음, 계속 지켜보는 중"
+        },
+        "expired_above": {
+            "text": "{duty} · {option}: {asset} 결제가 ${settled}, 행사가 ${strike}보다 높아요. 담보 ${collateral}와 프리미엄 ${premium}를 지켰고 살 것은 없었어요 · 나머지 담보는 Derive 계정의 자유 현금이에요."
+        },
+        "assigned_bought": {
+            "text": "{duty} · {option}: {asset} 결제가 ${settled}, 행사가 ${strike}보다 낮아요. {size} {asset}만큼을 ${strike}에 사기로 했는데, 현재 가치보다 ${owe} 비싸요 · 프리미엄 ${premium} 반영 후: {net} · 제가 대신 {asset} 코인을 샀고, 이제 약 {size} {asset}만큼 보유하고 있어요 · 나머지 담보는 Derive 계정의 자유 현금이에요."
+        },
+        "assigned_waiting": {
+            "text": "{duty} · {option}: {asset} 결제가 ${settled}, 행사가 ${strike}보다 낮아요. {size} {asset}만큼을 ${strike}에 사기로 했는데, 현재 가치보다 ${owe} 비싸요 · 프리미엄 ${premium} 반영 후: {net} · {asset} 코인 매수가 승인을 기다리고 있어요. 처리되기 전까지 손실은 코인이 아닌 현금으로 남아요 · 나머지 담보는 Derive 계정의 자유 현금이에요."
+        },
+        "assigned_refused": {
+            "text": "{duty} · {option}: {asset} 결제가 ${settled}, 행사가 ${strike}보다 낮아요. {size} {asset}만큼을 ${strike}에 사기로 했는데, 현재 가치보다 ${owe} 비싸요 · 프리미엄 ${premium} 반영 후: {net} · {asset} 코인을 사지 못해 손실은 현금으로 남아요 · 나머지 담보는 Derive 계정의 자유 현금이에요."
+        },
+        "assigned_unknown": {
+            "text": "{duty} · {option}: {asset} 결제가 ${settled}, 행사가 ${strike}보다 낮아요. {size} {asset}만큼을 ${strike}에 사기로 했는데, 현재 가치보다 ${owe} 비싸요 · 프리미엄 ${premium} 반영 후: {net} · {asset} 코인 매수가 처리됐는지 확실하지 않아요. 다시 사기 전에 확인해 주세요 · 나머지 담보는 Derive 계정의 자유 현금이에요."
+        },
+        "assigned_twin": {
+            "text": "{duty} · {option}: {asset} 결제가 ${settled}, 행사가 ${strike}보다 낮아요. {size} {asset}만큼을 ${strike}에 사기로 했는데, 현재 가치보다 ${owe} 비싸요 · 프리미엄 ${premium} 반영 후: {net} · 다른 임무({other})가 같은 풋에 대해 {asset} 코인을 사도록 되어 있어, 두 번 사지 않도록 그쪽에 맡기고 아무것도 사지 않았어요 · 나머지 담보는 Derive 계정의 자유 현금이에요."
+        },
+        "assigned_missing": {
+            "text": "{duty} · {option}: {asset} 결제가 ${settled}, 행사가 ${strike}보다 낮아요. {size} {asset}만큼을 ${strike}에 사기로 했는데, 현재 가치보다 ${owe} 비싸요 · 프리미엄 ${premium} 반영 후: {net} · 만기 전 마지막 확인 때 Derive 계정에 이 풋이 없어서 {asset} 코인을 사지 않았어요. 포지션을 확인해 주세요 · 나머지 담보는 Derive 계정의 자유 현금이에요."
+        },
+        "closed_early": {
+            "text": "{duty} · {option}: 만기 전에 되사들여서 더 지켜보거나 살 것이 없어요."
+        },
+        "bad_settings": {
+            "text": "{duty} · 설정을 고치기 전까지 이 임무는 아무것도 하지 않아요: {problem}.",
+            "push": "이 임무의 설정을 고쳐야 해요"
+        }
+    },
+    "zh": {
+        "heads_up_above": {
+            "text": "{duty} · {option}：{asset} 现价 ${spot}，高于你的行权价 ${strike}：若在此结算，你保留全部权利金，抵押品也会释放 · 约 {hours} 小时后结算。",
+            "push": "{option} 约 {hours} 小时后结算：{asset} ${spot}，高于行权价"
+        },
+        "heads_up_under": {
+            "text": "{duty} · {option}：{asset} 现价 ${spot}，低于你的行权价 ${strike}，你可能需要以 ${strike} 买入 {asset}；若在此结算，我会替你买入 {asset} · 约 {hours} 小时后结算。",
+            "push": "{option} 约 {hours} 小时后结算：{asset} ${spot}，低于行权价"
+        },
+        "settlement_unreadable": {
+            "text": "{duty} · {option}：已到期，但我无法读取结算价，所以不会猜测，在能读取之前不会买入任何东西。你的资金不会因此受到风险，只是我的读取出错了。我会继续尝试。",
+            "push": "{option}：无法读取结算价，读取前不买入"
+        },
+        "no_settlement": {
+            "text": "{duty} · {option}：已到期 {hours} 小时，但 Derive 尚未公布结算价。没有任何损失，我仍在关注。",
+            "push": "{option}：尚无结算价，仍在关注"
+        },
+        "expired_above": {
+            "text": "{duty} · {option}：{asset} 结算价 ${settled}，高于你的行权价 ${strike}。你保住了 ${collateral} 和 ${premium} 权利金，无需买入 · 其余抵押品是你 Derive 账户中的可用现金。"
+        },
+        "assigned_bought": {
+            "text": "{duty} · {option}：{asset} 结算价 ${settled}，低于你的行权价 ${strike}。你同意以 ${strike} 买入 {size} {asset}，比其当前价值高出 ${owe} · 计入 ${premium} 权利金后：{net} · 我已替你买入 {asset}，你现在持有约 {size} {asset} · 其余抵押品是你 Derive 账户中的可用现金。"
+        },
+        "assigned_waiting": {
+            "text": "{duty} · {option}：{asset} 结算价 ${settled}，低于你的行权价 ${strike}。你同意以 ${strike} 买入 {size} {asset}，比其当前价值高出 ${owe} · 计入 ${premium} 权利金后：{net} · 买入 {asset} 正在等待你的批准；完成之前，亏损以现金体现，而不是 {asset} · 其余抵押品是你 Derive 账户中的可用现金。"
+        },
+        "assigned_refused": {
+            "text": "{duty} · {option}：{asset} 结算价 ${settled}，低于你的行权价 ${strike}。你同意以 ${strike} 买入 {size} {asset}，比其当前价值高出 ${owe} · 计入 ${premium} 权利金后：{net} · 我未能买入 {asset}，所以亏损以现金体现 · 其余抵押品是你 Derive 账户中的可用现金。"
+        },
+        "assigned_unknown": {
+            "text": "{duty} · {option}：{asset} 结算价 ${settled}，低于你的行权价 ${strike}。你同意以 ${strike} 买入 {size} {asset}，比其当前价值高出 ${owe} · 计入 ${premium} 权利金后：{net} · 我不确定买入 {asset} 是否成功；再次买入前请先确认 · 其余抵押品是你 Derive 账户中的可用现金。"
+        },
+        "assigned_twin": {
+            "text": "{duty} · {option}：{asset} 结算价 ${settled}，低于你的行权价 ${strike}。你同意以 ${strike} 买入 {size} {asset}，比其当前价值高出 ${owe} · 计入 ${premium} 权利金后：{net} · 另一个任务（{other}）已设定为同一份看跌期权买入 {asset}，为避免重复买入，我交由它处理，没有买入 · 其余抵押品是你 Derive 账户中的可用现金。"
+        },
+        "assigned_missing": {
+            "text": "{duty} · {option}：{asset} 结算价 ${settled}，低于你的行权价 ${strike}。你同意以 ${strike} 买入 {size} {asset}，比其当前价值高出 ${owe} · 计入 ${premium} 权利金后：{net} · 到期前我最后一次检查时，你的 Derive 账户中没有这份看跌期权，所以我没有买入 {asset}；请检查你的持仓 · 其余抵押品是你 Derive 账户中的可用现金。"
+        },
+        "closed_early": {
+            "text": "{duty} · {option}：已在到期前买回，无需再关注或买入。"
+        },
+        "bad_settings": {
+            "text": "{duty} · 在修正设置之前，此任务不会执行任何操作：{problem}。",
+            "push": "此任务的设置需要修正"
+        }
+    }
+}
+
+SEPARATOR = " · "
+PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_language = None
+
+
+def speaks():
+    """The language this duty speaks for good: LANGUAGE as filed (the chat's), else the owner's
+    app language, else English."""
+    asked = str(PARAMS.get("LANGUAGE") or "").strip().lower()[:2]
+    if asked in WORDS:
+        return asked
+    try:
+        me = bevo.read("/me") or {}
+        locale = str((me.get("user") or me).get("locale") or "").strip().lower()[:2]
+    except Exception:  # noqa: BLE001 - not knowing the app's language is English, never a failed run
+        locale = ""
+    return locale if locale in WORDS else "en"
+
+
+def shown(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return str(value)
+    if float(value).is_integer():
+        return format(int(value), ",")
+    return format(round(value, 2), ",")
+
+
+def fill(template, values):
+    """`{name}` filled from `values`. A " · " part naming a value that is unknown (None or "") is
+    left out, not guessed: the way Butler fills a template."""
+    parts = []
+    for part in template.split(SEPARATOR):
+        names = PLACEHOLDER.findall(part)
+        if any(values.get(name) in (None, "") for name in names):
+            continue
+        text = PLACEHOLDER.sub(lambda m: shown(values[m.group(1)]), part).strip()
+        if text:
+            parts.append(text)
+    return SEPARATOR.join(parts)
+
+
+def worded(name, values):
+    global _language
+    if _language is None:
+        _language = speaks()
+    entry = WORDS[_language].get(name) or WORDS["en"][name]
+    return fill(entry["text"], values), fill(entry.get("push") or "", values) or None
+
+
+def tell(name, quiet=False, **values):
+    """One note to the owner, in the duty's language, with the line its lock screen shows."""
+    text, push = worded(name, values)
+    return bevo.notify(text, quiet=quiet, push=push)
+
+
+def tell_done(name, **values):
+    """The note a finished duty ends with. Its push is Butler's own "done" line, in the duty's
+    language, so these notes have none."""
+    bevo.done(worded(name, values)[0])
+
 VENUE_NAME = "Derive"
 #: The derive-xyz skill's scripts, given at filing: a duty's HOME is its run directory.
 SKILL = str(PARAMS.get("DERIVE_SCRIPTS") or "")
@@ -243,10 +448,10 @@ def heads_up():
         return
     hours = round(max(0, (EXPIRY - time.time()) / 3600.0))
     if spot >= STRIKE:
-        bevo.notify("heads_up_above", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, spot=amount(spot),
+        tell("heads_up_above", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, spot=amount(spot),
                     strike=amount(STRIKE), hours=hours)
     else:
-        bevo.notify("heads_up_under", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, spot=amount(spot),
+        tell("heads_up_under", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, spot=amount(spot),
                     strike=amount(STRIKE), hours=hours)
     bevo.state["heads_up_sent"] = True
 
@@ -324,7 +529,7 @@ def settle():
         say("could not read settlement: %s" % exc)
         if late > SETTLE_ALARM_SECONDS and not bevo.state.get("settle_alarm"):
             bevo.state["settle_alarm"] = True
-            bevo.notify("settlement_unreadable", duty=NAME, option=INSTRUMENT)
+            tell("settlement_unreadable", duty=NAME, option=INSTRUMENT)
         bevo.status("settling")
         bevo.fail("settlement unreadable: %s" % exc)
         return
@@ -332,7 +537,7 @@ def settle():
     if settled is None:
         if late > SETTLE_ALARM_SECONDS and not bevo.state.get("settle_alarm"):
             bevo.state["settle_alarm"] = True
-            bevo.notify("no_settlement", duty=NAME, option=INSTRUMENT, hours=round(late / 3600))
+            tell("no_settlement", duty=NAME, option=INSTRUMENT, hours=round(late / 3600))
         else:
             say("settlement not published yet (%d min past expiry)" % round(late / 60))
         bevo.status("settling")
@@ -342,7 +547,7 @@ def settle():
     at, strike, premium = amount(settled), amount(STRIKE), money(PREMIUM_USD) if PREMIUM_USD else None
     if settled >= STRIKE:
         bevo.status("done", price=settled)
-        bevo.done("expired_above", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
+        tell_done("expired_above", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
                   collateral=money(COLLATERAL_USD or (STRIKE * SIZE)), premium=premium)
         return
 
@@ -370,22 +575,22 @@ def settle():
 
     bevo.status("done", price=settled)
     if result == "missing":
-        bevo.done("assigned_missing", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
+        tell_done("assigned_missing", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
                   size=size, owe=owe, premium=premium, net=net)
     elif result == "twin":
-        bevo.done("assigned_twin", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
+        tell_done("assigned_twin", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
                   size=size, owe=owe, premium=premium, net=net, other=other)
     elif result == "done":
-        bevo.done("assigned_bought", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
+        tell_done("assigned_bought", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
                   size=size, owe=owe, premium=premium, net=net)
     elif result == "pending":
-        bevo.done("assigned_waiting", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
+        tell_done("assigned_waiting", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
                   size=size, owe=owe, premium=premium, net=net)
     elif result == "refused":
-        bevo.done("assigned_refused", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
+        tell_done("assigned_refused", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
                   size=size, owe=owe, premium=premium, net=net)
     else:
-        bevo.done("assigned_unknown", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
+        tell_done("assigned_unknown", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
                   size=size, owe=owe, premium=premium, net=net)
 
 
@@ -396,7 +601,7 @@ def fire():
         seen = closed_early()
         if seen == "closed":
             bevo.status("closed")
-            bevo.done("closed_early", duty=NAME, option=INSTRUMENT)
+            tell_done("closed_early", duty=NAME, option=INSTRUMENT)
             return
         if seen == "unsure":
             say("%s is not in the account on this read; checking again next tick" % INSTRUMENT)
@@ -430,7 +635,7 @@ def fire():
 
 
 if PROBLEM:
-    bevo.notify("bad_settings", duty=NAME, problem=PROBLEM)
+    tell("bad_settings", duty=NAME, problem=PROBLEM)
     bevo.status("paused")
 
 for tick in bevo.ticks():

@@ -38,7 +38,16 @@ PUT = {
 }
 
 
-NOTES = json.loads((ROOT / "recipe.json").read_text())["notes"]
+def _words():
+    """duty.py's WORDS, read without running it."""
+    for node in ast.parse((ROOT / "duty.py").read_text()).body:
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "WORDS":
+            return ast.literal_eval(node.value)
+    raise AssertionError("duty.py has no WORDS")
+
+
+WORDS = _words()
+NOTES = WORDS["en"]
 SEPARATOR = " · "
 
 
@@ -112,7 +121,8 @@ class FakeBevo:
         raise SystemExit(0)
 
     def read(self, path, params=None):
-        self.read_calls.append((path, dict(params or {})))
+        if path != "/me":  # the owner's language, read once for the notes: not what these tests count
+            self.read_calls.append((path, dict(params or {})))
         value = self.reads.get(path)
         if callable(value):
             value = value(params or {})
@@ -407,24 +417,53 @@ class Boundary(unittest.TestCase):
                 self.assertIsNone(ASKS.search(text), text)
 
 
-class Translatable(unittest.TestCase):
-    """Every notice is a named note: its words are translated in the container, its values are not."""
 
-    def test_every_notice_is_named_and_every_name_is_used(self):
+class Languages(unittest.TestCase):
+    """Every note in en, ko and zh, from duty.py's own reviewed table: the same notes, the same
+    values, and a push that fits the lock screen."""
+
+    #: The longest values a note is filled with.
+    LONG = {"option": "BTC-20261231-100000-P", "asset": "BTC", "wallet": "weekly-btc-puts",
+            "duty": "weekly-btc-puts", "hours": 168, "size": "12.34", "done": "12.34",
+            "until": "23:59 UTC", "stopped_at": "23:59 UTC", "other": "weekly-btc-puts"}
+
+    def test_every_language_words_every_note_with_the_same_values(self):
+        names = lambda text: set(re.findall(r"\{(\w+)\}", text or ""))
+        for lang, notes in WORDS.items():
+            self.assertEqual(set(notes), set(NOTES), lang)
+            for name, note in notes.items():
+                for field in ("text", "push"):
+                    self.assertEqual(names(note.get(field)), names(NOTES[name].get(field)), (lang, name, field))
+
+    def test_a_push_fits_the_lock_screen_with_the_longest_values(self):
+        for lang, notes in WORDS.items():
+            for name, note in notes.items():
+                if note.get("push"):
+                    values = {k: self.LONG.get(k, "-$123,456.78") for k in re.findall(r"\{(\w+)\}", note["push"])}
+                    self.assertLessEqual(len(fill(note["push"], values)), 80, (lang, name))
+
+    def test_every_note_is_sent_and_only_through_the_table(self):
         source = (ROOT / "duty.py").read_text()
-        self.assertEqual(set(re.findall(r'bevo\.(?:notify|done)\("([a-z_]+)"', source)), set(NOTES))
-        self.assertNotRegex(source, r'bevo\.(?:notify|done)\((?!")')
+        self.assertEqual(set(re.findall(r'\btell(?:_done)?\("([a-z_]+)"', source)), set(NOTES))
+        self.assertEqual(re.findall(r"bevo\.(?:notify|done)\(", source), ["bevo.notify(", "bevo.done("])
 
-    def test_the_outcome_push_says_what_it_did(self):
-        for world, acp, says in (
-                (settled("2600"), [], "ETH-20261030-2450-P settled above your strike: you kept the premium"),
-                (settled("2200"), [answer(executed=True)],
-                 "ETH-20261030-2450-P settled under your strike: bought 2.04 ETH for you"),
-                (settled("2200"), [answer(asked=True)],
-                 "ETH-20261030-2450-P settled under your strike: approve the ETH buy")):
-            fake = run(PUT, [SETTLED_AT], world, acp=acp)
-            self.assertEqual(fake.pushes, [says])
-            self.assertLessEqual(len(says), 80)
+    def test_korean_as_filed(self):
+        fake = run(dict(PUT, LANGUAGE="ko"), [SETTLED_AT], settled("2200"), acp=[answer(executed=True)])
+        self.assertEqual(fake.dones, ["ETH note · ETH-20261030-2450-P: ETH 결제가 $2,200, 행사가 $2,450보다 낮아요. "
+                                      "2.04 ETH만큼을 $2,450에 사기로 했는데, 현재 가치보다 $510.00 비싸요 · 프리미엄 "
+                                      "$55.17 반영 후: -$454.83 · 제가 대신 ETH 코인을 샀고, 이제 약 2.04 ETH만큼 보유하고 "
+                                      "있어요 · 나머지 담보는 Derive 계정의 자유 현금이에요."])
+
+    def test_chinese_from_the_app_language_when_none_was_filed(self):
+        fake = run(PUT, [EXPIRY - hours(5)], dict(priced("2300"), **SOLD, **{"/me": {"user": {"locale": "zh-CN"}}}))
+        self.assertTrue(fake.notes[0].startswith("ETH note · ETH-20261030-2450-P：ETH 现价 $2,300，低于你的行权价 $2,450"),
+                        fake.notes[0])
+        self.assertEqual(fake.pushes, ["ETH-20261030-2450-P 约 5 小时后结算：ETH $2,300，低于行权价"])
+
+    def test_a_finished_note_has_no_push_of_its_own(self):
+        fake = run(PUT, [SETTLED_AT], settled("2600"))
+        self.assertEqual(len(fake.dones), 1)
+        self.assertEqual(fake.pushes, [])
 
     def test_an_assignment_reads_whole(self):
         fake = run(PUT, [SETTLED_AT], settled("2200"), acp=[answer(executed=True)])

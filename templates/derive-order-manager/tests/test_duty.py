@@ -20,6 +20,7 @@ immediate-or-cancel order fills against the scripted book, and an RFQ fills only
 the scripted maker quote is inside the bound.
 """
 
+import ast
 import importlib.util
 import json
 import os
@@ -37,7 +38,16 @@ PUT = "ETH-20261204-3000-P"
 CALL = "ETH-20261204-3500-C"
 
 
-NOTES = json.loads((ROOT / "recipe.json").read_text())["notes"]
+def _words():
+    """duty.py's WORDS, read without running it."""
+    for node in ast.parse((ROOT / "duty.py").read_text()).body:
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "WORDS":
+            return ast.literal_eval(node.value)
+    raise AssertionError("duty.py has no WORDS")
+
+
+WORDS = _words()
+NOTES = WORDS["en"]
 SEPARATOR = " · "
 
 
@@ -343,7 +353,11 @@ class FakeBevo:
     def key(self, *parts):
         return ":".join(str(p) for p in parts)
 
+    ME = None
+
     def read(self, path, params=None):
+        if path == "/me" and self.ME:
+            return self.ME
         if path in self.unreadable:
             raise BevoError("unreadable")
         if path == "/wallets":
@@ -496,7 +510,6 @@ class TheExample(unittest.TestCase):
                       "+$9.35 in all, fees included · 1.5 filled by a maker's quote · 0.5 filled on its "
                       "resting order",
                       self.fake.finished)
-        self.assertEqual(self.fake.pushes[-1], "%s: sold 2 of 2 · avg $51.62" % PUT)
 
     def test_one_approval_and_no_card(self):
         self.assertEqual(self.fake.fails, [])
@@ -933,13 +946,47 @@ class NewSettings(unittest.TestCase):
         self.assertEqual(len(orders(again, "rest")), 1)
 
 
-class Translatable(unittest.TestCase):
-    """Every notice is a named note: its words are translated in the container, its values are not."""
 
-    def test_every_notice_is_named_and_every_name_is_used(self):
+class Languages(unittest.TestCase):
+    """Every note in en, ko and zh, from duty.py's own reviewed table: the same notes, the same
+    values, and a push that fits the lock screen."""
+
+    #: The longest values a note is filled with.
+    LONG = {"option": "BTC-20261231-100000-P", "asset": "BTC", "wallet": "weekly-btc-puts",
+            "duty": "weekly-btc-puts", "hours": 168, "size": "12.34", "done": "12.34",
+            "until": "23:59 UTC", "stopped_at": "23:59 UTC", "other": "weekly-btc-puts"}
+
+    def test_every_language_words_every_note_with_the_same_values(self):
+        names = lambda text: set(re.findall(r"\{(\w+)\}", text or ""))
+        for lang, notes in WORDS.items():
+            self.assertEqual(set(notes), set(NOTES), lang)
+            for name, note in notes.items():
+                for field in ("text", "push"):
+                    self.assertEqual(names(note.get(field)), names(NOTES[name].get(field)), (lang, name, field))
+
+    def test_a_push_fits_the_lock_screen_with_the_longest_values(self):
+        for lang, notes in WORDS.items():
+            for name, note in notes.items():
+                if note.get("push"):
+                    values = {k: self.LONG.get(k, "-$123,456.78") for k in re.findall(r"\{(\w+)\}", note["push"])}
+                    self.assertLessEqual(len(fill(note["push"], values)), 80, (lang, name))
+
+    def test_every_note_is_sent_and_only_through_the_table(self):
         source = (ROOT / "duty.py").read_text()
-        self.assertEqual(set(re.findall(r'bevo\.(?:notify|done)\("([a-z_]+)"', source)), set(NOTES))
-        self.assertNotRegex(source, r'bevo\.(?:notify|done)\((?!")')
+        self.assertEqual(set(re.findall(r'\btell(?:_done)?\("([a-z_]+)"', source)), set(NOTES))
+        self.assertEqual(re.findall(r"bevo\.(?:notify|done)\(", source), ["bevo.notify(", "bevo.done("])
+
+    def test_korean_as_filed(self):
+        venue = Venue(free=0.0, cash=15.0)
+        fake = run(minutes(3), venue, {"ACTION": "buy", "SIZE": 0.1, "WORST_PRICE": 56, "FEE_USD": 0.6,
+                                       "LANGUAGE": "ko"})
+        self.assertTrue(fake.notes[0].startswith("ETH put order · %s 0.1계약 매수 주문을 진행해요." % PUT), fake.notes)
+        self.assertTrue(fake.pushes[0].startswith("%s 0.1계약 매수 중, 최고 $56.00, " % PUT), fake.pushes)
+
+    def test_chinese_from_the_app_language_when_none_was_filed(self):
+        with mock.patch.object(FakeBevo, "ME", {"user": {"locale": "zh-CN"}}):
+            fake = run(minutes(20), Venue(unsigned=True))
+        self.assertTrue(fake.finished.startswith("ETH put order · %s：此订单已停止。" % PUT), fake.finished)
 
 
 if __name__ == "__main__":

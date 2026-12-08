@@ -83,6 +83,15 @@
         "type": "string",
         "minLength": 1,
         "description": "Full path of the derive-xyz skill's scripts folder: what `echo \"${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts\"` prints in the chat that files it (a duty's HOME is its run directory)."
+      },
+      "LANGUAGE": {
+        "type": "string",
+        "enum": [
+          "en",
+          "ko",
+          "zh"
+        ],
+        "description": "The language this duty speaks for good: the language of the chat it is filed in (en, ko or zh). Unset, it speaks the owner's app language."
       }
     }
   },
@@ -96,59 +105,5 @@
     "paused": "Paused: the settings need fixing",
     "done": "Settled at ${price}",
     "soon": "Settles within 2 hours · next check {next}"
-  },
-  "notes": {
-    "heads_up_above": {
-      "text": "{duty} · {option}: {asset} is at ${spot}, above your ${strike}: if it ends there you keep the whole premium and your collateral is free again · It settles in about {hours} hours.",
-      "push": "{option} settles in ~{hours} h: {asset} ${spot}, above your strike"
-    },
-    "heads_up_under": {
-      "text": "{duty} · {option}: {asset} is at ${spot}, under your ${strike}, so you may end up buying {asset} at ${strike}; if it settles there, I will buy the {asset} for you · It settles in about {hours} hours.",
-      "push": "{option} settles in ~{hours} h: {asset} ${spot}, under your strike"
-    },
-    "settlement_unreadable": {
-      "text": "{duty} · {option}: it has expired and I cannot read what it settled at, so I will not guess and I will buy nothing until I can. Your money is not at risk from this; it is my read that is broken. I will keep trying.",
-      "push": "{option}: settlement unreadable; buying nothing until it is"
-    },
-    "no_settlement": {
-      "text": "{duty} · {option}: it expired {hours} hours ago and Derive has not published a settlement price yet. Nothing is lost and I am still watching.",
-      "push": "{option}: no settlement price yet; still watching"
-    },
-    "expired_above": {
-      "text": "{duty} · {option}: {asset} settled at ${settled}, above your ${strike}. You kept your ${collateral} and the ${premium} premium, so there was nothing to buy · The rest of your collateral is free cash in your Derive account.",
-      "push": "{option} settled above your strike: you kept the premium"
-    },
-    "assigned_bought": {
-      "text": "{duty} · {option}: {asset} settled at ${settled}, under your ${strike}. You agreed to buy {size} {asset} at ${strike}, which is ${owe} more than they are worth today · After the ${premium} premium: {net} · I have bought the {asset} for you, so you now own about {size} {asset} · The rest of your collateral is free cash in your Derive account.",
-      "push": "{option} settled under your strike: bought {size} {asset} for you"
-    },
-    "assigned_waiting": {
-      "text": "{duty} · {option}: {asset} settled at ${settled}, under your ${strike}. You agreed to buy {size} {asset} at ${strike}, which is ${owe} more than they are worth today · After the ${premium} premium: {net} · Buying the {asset} is waiting on your approval; until it goes through you hold the loss in cash, not the {asset} · The rest of your collateral is free cash in your Derive account.",
-      "push": "{option} settled under your strike: approve the {asset} buy"
-    },
-    "assigned_refused": {
-      "text": "{duty} · {option}: {asset} settled at ${settled}, under your ${strike}. You agreed to buy {size} {asset} at ${strike}, which is ${owe} more than they are worth today · After the ${premium} premium: {net} · I could not buy the {asset}, so you hold the loss in cash · The rest of your collateral is free cash in your Derive account.",
-      "push": "{option} settled under your strike: the {asset} buy failed"
-    },
-    "assigned_unknown": {
-      "text": "{duty} · {option}: {asset} settled at ${settled}, under your ${strike}. You agreed to buy {size} {asset} at ${strike}, which is ${owe} more than they are worth today · After the ${premium} premium: {net} · I am not certain whether the {asset} purchase went through; check before buying again · The rest of your collateral is free cash in your Derive account.",
-      "push": "{option} settled under your strike: check the {asset} buy"
-    },
-    "assigned_twin": {
-      "text": "{duty} · {option}: {asset} settled at ${settled}, under your ${strike}. You agreed to buy {size} {asset} at ${strike}, which is ${owe} more than they are worth today · After the ${premium} premium: {net} · Another duty ({other}) is set to buy the {asset} for this same put, so I left it to that one and bought nothing, rather than buy it twice · The rest of your collateral is free cash in your Derive account.",
-      "push": "{option} settled under your strike: another duty buys the {asset}"
-    },
-    "assigned_missing": {
-      "text": "{duty} · {option}: {asset} settled at ${settled}, under your ${strike}. You agreed to buy {size} {asset} at ${strike}, which is ${owe} more than they are worth today · After the ${premium} premium: {net} · Your put was missing from your Derive account at my last check before expiry, so I did not buy the {asset}; check your positions · The rest of your collateral is free cash in your Derive account.",
-      "push": "{option} settled under your strike: check your positions"
-    },
-    "closed_early": {
-      "text": "{duty} · {option}: it was bought back before expiry, so there is nothing left to watch or buy.",
-      "push": "{option}: bought back before expiry; nothing to buy"
-    },
-    "bad_settings": {
-      "text": "{duty} · This duty does nothing until its settings are fixed: {problem}.",
-      "push": "This duty's settings need fixing"
-    }
   }
 }

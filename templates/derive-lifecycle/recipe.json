@@ -50,6 +50,15 @@
         "type": "string",
         "minLength": 1,
         "description": "Full path of the derive-xyz skill's scripts folder: what `echo \"${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts\"` prints in the chat that files it (a duty's HOME is its run directory)."
+      },
+      "LANGUAGE": {
+        "type": "string",
+        "enum": [
+          "en",
+          "ko",
+          "zh"
+        ],
+        "description": "The language this duty speaks for good: the language of the chat it is filed in (en, ko or zh). Unset, it speaks the owner's app language."
       }
     }
   },
@@ -59,59 +68,5 @@
     "settling": "{count} expired, no price yet · check {next}",
     "none": "No options held · next check {next}",
     "unreadable": "Couldn't read the account · retry {next}"
-  },
-  "notes": {
-    "heads_up_bought_itm": {
-      "text": "{wallet} · {option}: {asset} is at ${spot}, so it is in the money: if it ends here it pays about ${pays} · It cost ${cost} · It settles in about {hours} hours.",
-      "push": "{option} settles in ~{hours} h: in the money, pays ~${pays}"
-    },
-    "heads_up_bought_otm": {
-      "text": "{wallet} · {option}: {asset} is at ${spot}, so it is out of the money: it pays nothing unless {asset} ends past ${strike} · It settles in about {hours} hours.",
-      "push": "{option} settles in ~{hours} h: out of the money"
-    },
-    "heads_up_put_above": {
-      "text": "{wallet} · {option}: {asset} is at ${spot}, above your ${strike}: if it ends there you keep the whole premium and your collateral is free again · It settles in about {hours} hours.",
-      "push": "{option} settles in ~{hours} h: {asset} ${spot}, above your strike"
-    },
-    "heads_up_put_under": {
-      "text": "{wallet} · {option}: {asset} is at ${spot}, under your ${strike}: if it ends there you pay the difference, about ${owe}, out of your collateral · It settles in about {hours} hours.",
-      "push": "{option} settles in ~{hours} h: {asset} ${spot}, under your strike"
-    },
-    "heads_up_call_under": {
-      "text": "{wallet} · {option}: {asset} is at ${spot}, under your ${strike}: if it ends there you keep the premium and your {asset} · It settles in about {hours} hours.",
-      "push": "{option} settles in ~{hours} h: {asset} ${spot}, under your strike"
-    },
-    "heads_up_call_above": {
-      "text": "{wallet} · {option}: {asset} is at ${spot}, above your ${strike}: if it ends there your {asset} is sold at ${strike} · It settles in about {hours} hours.",
-      "push": "{option} settles in ~{hours} h: {asset} ${spot}, above your strike"
-    },
-    "settled_bought_paid": {
-      "text": "{wallet} · {option}: {asset} settled at ${settled}, past your ${strike}: it paid ${paid} into your Derive account · Against the ${cost} it cost: {net}.",
-      "push": "{option} settled: paid you ${paid} · {net} overall"
-    },
-    "settled_bought_worthless": {
-      "text": "{wallet} · {option}: {asset} settled at ${settled}, short of your ${strike}: it expired worthless · You paid ${cost} for it.",
-      "push": "{option} settled: expired worthless · {net} overall"
-    },
-    "settled_put_kept": {
-      "text": "{wallet} · {option}: {asset} settled at ${settled}, above your ${strike}. Your ${collateral} of collateral is free cash in your Derive account again · You keep the ${cost} premium.",
-      "push": "{option} settled: you kept the premium · ${cost}"
-    },
-    "settled_put_assigned": {
-      "text": "{wallet} · {option}: {asset} settled at ${settled}, under your ${strike}. You agreed to buy {size} {asset} at ${strike}, which is ${owe} more than they are worth today · After the premium: {net} · Derive settles in cash, so you hold the loss in cash, not the {asset}; the rest of your collateral is free cash in your Derive account.",
-      "push": "{option} settled: you pay ${owe} · {net} overall"
-    },
-    "settled_call_kept": {
-      "text": "{wallet} · {option}: {asset} settled at ${settled}, under your ${strike}. You keep your {asset}; its collateral is free again in your Derive account · You keep the ${cost} premium.",
-      "push": "{option} settled: you kept your {asset} and the premium"
-    },
-    "settled_call_sold": {
-      "text": "{wallet} · {option}: {asset} settled at ${settled}, above your ${strike}. Your {size} {asset} was sold at ${strike}, giving up ${upside} of further upside · You keep the ${cost} premium.",
-      "push": "{option} settled: your {asset} was sold at ${strike}"
-    },
-    "no_settlement": {
-      "text": "{wallet} · {option}: it expired {hours} hours ago and Derive has not published a settlement price yet, so I will not guess. Nothing is lost and I am still watching.",
-      "push": "{option}: no settlement price yet; still watching"
-    }
   }
 }

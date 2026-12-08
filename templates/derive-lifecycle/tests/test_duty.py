@@ -13,6 +13,7 @@ per underlying and the settlements published so far.
 A test changes the world between runs and carries `fake.state` across them.
 """
 
+import ast
 import importlib.util
 import json
 import os
@@ -33,7 +34,16 @@ DERIVE_PY = "/skills/derive-xyz/scripts/derive.py"
 EXPIRY = 1793347200
 
 
-NOTES = json.loads((ROOT / "recipe.json").read_text())["notes"]
+def _words():
+    """duty.py's WORDS, read without running it."""
+    for node in ast.parse((ROOT / "duty.py").read_text()).body:
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "WORDS":
+            return ast.literal_eval(node.value)
+    raise AssertionError("duty.py has no WORDS")
+
+
+WORDS = _words()
+NOTES = WORDS["en"]
 SEPARATOR = " · "
 
 
@@ -160,6 +170,8 @@ class FakeBevo:
         self.statuses.append((next, values))
 
     def read(self, path, params=None):
+        if path == "/me":
+            return getattr(self.world, "me", None) or {}
         return self.world.read(path, params)
 
     def spawned(self, argv, **_kwargs):
@@ -276,7 +288,6 @@ class TheDayBefore(unittest.TestCase):
         self.assertEqual(fake.notes, ["ETH-20261030-2450-P: ETH is at $2,500, above your $2,450: if it ends there "
                                       "you keep the whole premium and your collateral is free again · It settles "
                                       "in about 20 hours."])
-        self.assertEqual(fake.named, ["heads_up_put_above"])
 
     def test_a_sold_put_under_its_strike(self):
         fake = run([EVE], World(derive=[put()], index={"ETH": 2400.0}))
@@ -389,19 +400,60 @@ class Settlement(unittest.TestCase):
         self.assertEqual(fake.pushes, ["ETH-20261030-2600-C settled: expired worthless"])
 
 
-class Translatable(unittest.TestCase):
-    """Every notice is a named note: its words are translated in the container, its values are not."""
 
-    def test_every_notice_is_named_and_every_name_is_used(self):
+class Languages(unittest.TestCase):
+    """Every note in en, ko and zh, from duty.py's own reviewed table: the same notes, the same
+    values, and a push that fits the lock screen."""
+
+    #: The longest values a note is filled with.
+    LONG = {"option": "BTC-20261231-100000-P", "asset": "BTC", "wallet": "weekly-btc-puts",
+            "duty": "weekly-btc-puts", "hours": 168, "size": "12.34", "done": "12.34",
+            "until": "23:59 UTC", "stopped_at": "23:59 UTC", "other": "weekly-btc-puts"}
+
+    def test_every_language_words_every_note_with_the_same_values(self):
+        names = lambda text: set(re.findall(r"\{(\w+)\}", text or ""))
+        for lang, notes in WORDS.items():
+            self.assertEqual(set(notes), set(NOTES), lang)
+            for name, note in notes.items():
+                for field in ("text", "push"):
+                    self.assertEqual(names(note.get(field)), names(NOTES[name].get(field)), (lang, name, field))
+
+    def test_a_push_fits_the_lock_screen_with_the_longest_values(self):
+        for lang, notes in WORDS.items():
+            for name, note in notes.items():
+                if note.get("push"):
+                    values = {k: self.LONG.get(k, "-$123,456.78") for k in re.findall(r"\{(\w+)\}", note["push"])}
+                    self.assertLessEqual(len(fill(note["push"], values)), 80, (lang, name))
+
+    def test_every_note_is_sent_and_only_through_the_table(self):
         source = (ROOT / "duty.py").read_text()
-        called = set(re.findall(r'bevo\.(?:notify|done)\("([a-z_]+)"', source))
-        self.assertEqual(called, set(NOTES))
-        self.assertNotRegex(source, r'bevo\.(?:notify|done)\((?!")')
+        self.assertEqual(set(re.findall(r'\btell(?:_done)?\("([a-z_]+)"', source)), set(NOTES))
+        self.assertEqual(re.findall(r"bevo\.(?:notify|done)\(", source), ["bevo.notify(", "bevo.done("])
 
-    def test_a_push_fits_the_lock_screen(self):
-        for name, note in NOTES.items():
-            self.assertLessEqual(len(note["push"]), 80, name)
+    def test_korean_as_filed(self):
+        fake = run([EVE], World(derive=[put()]), {"LANGUAGE": "ko"})
+        self.assertEqual(fake.notes, ["ETH-20261030-2450-P: ETH 가격 $2,500, 행사가 $2,450보다 높아요. 이대로 끝나면 "
+                                      "프리미엄을 전부 갖고 담보도 다시 풀려요 · 약 20시간 뒤 결제돼요."])
+        self.assertEqual(fake.pushes, ["ETH-20261030-2450-P 약 20시간 뒤 결제: ETH $2,500, 행사가 위"])
 
+    def test_chinese_from_the_app_language_when_none_was_filed(self):
+        world = World(derive=[put()])
+        world.me = {"user": {"locale": "zh-CN"}}
+        first = run([EARLY], world)
+        fake = Settlement.after(self, first, {("ETH", EXPIRY): 2350.0})
+        self.assertTrue(fake.notes[0].startswith("ETH-20261030-2450-P：ETH 结算价 $2,350，低于你的行权价 $2,450。"),
+                        fake.notes[0])
+        self.assertEqual(fake.pushes, ["ETH-20261030-2450-P 已结算：你需支付 $50.00 · 总计 -$29.50"])
+
+    def test_the_filed_language_beats_the_app_language(self):
+        world = World(derive=[put()])
+        world.me = {"user": {"locale": "ko-KR"}}
+        fake = run([EVE], world, {"LANGUAGE": "en"})
+        self.assertTrue(fake.notes[0].startswith("ETH-20261030-2450-P: ETH is at $2,500"), fake.notes)
+
+    def test_an_unreadable_app_language_is_english(self):
+        fake = run([EVE], World(derive=[put()]))
+        self.assertTrue(fake.notes[0].startswith("ETH-20261030-2450-P: ETH is at"), fake.notes)
 
 class PushLines(unittest.TestCase):
     """What the owner reads on the lock screen: the note's own words never ride a push."""

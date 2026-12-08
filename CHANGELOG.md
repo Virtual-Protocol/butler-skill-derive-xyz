@@ -73,11 +73,12 @@ and `ondoperps-xyz`.
   quote.
 - **`derive-lifecycle` is filed with the first trade's card**, in that turn, when no live one
   watches the account, so the heads-up and the outcome reach an owner who never asked for them.
-- **Every duty notice is a named note in the owner's language.** `derive-lifecycle`,
-  `derive-put-delivery` and `derive-order-manager` call `bevo.notify` / `bevo.done` with a
-  note's name and its values; the words live in each `recipe.json` `notes` and are translated
-  where the duty runs, while the values (the option's Derive name, prices, sizes, the duty's
-  own name) are not. Results are signed (`+$16.00`, `-$29.50`) rather than "up"/"down", and a
-  part whose value is unknown (a cost Derive did not report) is left out, not guessed.
-- **Every notice has a lock-screen line** that says what happened (`ETH-20261030-2450-P
+- **Every duty notice is in the language of the chat that filed it, from the skill's own
+  reviewed words.** Each template's `duty.py` carries its notes in en, ko and zh and takes a
+  `LANGUAGE` setting (the chat's; unset, the owner's app language); `recipe.json` has no `notes`,
+  so filing stores no wording and the Butler translates nothing. Values (the option's Derive
+  name, prices, sizes, the owner's labels) are never translated. Results are signed (`+$16.00`,
+  `-$29.50`), and a part whose value is unknown is left out, not guessed. The tests check every
+  language for the same notes and values, and every push against the lock screen.
+- **Every notice that is not a duty's last has a lock-screen line** that says what happened (`ETH-20261030-2450-P
   settled: you pay $50.00 · -$29.50 overall`), not the duty's name and "has an update".
