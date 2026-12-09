@@ -374,6 +374,49 @@ class Notices(unittest.TestCase):
             self.assertFalse(any(portfolio.FIGURE.search(line) for line in n["push"].values()), n["push"])
             self.assertTrue(all(0 < len(t) <= 1000 for t in n["text"].values()))
 
+    def test_a_put_five_days_out_gets_a_heads_up_only_under_preview(self):
+        now = self.EXPIRY - 5 * 86400
+        spots = {self.INSTRUMENT: 2800.0}
+        self.assertEqual(portfolio.notices_of(self.view(-0.5, 120), [], spots, now)[0], [])
+        notices, _ = portfolio.notices_of(self.view(-0.5, 120), [], spots, now, preview=True)
+        self.assertEqual([n["key"] for n in notices], ["preview:expiring:7:" + self.INSTRUMENT])
+        self.assertIn("under your $3,000", notices[0]["text"]["en"])
+
+    def test_preview_without_a_spot_sends_no_heads_up(self):
+        notices, _ = portfolio.notices_of(self.view(-0.5, 120), [], {}, self.EXPIRY - 5 * 86400, preview=True)
+        self.assertEqual(notices, [])
+
+    def test_preview_tells_unsettled_after_one_hour(self):
+        now = self.EXPIRY + 2 * 3600
+        self.assertEqual(portfolio.notices_of(self.view(1, 40), [], {}, now)[0], [])
+        notices, _ = portfolio.notices_of(self.view(1, 40), [], {}, now, preview=True)
+        self.assertEqual([n["key"] for n in notices], ["preview:unsettled:7:" + self.INSTRUMENT])
+        self.assertEqual(portfolio.notices_of(self.view(1, 40), [], {}, self.EXPIRY + 1800, preview=True)[0], [])
+
+    def test_preview_settled_notice_is_the_real_one_with_a_preview_key(self):
+        now = self.EXPIRY + 3600
+        row = self.settled(-0.5, 2600.0, -150.0)
+        real, _ = portfolio.notices_of({"accounts": []}, [row], {}, now)
+        shown, _ = portfolio.notices_of({"accounts": []}, [row], {}, now, preview=True)
+        self.assertEqual(shown[0]["key"], "preview:" + real[0]["key"])
+        self.assertEqual({k: v for k, v in shown[0].items() if k != "key"},
+                         {k: v for k, v in real[0].items() if k != "key"})
+
+    def test_preview_reads_at_most_ten_tickers_nearest_first(self):
+        rows = ["ETH-202612%02d-3000-P" % day for day in range(25, 13, -1)]
+        asked = []
+        view = {"accounts": [{"subaccountId": 7, "positions": [
+            {"instrument": n, "size": -1, "costUsd": 10.0} for n in rows]}]}
+        now = min(portfolio.record(n, -1, 10.0)["expiry"] for n in rows) - 3600
+        with mock.patch.object(portfolio.market, "ticker", lambda n: asked.append(n) or {"index": "2800"}), \
+                mock.patch.object(portfolio.account, "derive_settlements", lambda a, t: []):
+            _, spots = portfolio.venue_inputs(WALLET, view, now, preview=True)
+            self.assertEqual(len(asked), 10)
+            self.assertEqual(asked, sorted(asked, key=lambda n: portfolio.record(n, -1, 10.0)["expiry"]))
+            asked.clear()
+            portfolio.venue_inputs(WALLET, view, now)
+            self.assertEqual(asked, ["ETH-20261214-3000-P"])
+
     def test_every_language_has_every_wording(self):
         self.assertEqual({lang: set(words) for lang, words in portfolio.WORDS.items()}["ko"],
                          set(portfolio.WORDS["en"]))

@@ -98,7 +98,7 @@ class Build(unittest.TestCase):
         saved = make_duty.read(answer["saved"])
         template = make_duty.read(make_duty.PROGRAM)
         before, after = make_duty.RULE.split(template)
-        before = re.sub(r"WEEKS = int\(P\.get\(\"WEEKS\"\) or 0\)[^\n]*", "WEEKS = 0", before)
+        before = re.sub(r"ROLLS = int\(P\.get\(\"ROLLS\"\) or 0\)[^\n]*", "ROLLS = 0", before)
         self.assertTrue(saved.startswith(before))
         self.assertTrue(saved.endswith(after))
         self.assertIn('STRIKE = float(P["STRIKE"])', saved)
@@ -203,6 +203,7 @@ class PutIncomePreset(unittest.TestCase):
         import ast
         args, _ = self.limits()
         for own in (("--risk", "conservative"), ("--risk", "aggressive"),
+                    ("--risk", "conservative", "--roll", "daily"), ("--risk", "aggressive", "--roll", "monthly"),
                     ("--risk", "aggressive", "--min-below-pct", "7", "--max-delta", "0.2", "--min-apr-pct", "12")):
             code, answer, err = self.run_it(*own, *args)
             self.assertEqual(code, 0, err)
@@ -227,14 +228,15 @@ class PutIncomePreset(unittest.TestCase):
             params = json.loads(duty["params"])
             self.assertEqual({k: params[k] for k in ("STRATEGY", "RISK", "MIN_BELOW_PCT", "MAX_DELTA", "MIN_APR_PCT",
                                                      "REPORTS_OWN_POSITIONS", "WITHDRAW_ON_FINISH", "UNDERLYING",
-                                                     "END_AT", "MAX_LOSS_USD", "WALLET_LABEL", "WEEKS")},
+                                                     "END_AT", "MAX_LOSS_USD", "WALLET_LABEL", "ROLL", "ROLLS")},
                              {"STRATEGY": "put-income", "RISK": risk, "MIN_BELOW_PCT": table["min_below_pct"],
                               "MAX_DELTA": table["max_delta"], "MIN_APR_PCT": table["min_apr_pct"],
                               "REPORTS_OWN_POSITIONS": True, "WITHDRAW_ON_FINISH": True, "UNDERLYING": "ETH",
                               "END_AT": epoch, "MAX_LOSS_USD": 500.0, "WALLET_LABEL": "eth-put-income",
-                              "WEEKS": 13})
+                              "ROLL": "weekly", "ROLLS": 13})
             self.assertNotIn("TIMES", params)
-            self.assertEqual(duty["spendBasis"], {"perTrade": "NEED_USD", "times": "WEEKS"})
+            self.assertNotIn("WEEKS", params)
+            self.assertEqual(duty["spendBasis"], {"perTrade": "NEED_USD", "times": "ROLLS"})
             self.assertEqual(duty["triggers"], [{"kind": "timer", "intervalSeconds": 300}])
             with open(os.path.join(SCRIPTS, "..", "SKILL.md"), encoding="utf-8") as f:
                 version = re.search(r"^version:\s*(\S+)", f.read(), re.M).group(1)
@@ -242,7 +244,10 @@ class PutIncomePreset(unittest.TestCase):
             self.assertEqual(json.loads(duty["statusTemplate"]), make_duty.STATUS)
             saved = make_duty.read(answer["saved"])
             self.assertIn("def observe():", saved)
-            self.assertIn('WEEKS = int(P["WEEKS"])', saved)
+            self.assertIn('ROLLS = int(P["ROLLS"])', saved)
+            self.assertIn('ROLL = str(P["ROLL"])', saved)
+            self.assertIn('"--roll", ROLL', saved)
+            self.assertNotIn('"--tenor"', saved)
             self.assertIn("TIMES = 0\n", saved)
             self.assertIn('"--otm-pct", "%g" % BELOW, "--max-delta", "%g" % ODDS', saved)
             self.assertNotIn("NotImplementedError", saved)
@@ -268,15 +273,55 @@ class PutIncomePreset(unittest.TestCase):
         code, _, err = self.run_it("--min-below-pct", "7", *args)
         self.assertEqual((code, "needs --risk" in err), (2, True), err)
 
-    def test_its_weeks_run_to_the_end_date_and_times_is_ignored(self):
+    def test_its_rolls_run_to_the_end_date_and_times_is_ignored(self):
         args, _ = self.limits()
         _, answer, _ = self.run_it("--risk", "aggressive", *args)
-        self.assertEqual(json.loads(answer["duty_create"]["params"])["WEEKS"], 13)
+        self.assertEqual(json.loads(answer["duty_create"]["params"])["ROLLS"], 13)
         _, answer, _ = self.run_it("--risk", "aggressive", "--times", "3", *args)
         params = json.loads(answer["duty_create"]["params"])
-        self.assertEqual(params["WEEKS"], 13)
+        self.assertEqual(params["ROLLS"], 13)
         self.assertNotIn("TIMES", params)
         self.assertNotIn("untilDone", answer["duty_create"]["triggers"][0])
+
+    def test_the_roll_sets_the_rolls_to_the_end_date_and_is_pinned(self):
+        args, _ = self.limits()
+        for roll, rolls in (("daily", 90), ("weekly", 13), ("monthly", 4)):
+            code, answer, err = self.run_it("--risk", "conservative", "--roll", roll, *args)
+            self.assertEqual(code, 0, err)
+            params = json.loads(answer["duty_create"]["params"])
+            self.assertEqual((params["ROLL"], params["ROLLS"], params["RISK"]), (roll, rolls, "conservative"))
+            self.assertEqual(answer["duty_create"]["spendBasis"], {"perTrade": "NEED_USD", "times": "ROLLS"})
+            saved = make_duty.read(answer["saved"])
+            self.assertIn('ROLLS = int(P["ROLLS"])', saved)
+            self.assertIn('"--roll", ROLL', saved)
+        code, answer, _ = self.run_it("--risk", "aggressive", *args)
+        self.assertEqual(json.loads(answer["duty_create"]["params"])["ROLL"], "weekly")
+
+    def test_a_roll_never_makes_the_version_custom(self):
+        args, _ = self.limits()
+        code, answer, err = self.run_it("--risk", "aggressive", "--roll", "daily", *args)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(answer["duty_create"]["params"])["RISK"], "aggressive")
+
+    def test_roll_refusals(self):
+        args, _ = self.limits()
+        code, _, err = self.run_it("--roll", "daily", *args)
+        self.assertEqual((code, "needs --risk" in err), (2, True), err)
+        for roll in ("quarterly", "hourly"):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stop:
+                self.run_it("--risk", "aggressive", "--roll", roll, *args)
+            self.assertEqual(stop.exception.code, 2)
+        for reserved in ("ROLL=daily", "ROLLS=5"):
+            code, _, err = self.run_it("--risk", "aggressive", *args, "--param", reserved)
+            self.assertEqual((code, "set by this script" in err), (2, True), reserved)
+        rule = os.path.join(self.home.name, "rule.py")
+        with open(rule, "w", encoding="utf-8") as f:
+            f.write(RULE)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = make_duty.main(["--name", "ETH puts", "--spec", "x", "--set-aside", "1000", "--need", "750",
+                                   "--rule", rule, "--wallet-label", "w", "--param", "STRIKE=1500", "--roll", "daily"])
+        self.assertEqual((code, "--preset put-income only" in err.getvalue()), (2, True))
 
     def test_refusals(self):
         args, _ = self.limits()
@@ -1013,7 +1058,8 @@ def offer(n, strike=1100, size=4.54, apr=22.0):
 
 FILL = {"filled_size": 4.54, "net_usd": 39.21, "premium_usd": 41.77, "fee_usd": 2.56, "platform_fee_usd": 0.0,
         "venue_fee_usd": 2.56}
-PI = {"UNDERLYING": "ETH", "ALLOCATION_USD": 5000, "NEED_USD": 150, "WEEKS": 13, "WITHDRAW_ON_FINISH": True,
+PI = {"UNDERLYING": "ETH", "ALLOCATION_USD": 5000, "NEED_USD": 150, "ROLL": "weekly", "ROLLS": 13,
+      "WITHDRAW_ON_FINISH": True,
       "WALLET_LABEL": "eth-puts", "MAX_LOSS_USD": 500, "STRATEGY": "put-income", "RISK": "conservative",
       "MIN_BELOW_PCT": 10, "MAX_DELTA": 0.1, "MIN_APR_PCT": 8, "REPORTS_OWN_POSITIONS": True,
       "SKILL_VERSION": "0.1.0"}
@@ -1045,7 +1091,7 @@ class PutIncome(unittest.TestCase):
         self.assertEqual(kinds(commands), ["deposit", "open"])
         self.assertEqual(commands[1], "derive.py open --instrument %s --size 4.54 --min-premium 37 "
                                       "--max-collateral 4994 --idempotency-key trade:svc:0:0" % option(0))
-        self.assertIn("--collateral 5049.00 --tenor weekly --otm-pct 10 --max-delta 0.1", world["quotes"][0])
+        self.assertIn("--collateral 5049.00 --roll weekly --otm-pct 10 --max-delta 0.1", world["quotes"][0])
         self.assertEqual(notes[:2], [
             "Derive ETH puts · Conservative: $5,049 is on Derive. Selling the first put now.",
             "Week 1: sold 4.54 ETH $1,100 put, expiring Fri 4 Dec 08:00 UTC, for $39.21 after $2.56 in fees "
@@ -1108,7 +1154,7 @@ class PutIncome(unittest.TestCase):
     def test_put_income_never_stops_on_a_count_of_trades(self):
         world = {"t0": friday(0) - 6 * 86400, "free": 5000, "cash": 0, "quote": offer(0), "fates": ["executed"],
                  "answers": {"open": FILL}, "state0": {**FUNDED, "ready": True, "done": 20}}
-        notes, _, commands = put_income(world, 3, WEEKS=13)
+        notes, _, commands = put_income(world, 3, ROLLS=13)
         self.assertEqual(len(opens(commands)), 1)
         self.assertNotIn("DONE", notes)
         self.assertNotIn("trade(s) made", " ".join(notes))
@@ -1267,7 +1313,7 @@ class PutIncome(unittest.TestCase):
     def test_every_status_state_has_a_line_and_the_new_ones_fit_the_board(self):
         program = make_duty.read(make_duty.PROGRAM)
         self.assertEqual(set(re.findall(r'bevo\.status\("(\w+)"', program)), set(make_duty.STATUS))
-        holding = make_duty.STATUS["holding"].format(week=13, weeks=13, put="$100,000 put 25 Dec", pnl="-$12,345")
+        holding = make_duty.STATUS["holding"].format(count="Day 365", put="$100,000 put 25 Dec", pnl="-$12,345")
         waiting = make_duty.STATUS["on_hold"].format(why="no tradeable quote", retry="08:25")
         self.assertEqual(waiting, "On hold: no tradeable quote · retry 08:25")
         for line in (holding, waiting, make_duty.STATUS["holding"], make_duty.STATUS["on_hold"]):
@@ -1286,9 +1332,91 @@ class PutIncome(unittest.TestCase):
                  "positions": [short(0, pnl=-12.4)], "state0": seeded(0), "fates": []}
         _, statuses, _ = put_income(world, 2)
         self.assertEqual(statuses, ["holding", "holding"])
-        self.assertEqual((world["values"][0]["week"], world["values"][0]["weeks"]), (1, 13))
-        self.assertEqual(make_duty.STATUS["holding"], "Wk {week} of {weeks} · {put} · {pnl}")
-        self.assertEqual(make_duty.STATUS["holding"], "Wk {week} of {weeks} · {put} · {pnl}")
+        self.assertEqual(world["values"][0]["count"], "Wk 1 of 13")
+        self.assertEqual(make_duty.STATUS["holding"], "{count} · {put} · {pnl}")
+
+    def daily_world(self, **more):
+        return {"t0": friday(0) - 6 * 86400, "free": None, "cash": 5100, "quote": offer(0), "fates": ["executed"],
+                "answers": {"open": FILL}, **more}
+
+    def test_a_daily_roll_quotes_on_it_and_words_each_note_by_the_day(self):
+        world = self.daily_world(script={4: {"positions": [short(0)], "free": 54, "locked": 4994}})
+        notes, statuses, commands = put_income(world, 8, ROLL="daily", ROLLS=90)
+        self.assertIn("--collateral 5049.00 --roll daily --otm-pct 10 --max-delta 0.1", world["quotes"][0])
+        self.assertTrue(notes[1].startswith("Day 1: sold 4.54 ETH $1,100 put, expiring Fri 4 Dec 08:00 UTC"), notes[1])
+        self.assertEqual(next(v["count"] for v in world["values"] if "count" in v), "Day 1 of 90")
+
+    def test_a_daily_put_kept_or_assigned_and_a_daily_hold_say_day_and_today(self):
+        world = {"t0": friday(0) + 600, "free": 4821, "cash": 0, "locked": 0, "positions": [], "state0": seeded(0),
+                 "settle": {option(0): "1480"}, "quote": offer(1), "fates": []}
+        notes, _, _ = put_income(world, 2, ROLL="daily", ROLLS=90)
+        self.assertIn("Day 1: ETH settled at $1,480, above your $1,100 put. You kept $39.21. So far: +$39.21 on "
+                      "$5,000 (1 of 1 days kept). The next put sells in about 10 minutes.", notes)
+        world = {"t0": friday(0) + 600, "free": 4821, "cash": 0, "locked": 0, "positions": [], "state0": seeded(0),
+                 "settle": {option(0): "1050"}, "quote": offer(1), "fates": []}
+        notes, _, _ = put_income(world, 2, ROLL="daily", ROLLS=90)
+        self.assertIn("Day 1: ETH settled at $1,050, under your $1,100 put. You paid $227 in cash (4.54 ETH x $50); "
+                      "after the $39.21 premium, today's put is -$187.79. So far: -$187.79. Derive settles in cash: "
+                      "you hold USDC, not ETH. Loss limit $500; the next put sells with $4,812.21.", notes)
+        held = {"t0": friday(0) - 6 * 86400, "free": 5000, "cash": 0, "quote": offer(0, apr=6.0),
+                "state0": {**FUNDED, "ready": True}, "fates": []}
+        notes, _, _ = put_income(held, 2, ROLL="daily", ROLLS=90)
+        self.assertEqual(notes, ["Today's put is on hold: the rule's put pays 6% a year, under the 8% floor. "
+                                 "Nothing is locked; I keep checking and sell when it pays more."])
+
+    def test_a_monthly_roll_words_each_note_by_the_month(self):
+        world = self.daily_world(script={4: {"positions": [short(0)], "free": 54, "locked": 4994}})
+        notes, _, _ = put_income(world, 8, ROLL="monthly", ROLLS=4)
+        self.assertIn("--roll monthly", world["quotes"][0])
+        self.assertTrue(notes[1].startswith("Month 1: sold 4.54 ETH"), notes[1])
+        self.assertEqual(next(v["count"] for v in world["values"] if "count" in v), "Mo 1 of 4")
+        done = {"t0": friday(0) + 600, "free": 4821, "cash": 0, "locked": 0, "positions": [], "state0": seeded(0),
+                "settle": {option(0): "1480"}, "quote": offer(1), "fates": []}
+        notes, _, _ = put_income(done, 2, ROLL="monthly", ROLLS=4)
+        self.assertIn("Month 1: ETH settled at $1,480, above your $1,100 put. You kept $39.21. So far: +$39.21 on "
+                      "$5,000 (1 of 1 months kept).", notes[0])
+        held = {"t0": friday(0) - 6 * 86400, "free": 5000, "cash": 0, "quote": offer(0, apr=6.0),
+                "state0": {**FUNDED, "ready": True}, "fates": []}
+        notes, _, _ = put_income(held, 1, ROLL="monthly", ROLLS=4)
+        self.assertTrue(notes[0].startswith("This month's put is on hold: "), notes[0])
+
+    def test_a_long_run_keeps_the_board_line_short(self):
+        world = {"t0": friday(0) - 3 * 86400, "free": 54, "cash": 0, "locked": 4994,
+                 "positions": [short(0, pnl=-12.4)], "state0": {**seeded(0), "done": 365}, "fates": []}
+        put_income(world, 1, ROLL="daily", ROLLS=365)
+        self.assertEqual(world["values"][0]["count"], "Day 365")
+        line = make_duty.STATUS["holding"].format(**world["values"][0])
+        self.assertLessEqual(len(line), 46, line)
+        worst = make_duty.STATUS["holding"].format(count="Day 99 of 99", put="$100,000 put 25 Dec", pnl="-$12,345")
+        self.assertLessEqual(len(worst), 46, worst)
+
+    def test_the_yearly_pace_waits_for_the_rolls_the_period_needs(self):
+        def wrap(kept, roll):
+            book = {"open": {}, "done": [], "premium": 200.0, "fees": 12.0, "paid": 0.0, "bought": 0.0, "kept": kept,
+                    "owed": 0, "closed": 0, "since": friday(0) - 28 * 86400}
+            world = {"t0": friday(0), "free": 5200, "cash": 0, "fates": ["executed"], "state0": {
+                **FUNDED, "ready": True, "pi": book}}
+            return put_income(world, 40, STOP=True, ROLL=roll, ROLLS=10)[0][-2]
+        self.assertNotIn("a year", wrap(4, "daily"))
+        self.assertTrue(wrap(4, "daily").startswith("4 days: 4 kept"))
+        self.assertIn("a year at that pace", wrap(28, "daily"))
+        self.assertTrue(wrap(28, "daily").startswith("28 days: 28 kept"))
+        self.assertNotIn("a year", wrap(1, "monthly"))
+        self.assertTrue(wrap(1, "monthly").startswith("1 month: 1 kept"))
+        self.assertIn("a year at that pace", wrap(2, "monthly"))
+        self.assertTrue(wrap(2, "monthly").startswith("2 months: 2 kept"))
+
+    def test_closing_early_pauses_until_the_next_window_by_roll(self):
+        def close(roll):
+            world = {"t0": friday(0) - 3 * 86400, "free": 54, "cash": 0, "locked": 4994,
+                     "positions": [short(0)], "state0": seeded(0), "fates": ["executed"],
+                     "answers": {"close": {"total_cost_usd": 19.5}}}
+            notes, _, _ = put_income(world, 2, ROLL=roll, ROLLS=13, CLOSE_INSTRUMENT=option(0), CLOSE_MAX_COST=20)
+            return next(n for n in notes if n.startswith("Bought back"))
+        tail = " No new put until %s 08:20 UTC unless you stop me."
+        self.assertTrue(close("weekly").endswith(tail % "Friday"))
+        self.assertTrue(close("monthly").endswith(tail % "Friday"))
+        self.assertTrue(close("daily").endswith(tail % "Tuesday"))
 
     def test_its_rule_never_sends_a_note_or_a_status_itself(self):
         for banned in ("bevo.notify", "bevo.status", "bevo.done", "main wallet", "guaranteed", "low risk"):

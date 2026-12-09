@@ -19,7 +19,17 @@ NAME = P["NAME"]
 ALLOCATION = float(P["ALLOCATION_USD"])
 NEED = float(P["NEED_USD"])
 TIMES = int(P.get("TIMES", 1))
-WEEKS = int(P.get("WEEKS") or 0)  # put income: the weeks asked for, wording only; it never stops on a count
+ROLLS = int(P.get("ROLLS") or 0)
+ROLL = str(P.get("ROLL") or "")
+ROLL_WORDS = {
+    "daily": {"unit": "Day", "units": "days", "short": "Day", "this": "today's put", "this_put": "Today's put",
+              "pace_after": 28},
+    "weekly": {"unit": "Week", "units": "weeks", "short": "Wk", "this": "this week", "this_put": "This week's put",
+               "pace_after": 4},
+    "monthly": {"unit": "Month", "units": "months", "short": "Mo", "this": "this month",
+                "this_put": "This month's put", "pace_after": 2},
+}
+WORDS = ROLL_WORDS.get(ROLL, ROLL_WORDS["weekly"])
 DERIVE_PY = P["DERIVE_PY"]
 END_AT = float(P.get("END_AT") or 0)  # an epoch: no new trade from then on
 MAX_LOSS = float(P.get("MAX_LOSS_USD") or 0)  # no new trade once this much of ALLOCATION is gone
@@ -264,7 +274,8 @@ def holding_status():
     month = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")[moment.tm_mon - 1]
     pnl = row.get("pnlUsd")
     result = "mark unread" if pnl is None else ("+" if pnl >= 0 else "-") + f"${abs(pnl):,.0f}"
-    return {"week": S.get("done", 0), "weeks": WEEKS, "put": f"${float(row.get('strike') or 0):,.0f} put {moment.tm_mday} {month}",
+    count = f"{WORDS['short']} {S.get('done', 0)} of {ROLLS}" if ROLLS <= 99 else f"{WORDS['short']} {S.get('done', 0)}"
+    return {"count": count, "put": f"${float(row.get('strike') or 0):,.0f} put {moment.tm_mday} {month}",
             "pnl": result}
 
 
@@ -338,7 +349,7 @@ def follow_up():
     S.pop("hold", None)
     S["done"], S["traded_at"] = S.get("done", 0) + 1, time.time()  # a rule reads traded_at
     if fate == "done":
-        count = f"Week {S['done']} of {WEEKS}" if WEEKS else f"Trade {S['done']} of {TIMES}"
+        count = f"{WORDS['unit']} {S['done']} of {ROLLS}" if ROLLS else f"Trade {S['done']} of {TIMES}"
         text = run_hook("receipt", sent, answer) or f"{NAME}: done, {line}. {count}."
         bevo.notify(text, push=f"{NAME}: filled")
     else:
@@ -353,7 +364,7 @@ def stop_reason():
         return "you stopped it"
     if END_AT and tick.reached(END_AT):
         return "it reached its end date"
-    if not WEEKS and S.get("done", 0) >= TIMES:
+    if not ROLLS and S.get("done", 0) >= TIMES:
         return f"all {TIMES} trade(s) made"
     return None
 

@@ -3,6 +3,7 @@ waive, only the venue's own limits refuse outright, and every Derive quote carri
 Virtuals platform fee the skill sets (derive.py PLATFORM_FEE_RATE).
 """
 import contextlib
+import datetime
 import io
 import json
 import pathlib
@@ -240,7 +241,7 @@ class StrategyRiskTest(unittest.TestCase):
             self.assertEqual(code, 0, err)
             self.assertEqual(q["instrument"], "ETH-20261218-%d-P" % strike)
             self.assertEqual(q["strategy"], {
-                "name": "put-income", "risk": risk, "based_on": risk, "tenor": "weekly",
+                "name": "put-income", "risk": risk, "based_on": risk, "tenor": "weekly", "roll": "weekly",
                 "min_below_pct": h.STRATEGIES[risk]["min_below_pct"],
                 "max_delta": h.STRATEGIES[risk]["max_delta"],
                 "min_apr_pct": h.STRATEGIES[risk]["min_apr_pct"], "below_floor": False})
@@ -284,7 +285,7 @@ class StrategyRiskTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(q["instrument"], "ETH-20261218-1350-P")
         self.assertEqual(q["strategy"], {
-            "name": "put-income", "risk": "custom", "based_on": "aggressive", "tenor": "weekly",
+            "name": "put-income", "risk": "custom", "based_on": "aggressive", "tenor": "weekly", "roll": "weekly",
             "min_below_pct": 7, "max_delta": 0.30, "min_apr_pct": 15, "below_floor": False})
         code, q, err = run_cli(h, *PUT_ARGS, "--risk", "conservative", "--max-delta", "0.2",
                                "--min-apr-pct", "12")
@@ -332,6 +333,118 @@ class StrategyRiskTest(unittest.TestCase):
         code, m, err = run_cli(h, "minimum", "--underlying", "ETH", "--risk", "aggressive", "--min-below-pct", "7")
         self.assertEqual(code, 0, err)
         self.assertEqual(m["strike"], 1350)
+
+
+def at(year, month, day, hour=8, minute=0):
+    return int(datetime.datetime(year, month, day, hour, minute, tzinfo=datetime.timezone.utc).timestamp())
+
+
+def listed(*expiries):
+    return [{"option_details": {"expiry": e}} for e in expiries]
+
+
+class RollExpiryTest(unittest.TestCase):
+    def setUp(self):
+        self.q = helper("quote")
+        self.fridays = listed(at(2026, 12, 11), at(2026, 12, 18), at(2026, 12, 25), at(2027, 1, 1), at(2027, 1, 8))
+        self.days = listed(*[at(2026, 12, d) for d in range(10, 20)])
+
+    def test_weekly_on_a_wednesday_takes_the_friday_after_next(self):
+        now = at(2026, 12, 9, 12)
+        self.assertEqual(self.q.pick_expiry(self.fridays, "weekly", now, roll="weekly"), at(2026, 12, 18))
+        self.assertEqual(self.q.pick_expiry(self.fridays, "weekly", now), at(2026, 12, 18))
+
+    def test_daily_at_the_sale_time_takes_tomorrow(self):
+        self.assertEqual(self.q.pick_expiry(self.days, "weekly", at(2026, 12, 9, 8, 20), roll="daily"),
+                         at(2026, 12, 10))
+
+    def test_daily_after_eight_in_the_evening_skips_tomorrow(self):
+        self.assertEqual(self.q.pick_expiry(self.days, "weekly", at(2026, 12, 9, 21), roll="daily"),
+                         at(2026, 12, 11))
+        self.assertEqual(self.q.pick_expiry(self.days, "weekly", at(2026, 12, 9, 19), roll="daily"),
+                         at(2026, 12, 10))
+        self.assertEqual(self.q.pick_expiry(self.days, "weekly", at(2026, 12, 9, 20), roll="daily"),
+                         at(2026, 12, 10))
+
+    def test_monthly_takes_the_friday_nearest_28_days_out(self):
+        self.assertEqual(self.q.pick_expiry(self.fridays, "weekly", at(2026, 12, 9, 12), roll="monthly"),
+                         at(2027, 1, 8))
+
+    def test_a_roll_with_no_expiry_far_enough_out_is_refused(self):
+        with self.assertRaisesRegex(self.q.VenueError, "no expiry at least 12 hours out"):
+            self.q.pick_expiry(listed(at(2026, 12, 10)), "weekly", at(2026, 12, 9, 22), roll="daily")
+        with self.assertRaisesRegex(self.q.VenueError, "no expiry at least 24 hours out"):
+            self.q.pick_expiry(listed(at(2026, 12, 10)), "weekly", at(2026, 12, 9, 12), roll="weekly")
+
+    def test_the_tenor_path_is_unchanged_without_a_roll(self):
+        now = at(2026, 12, 9, 12)
+        self.assertEqual(self.q.pick_expiry(self.fridays, "monthly", now), at(2027, 1, 1))
+        self.assertEqual(self.q.pick_expiry(self.days, "weekly", at(2026, 12, 9, 21)), at(2026, 12, 19))
+        self.assertEqual(self.q.pick_expiry(self.days, "weekly", now, on="2026-12-12"), at(2026, 12, 12))
+
+    def test_the_rule_defaults_to_the_versions_tenor_and_keeps_its_name_on_any_roll(self):
+        h = self.q
+        self.assertEqual(h.put_income_rule("conservative")["roll"], "weekly")
+        for roll in ("daily", "weekly", "monthly"):
+            rule = h.put_income_rule("aggressive", roll=roll)
+            self.assertEqual((rule["roll"], rule["risk"], rule["tenor"]), (roll, "aggressive", "weekly"))
+        with self.assertRaisesRegex(ValueError, "daily, weekly or monthly"):
+            h.put_income_rule("conservative", roll="quarterly")
+
+
+class RollCliTest(unittest.TestCase):
+    def setUp(self):
+        self.h = risk_helper(30)
+        self.asked = []
+        load = self.h.load_chain
+        self.h.load_chain = lambda *a, **k: self.asked.append(a) or load(*a, **k)
+
+    def test_risk_with_a_roll_quotes_on_it_and_keeps_the_version(self):
+        code, q, err = run_cli(self.h, *PUT_ARGS, "--risk", "conservative", "--roll", "daily")
+        self.assertEqual(code, 0, err)
+        self.assertEqual((q["strategy"]["roll"], q["strategy"]["risk"], q["strategy"]["tenor"]),
+                         ("daily", "conservative", "weekly"))
+        self.assertEqual(self.asked[0][5], "daily")
+
+    def test_risk_alone_rolls_weekly(self):
+        code, q, err = run_cli(self.h, *PUT_ARGS, "--risk", "aggressive")
+        self.assertEqual(code, 0, err)
+        self.assertEqual((q["strategy"]["roll"], self.asked[0][5]), ("weekly", "weekly"))
+
+    def test_a_roll_alone_goes_with_the_dutys_own_flags(self):
+        code, q, err = run_cli(self.h, *PUT_ARGS, "--roll", "monthly", "--otm-pct", "10", "--max-delta", "0.1")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("strategy", q)
+        self.assertEqual(self.asked[0][5], "monthly")
+
+    def test_minimum_takes_a_roll(self):
+        code, m, err = run_cli(self.h, "minimum", "--underlying", "ETH", "--roll", "daily")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.asked[0][5], "daily")
+        code, m, err = run_cli(self.h, "minimum", "--underlying", "ETH", "--risk", "conservative", "--roll", "monthly")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.asked[1][5], "monthly")
+
+    def test_a_roll_is_refused_with_a_tenor_or_an_expiry(self):
+        for head in (PUT_ARGS, ("minimum", "--underlying", "ETH")):
+            for flag in (("--tenor", "weekly"), ("--expiry", "2026-12-18")):
+                code, _, err = run_cli(self.h, *head, "--roll", "daily", *flag)
+                self.assertEqual(code, 2, (head[0], flag))
+                self.assertIn("--roll", err)
+                self.assertIn(flag[0], err)
+
+    def test_a_roll_is_refused_unless_it_sells_a_cash_secured_put(self):
+        for argv in (("quote", "--side", "buy", "--product", "put", "--underlying", "ETH", "--size", "1"),
+                     ("quote", "--product", "covered_call", "--underlying", "ETH", "--collateral", "5000"),
+                     ("quote", "--side", "close", "--instrument", "ETH-20261218-1100-P", "--size", "1")):
+            code, _, err = run_cli(self.h, *argv, "--roll", "daily")
+            self.assertEqual(code, 2, argv)
+            self.assertIn("--roll", err)
+
+    def test_a_quarterly_roll_is_not_a_choice(self):
+        code, _, err = run_cli(self.h, *PUT_ARGS, "--roll", "quarterly")
+        self.assertEqual(code, 2)
+        self.assertIn("--roll", err)
 
 
 SCRIPT = pathlib.Path(__file__).resolve().parent.parent / "scripts" / "quote.py"

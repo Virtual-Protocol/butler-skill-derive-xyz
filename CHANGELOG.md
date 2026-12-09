@@ -13,6 +13,15 @@ and `ondoperps-xyz`.
   `REPORTS_OWN_POSITIONS` (renamed from `REPORTS_OWN_OPTIONS`) or `REPORTS_POSITIONS` (new, on
   `derive-put-delivery`, replacing its `EXCEPT` in `derive-lifecycle`) silences them. SKILL.md
   step 7 is gone and the steps after it are renumbered.
+- **A staging notice preview.** With `BEVO_NOTICE_PREVIEW=1` in its environment (set by the
+  Butler only on a staging chat-asked sync) `scripts/portfolio.py` returns a notice for every
+  unexpired option held, the no-settlement note after one hour, and every key prefixed `preview:`.
+  Without it nothing changes.
+- **The put-income roll is the owner's to name**: `--roll daily|weekly|monthly` on `quote`,
+  `minimum` and `make_duty.py` (`ROLL_PERIODS` in `quote.py`: nearest to 1, 9 or 28 days out, at
+  least 12, 24 or 24 hours away), weekly when unnamed, never `custom`. A duty carries `ROLL` and
+  `ROLLS` (the rolls to `--end-at`, wording only), replacing `WEEKS`; its status line is
+  `{count} · {put} · {pnl}`. Weekly duties read exactly as before.
 - **One entry point.** `scripts/derive.py <command>`: the reads (`chain`, `screen`,
   `minimum`, `quote`, `ticker`, `settlement`, `account`), `setup`, `deposit`, `open`,
   `buy`, `close`, `cancel`, `orders` and `withdraw`. No `--venue`.

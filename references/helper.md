@@ -157,9 +157,14 @@ delta is 0.15 or less and that has a bid; none fits, it is refused saying so.
 out with it. The owner's own limits go with it as `--min-below-pct`, `--max-delta` and
 `--min-apr-pct` (also on `minimum`), each refused outside `OWN_LIMITS`. The quote then carries a
 `strategy` block: `name` (`put-income`), `risk` (`custom` when an own limit differs from the
-version's), `based_on` (the version), `tenor`, `min_below_pct`, `max_delta`,
+version's), `based_on` (the version), `tenor`, `roll`, `min_below_pct`, `max_delta`,
 `min_apr_pct` (the yearly premium floor) and `below_floor` (true when `apr_pct` is under that floor,
 so a duty on this version would not sell it).
+
+`--roll daily|weekly|monthly` (sell `cash_secured_put` and `minimum` only; with `--risk` or alone with
+`--otm-pct` and `--max-delta`; never with `--tenor` or `--expiry`) picks the expiry by the roll in place
+of the tenor: the nearest to 1, 9 or 28 days out, at least 12, 24 or 24 hours away. `--risk` alone rolls
+weekly.
 
 | Field | Means |
 | --- | --- |

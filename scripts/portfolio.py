@@ -11,6 +11,10 @@ derive.py keeps in the vault for that wallet; an account with no key there is `N
 A done report also carries `notices`, the expiry events the owner should hear of (an option
 settling within a day, one with no settlement price yet, one that settled), and `awakeUntil`,
 two hours past the latest expiry held.
+
+With `BEVO_NOTICE_PREVIEW=1` in the environment (a staging chat sync only) the notices are a
+preview: a heads-up for every unexpired option held, the no-settlement note an hour after expiry
+instead of six, and every key prefixed `preview:`.
 """
 import datetime
 import json
@@ -32,6 +36,7 @@ BOUND = 1e15
 MAX_NOTICES = 10
 HEADS_UP_SECONDS = 24 * 3600
 UNSETTLED_SECONDS = 6 * 3600
+PREVIEW_UNSETTLED_SECONDS = 3600
 SETTLED_SPAN_SECONDS = 72 * 3600
 AWAKE_SLACK_SECONDS = 7 * 3600
 SEPARATOR = " · "
@@ -286,20 +291,24 @@ def held_of(view):
     return held
 
 
-def notices_of(view, settlements, spots, now):
+def notices_of(view, settlements, spots, now, preview=False):
     """(notices, awakeUntil) for what the account held and settled. `settlements` is None when
     Derive's history could not be read (only the settled notices are then dropped); `spots` maps an
-    option to its underlying's index."""
+    option to its underlying's index. `preview` widens the heads-up to any unexpired option,
+    shortens the no-settlement wait to an hour and prefixes every key with `preview:`."""
     out, held = {}, held_of(view)
+    prefix = "preview:" if preview else ""
+    ahead = None if preview else HEADS_UP_SECONDS
+    quiet = PREVIEW_UNSETTLED_SECONDS if preview else UNSETTLED_SECONDS
     told = {(str(row.get("subaccountId")), row.get("instrument")) for row in settlements or []}
     for sub, rec in held:
         left = rec["expiry"] - now
         name = rec["instrument"]
-        if 0 < left <= HEADS_UP_SECONDS and spots.get(name):
+        if 0 < left and (ahead is None or left <= ahead) and spots.get(name):
             kind, values = heads_up_of(rec, spots[name], now)
-            n = notice("expiring:%s:%s" % (sub, name), name, "expiring", kind, values, rec["expiry"])
-        elif -left >= UNSETTLED_SECONDS and (str(sub), name) not in told:
-            n = notice("unsettled:%s:%s" % (sub, name), name, "unsettled", "no_settlement",
+            n = notice("%sexpiring:%s:%s" % (prefix, sub, name), name, "expiring", kind, values, rec["expiry"])
+        elif -left >= quiet and (str(sub), name) not in told:
+            n = notice("%sunsettled:%s:%s" % (prefix, sub, name), name, "unsettled", "no_settlement",
                        {"option": name, "asset": rec["underlying"], "hours": round(-left / 3600.0)}, rec["expiry"] + SETTLED_SPAN_SECONDS)
         else:
             continue
@@ -311,7 +320,7 @@ def notices_of(view, settlements, spots, now):
         if not rec or not row.get("price") or not 0 <= age <= SETTLED_SPAN_SECONDS:
             continue
         kind, values = outcome_of(rec, row["price"], row.get("pnl"))
-        n = notice("settled:%s:%s" % (row["subaccountId"], row["instrument"]), row["instrument"], "settled", kind,
+        n = notice("%ssettled:%s:%s" % (prefix, row["subaccountId"], row["instrument"]), row["instrument"], "settled", kind,
                    values, row["expirySec"] + SETTLED_SPAN_SECONDS)
         if n:
             out[n["key"]] = n
@@ -320,14 +329,18 @@ def notices_of(view, settlements, spots, now):
     return notices, None if latest is None else _iso((latest + AWAKE_SLACK_SECONDS) * 1000)
 
 
-def venue_inputs(address, view, now):
+def venue_inputs(address, view, now, preview=False):
     spots = {}
-    for _, rec in held_of(view):
-        if 0 < rec["expiry"] - now <= HEADS_UP_SECONDS:
-            try:
-                spots[rec["instrument"]] = float(market.ticker(rec["instrument"])["index"])
-            except (rail.Unreadable, market.Unknown, KeyError, TypeError, ValueError):
-                continue
+    held = sorted((rec for _, rec in held_of(view)), key=lambda rec: rec["expiry"])
+    if preview:
+        reach = [rec for rec in held if rec["expiry"] > now][:MAX_NOTICES]
+    else:
+        reach = [rec for rec in held if 0 < rec["expiry"] - now <= HEADS_UP_SECONDS]
+    for rec in reach:
+        try:
+            spots[rec["instrument"]] = float(market.ticker(rec["instrument"])["index"])
+        except (rail.Unreadable, market.Unknown, KeyError, TypeError, ValueError):
+            continue
     try:
         settlements = account.derive_settlements(address, now - SETTLED_SPAN_SECONDS)
     except (derive.DeriveError, rail.Unreadable, rail.Refused, OSError, KeyError, TypeError, ValueError):
@@ -360,8 +373,9 @@ def read(address):
     if not view.get("exists"):
         return {"ok": True, "status": "not_used"}
     now = time.time()
-    settlements, spots = venue_inputs(address, view, now)
-    notices, awake = notices_of(view, settlements, spots, now)
+    preview = os.environ.get("BEVO_NOTICE_PREVIEW") == "1"
+    settlements, spots = venue_inputs(address, view, now, preview)
+    notices, awake = notices_of(view, settlements, spots, now, preview)
     return {"ok": True, "status": "done", "data": to_portfolio(address, view), "notices": notices,
             "awakeUntil": awake}
 

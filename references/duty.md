@@ -277,8 +277,8 @@ in the duty's wallet on Ethereum, less Derive's fee.
 
 ## Put income (auto-roll)
 
-A put sold every week from its own AI duty wallet, the next one as soon as the last settles,
-until an end date, a loss limit or the owner says stop. ETH or BTC, on Derive. Cash only:
+A put sold every week (every day or month when the owner names it) from its own AI duty
+wallet, the next one as soon as the last settles, until an end date, a loss limit or the owner says stop. ETH or BTC, on Derive. Cash only:
 below the strike the owner PAYS the difference in cash out of the collateral (never "is
 paid" it), and it never buys the coin. Their own wallet is the "AI Wallet" and the duty's is
 its "AI duty wallet"; never say "main wallet". Leave out the quote's `others_line`: a
@@ -290,9 +290,16 @@ the price, the delta cap, the yearly floor) gets them in place of the version's,
 `OWN_LIMITS` in `quote.py`; the numbers they did not name stay the version's. Take them when
 they name them; never offer or ask for them: the pitch has the two versions only.
 
+**Their own roll.** "Daily puts", "every day", "a put a month": add `--roll daily|weekly|monthly`
+to the quote, to `minimum` and to `make_duty.py`, alone or with `--risk`; never with `--tenor` or
+`--expiry`. Never offer or ask for it: unnamed, it is weekly and the pitch says week. Named, say
+day or month in the pitch and the offer where it says week. It never makes the version `custom`.
+A daily put is sold at 08:20 UTC for the next day's 08:00 expiry, and a start between 08:00 and
+20:00 UTC takes tomorrow's.
+
 **When to offer it.** First, before any single put, when the owner wants to earn steadily:
-"steady yield", "regular income", "passive income", "income from puts", "every week", "keep
-earning", or what you recommend for earning from options. And whenever they ask for it:
+"steady yield", "regular income", "passive income", "income from puts", "every week", "every day",
+"daily puts", "keep earning", or what you recommend for earning from options. And whenever they ask for it:
 "auto-roll", "put income", "sell a put every week", "keep rolling my puts". Not when they
 named one put (a strike or a date), want to end up owning the coin, or named another venue
 or a coin other than ETH or BTC: that is one put (`selling.md`). Offering it is not choosing
@@ -329,7 +336,8 @@ paragraph where a bullet will do.
    on ETH?"). No amount named: "how much do you want to set aside for it in total?" Only
    what is still missing is asked.
 2. **The first trade, once the version, coin and amount are confirmed.** Quote it with the
-   version's own rule; `--risk` sets the tenor, strike distance and delta itself:
+   version's own rule; `--risk` sets the tenor, strike distance and delta itself (add
+   `--roll <ROLL>` only when they named one):
 
    ```sh
    python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --product cash_secured_put --underlying <ASSET> --collateral <SET_ASIDE> --risk <RISK>
@@ -345,7 +353,7 @@ paragraph where a bullet will do.
    > - **Worst case:** ETH at zero loses your $500, less the fee
    > - **You earn:** $2.84 now, about 23% a year while ETH stays above $1,400
    > - **Fees:** $0.69, all Derive's, no Virtuals platform fee
-   > - **After that:** a new put every week; none sold that pays under 15% a year
+   > - **After that:** a new put every week (day, month); none sold that pays under 15% a year
    > - **Stops:** 24 Feb, or once losses pass $100. Or anytime you say. The limit never cuts
    >   an open put, and one week can overshoot it.
    >
@@ -359,7 +367,10 @@ paragraph where a bullet will do.
    step 3 says them; the floor is `strategy.min_apr_pct`. If `strategy.below_floor` is true,
    say this week's put pays under the floor and nothing is sold until one does. End date and
    loss limit are theirs; unnamed, offer 13 weeks and the version's share of the amount set
-   aside (Conservative 10%, Aggressive 20%). Each of `warnings` is one more bullet, as
+   aside (Conservative 10%, Aggressive 20%). A daily roll's yearly figure is always said with its
+   condition ("about 23% a year while ETH stays above $1,400, if every daily put sells at this
+   price"). A daily put on a small amount that is not `tradeable` or is `waivable`: say so,
+   offer weekly, file nothing. Each of `warnings` is one more bullet, as
    written. A refused quote: its reason as written, and stop.
 
    Before an owner's first put ever, these come just before "Start?", a yes to each:
@@ -378,7 +389,7 @@ paragraph where a bullet will do.
    pitch). Never guess a limit they did not say. The quote's `strategy.risk` is then `custom`:
    the offer says "your own limits" with all three numbers, "based on Aggressive", and the
    default loss limit is that version's share. A refusal (a limit outside `OWN_LIMITS`, or no
-   weekly put fits all of them now) is said as written, with the version's own number
+   put fits all of them now) is said as written, with the version's own number
    offered in its place; file nothing.
 3. **On a plain yes to "Start?" only.** `bevo-wallet create --chain ethereum --label <name>`,
    then build it and do what it prints (Filing it, step 4: one funding card, the amount set
@@ -386,15 +397,15 @@ paragraph where a bullet will do.
 
    ```sh
    python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/make_duty.py" --name 'Derive ETH put income' --spec '<THE OFFER>' \
-     --preset put-income --risk <RISK> --wallet-label <name> --set-aside <USD> --need <min_collateral_usd> \
+     --preset put-income --risk <RISK> [--roll <ROLL>] --wallet-label <name> --set-aside <USD> --need <min_collateral_usd> \
      --end-at <YYYY-MM-DD> --max-loss <USD> --param UNDERLYING=ETH
    ```
 
    With their own limits, the same `--min-below-pct`, `--max-delta`, `--min-apr-pct` the quote
    took, and `--need` from `derive.py minimum` run with them too.
 
-   `<THE OFFER>` is what they said yes to, in one sentence, never their first words alone,
-   with all three of the version's limits from the quote's `strategy` (`min_below_pct`,
+   `<THE OFFER>` is what they said yes to, in one sentence, never their first words alone, naming
+   the roll (a put a day, a week or a month), with all three of the version's limits from the quote's `strategy` (`min_below_pct`,
    `max_delta`, `min_apr_pct`): "Sell one ETH put a week on Derive, Aggressive (at least 4%
    below the price, delta at most 0.30), none sold in a week paying under 15% a year, with
    $500 set aside, until 8 Mar or $100 lost"; with their own: "Sell one ETH put a week on
@@ -403,7 +414,8 @@ paragraph where a bullet will do.
    filing's intent check reads: a limit left out of it holds the filing. `--risk`, `--end-at` and `--max-loss` are required. It stops only on its end date, the loss
    limit, `STOP` or the owner's close-out, never on a count of trades: a week with no tradeable
    quote, or a put paying under the floor, is skipped and the calendar still runs to the end
-   date. It carries `WEEKS` (the weeks to `--end-at`) for its wording only; `--times` is ignored.
+   date. It carries `ROLL` and `ROLLS` (the rolls to `--end-at`) for its wording only; `--times`
+   is ignored.
    It runs every 300 seconds: no `--every`. It tells the owner of each of its own puts, so its
    funding card is not a trade's card.
    Once filed, say the card and stop: no list of what they could change next.
@@ -411,7 +423,9 @@ paragraph where a bullet will do.
 What it does every five minutes: once nothing is open and the last put has settled (no
 collateral locked, 20 minutes past its 08:00 UTC expiry), or none was sold yet, it quotes
 this week's put by the pinned rule (the strike at least `MIN_BELOW_PCT` under spot with a
-delta of `MAX_DELTA` or less and a bid; the expiry nearest 9 days out, a Friday), sized to all
+delta of `MAX_DELTA` or less and a bid; the expiry by `ROLL`: weekly the nearest 9 days out, a
+Friday, at least 24 hours away; daily the nearest 1 day out, at least 12 hours away; monthly the
+nearest 28 days out, at least 24 hours away), sized to all
 its free USDC. A put paying under `MIN_APR_PCT` is not sold: the duty is `on_hold` and checks
 again. While a put is open the duty is `holding` and its locked collateral is not short. The
 duty tells the owner of each put itself (`REPORTS_OWN_POSITIONS`), so the portfolio sync
@@ -419,7 +433,9 @@ sends no expiry notice for its wallet. At the end date, the loss limit or `STOP`
 `MIN_BELOW_PCT`, `MAX_DELTA` or `MIN_APR_PCT` only when the owner asks, and only after a
 quote with the new limits passes (as "Their own limits" says): `duty_update` the params with
 the quote's `strategy` numbers and `RISK` set to its `strategy.risk`, every other setting
-unchanged. Never `duty_update` a limit the quote refused.
+unchanged. To change the roll of a running duty, `duty_update` `ROLL` and `ROLLS` (the rolls left
+to `END_AT`) together, after a quote with `--roll` passes. Never `duty_update` a limit the quote
+refused.
 
 **Closing a put early.** Only on the owner's ask. Chat cannot act for a duty's wallet, so it
 goes through the duty's settings. Quote the buyback and say its cost:

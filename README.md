@@ -87,9 +87,9 @@ Templates, each a complete folder in `templates/` (`recipe.json`, `duty.py`,
 
 A duty that trades on a rule (`references/duty.md`) is built by `scripts/make_duty.py`
 from `scripts/duty_program.py`, with the rule between its marks; `--preset put-income
---risk conservative|aggressive` sells a put a week.
+--risk conservative|aggressive` sells a put a week, or a day or a month with `--roll daily|monthly`.
 
-**Put income** (`references/duty.md`): a put sold every week from the duty's own AI duty
+**Put income** (`references/duty.md`): a put sold every week (or day or month, as the owner chooses with `--roll`) from the duty's own AI duty
 wallet, cash-settled, until an end date, a loss limit or a stop (never a count of trades). The `STRATEGIES` table in
 `scripts/quote.py` holds both versions and `make_duty.py` pins its numbers into the duty:
 
@@ -100,7 +100,7 @@ wallet, cash-settled, until an end date, a loss limit or a stop (never a count o
 | Yearly premium floor | 8% | 15% |
 | Default loss limit | 10% of the amount set aside | 20% |
 
-A put paying under the floor is not sold that week. The duty reports its own puts, so
+A put paying under the floor is not sold that roll. The duty reports its own puts, so
 the portfolio sync sends no expiry notice for its wallet. An early close is `duty_update` with `CLOSE_INSTRUMENT`
 and `CLOSE_MAX_COST`.
 
@@ -256,7 +256,8 @@ scripts/
   account.py                the account read
   rail.py                   the trading key, the vault, the approval card, deposits
   session.mjs               the only code that touches the vault item
-  portfolio.py              the hourly platforms sync, and the expiry notices it returns
+  portfolio.py              the hourly platforms sync, and the expiry notices it returns (with
+                            BEVO_NOTICE_PREVIEW=1, a staging chat sync, a preview of every one)
   venue.py                  a duty wallet's teardown
   make_duty.py, duty_program.py   a duty that trades on a rule
 templates/

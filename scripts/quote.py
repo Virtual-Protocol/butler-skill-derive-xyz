@@ -21,6 +21,9 @@ Usage (through derive.py):
     derive.py screen [--tenor monthly] [--collateral 5000]
     derive.py quote --product cash_secured_put --underlying ETH \
         --collateral 5000 [--tenor monthly] [--otm-pct 10 | --delta 0.20]
+    derive.py quote --product cash_secured_put --underlying ETH --collateral 5000 \
+        --roll daily --otm-pct 10 --max-delta 0.15
+    derive.py minimum --underlying ETH --roll monthly
     derive.py quote --side buy --product call --underlying ETH \
         --budget 200 [--tenor monthly] [--otm-pct 5 | --delta 0.30]
     derive.py quote --side buy --product put --underlying ETH --size 1
@@ -144,6 +147,11 @@ KNOWN = {
 }
 
 TENOR_DAYS = {"weekly": 9, "monthly": 24, "quarterly": 80}
+ROLL_PERIODS = {
+    "daily": {"target_days": 1, "min_hours": 12, "period_days": 1},
+    "weekly": {"target_days": 9, "min_hours": 24, "period_days": 7},
+    "monthly": {"target_days": 28, "min_hours": 24, "period_days": 28},
+}
 STRATEGIES = {
     "conservative": {"tenor": "weekly", "min_below_pct": 10, "max_delta": 0.10,
                      "min_apr_pct": 8, "max_loss_share": 0.10},
@@ -152,17 +160,19 @@ STRATEGIES = {
 }
 OWN_LIMITS = {
     "min_below_pct": (1, 25, "the strike is 1% to 25% below the price: closer is a put at the money; "
-                             "further, Derive often lists no weekly put that far down"),
-    "max_delta": (0.05, 0.45, "the delta cap is 0.05 to 0.45: lower, Derive often lists no weekly put "
+                             "further, Derive often lists no put that far down"),
+    "max_delta": (0.05, 0.45, "the delta cap is 0.05 to 0.45: lower, Derive often lists no put "
                               "that fits; higher is a put at or in the money"),
     "min_apr_pct": (1, 100, "the yearly floor is 1% to 100%: lower sells a put that pays next to nothing "
-                            "after fees; higher, a weekly put rarely pays it"),
+                            "after fees; higher, a put rarely pays it"),
 }
 
 
-def put_income_rule(risk, min_below_pct=None, max_delta=None, min_apr_pct=None):
+def put_income_rule(risk, min_below_pct=None, max_delta=None, min_apr_pct=None, roll=None):
     base = STRATEGIES[risk]
-    rule = dict(base, risk=risk, based_on=risk)
+    rule = dict(base, risk=risk, based_on=risk, roll=roll or base["tenor"])
+    if rule["roll"] not in ROLL_PERIODS:
+        raise ValueError("the roll is daily, weekly or monthly, got %s" % rule["roll"])
     named = {"min_below_pct": min_below_pct, "max_delta": max_delta, "min_apr_pct": min_apr_pct}
     for key, value in named.items():
         if value is None:
@@ -302,9 +312,11 @@ def listed():
             for u, es in sorted(found.items()) if u]
 
 
-def pick_expiry(insts, tenor, now, on=None):
+def pick_expiry(insts, tenor, now, on=None, roll=None):
     """The listed expiry nearest the tenor's target, never one inside 24 hours, or
-    the one on the day the owner named (`on`, YYYY-MM-DD, UTC), never one inside the hour."""
+    the one on the day the owner named (`on`, YYYY-MM-DD, UTC), never one inside the hour.
+    With a put-income `roll` the target and the shortest wait are ROLL_PERIODS' (daily 12 hours,
+    weekly and monthly 24) in place of the tenor's."""
     exps = sorted({i["option_details"]["expiry"] for i in insts})
     if on:
         day = lambda e: datetime.datetime.fromtimestamp(int(e), datetime.timezone.utc).strftime("%Y-%m-%d")
@@ -314,6 +326,12 @@ def pick_expiry(insts, tenor, now, on=None):
         listed = sorted({day(e) for e in exps if e - now >= 3600})
         raise VenueError("%s lists no expiry on %s; it lists %s"
                          % (V["name"], on, ", ".join(listed) or "none"))
+    if roll:
+        period = ROLL_PERIODS[roll]
+        far = [e for e in exps if (e - now) / 3600.0 >= period["min_hours"]]
+        if not far:
+            raise VenueError("no expiry at least %d hours out" % period["min_hours"])
+        return min(far, key=lambda e: abs((e - now) / 86400.0 - period["target_days"]))
     want = TENOR_DAYS.get(tenor, TENOR_DAYS["monthly"])
     exps = [e for e in exps if (e - now) / 86400.0 >= 1.0]
     if not exps:
@@ -360,13 +378,13 @@ def fee_fields(venue_fee, ours):
     return {"fee_usd": fee, "venue_fee_usd": rnd(fee - mine, 2), "platform_fee_usd": mine}
 
 
-def load_chain(underlying, opt_type, tenor, now, on=None):
+def load_chain(underlying, opt_type, tenor, now, on=None, roll=None):
     try:
         insts = active_options(underlying, opt_type)
         if not insts:
             raise VenueError("%s has no active %s options on %s"
                              % (underlying, "put" if opt_type == "P" else "call", V["name"]))
-        expiry = pick_expiry(insts, tenor, now, on)
+        expiry = pick_expiry(insts, tenor, now, on, roll)
         tickers = tickers_for(underlying, expiry)
     except VenueError:
         raise
@@ -537,14 +555,14 @@ def offer_rfq(q):
 
 
 def build_quote(product, underlying, collateral_usd, tenor="monthly",
-                otm_pct=10.0, target_delta=None, on=None, strike=None, waived=(), max_delta=None):
+                otm_pct=10.0, target_delta=None, on=None, strike=None, waived=(), max_delta=None, roll=None):
     if product not in ("cash_secured_put", "covered_call"):
         raise VenueError("unknown product %r" % product)
     opt_type = "P" if product == "cash_secured_put" else "C"
     underlying = underlying.strip().upper()
     now = time.time()
 
-    expiry, chain, tickers = load_chain(underlying, opt_type, tenor, now, on)
+    expiry, chain, tickers = load_chain(underlying, opt_type, tenor, now, on, roll)
     spot = num(tickers[chain[0]["instrument_name"]].get("I"))
 
     inst = strike_for(chain, tickers, opt_type, spot, otm_pct, target_delta, strike, max_delta)
@@ -651,12 +669,12 @@ def build_quote(product, underlying, collateral_usd, tenor="monthly",
     return settle(q, waived)
 
 
-def build_minimum(underlying, tenor="monthly", otm_pct=10.0, on=None, strike=None, max_delta=None):
+def build_minimum(underlying, tenor="monthly", otm_pct=10.0, on=None, strike=None, max_delta=None, roll=None):
     """The smallest cash-secured put the venue takes, before the owner names an amount:
     the rule's strike (or theirs) and the day's lowest, each with the USDC it locks.
     No premium and no APR: nothing is priced for the owner until they name one."""
     underlying = underlying.strip().upper()
-    expiry, chain, tickers = load_chain(underlying, "P", tenor, time.time(), on)
+    expiry, chain, tickers = load_chain(underlying, "P", tenor, time.time(), on, roll)
     spot = num(tickers[chain[0]["instrument_name"]].get("I"))
     inst = strike_for(chain, tickers, "P", spot, otm_pct, None, strike, max_delta)
 
@@ -1104,6 +1122,8 @@ def safeguard_list(text):
 
 def apply_risk(p, a, flags):
     own = (a.min_below_pct, a.max_delta, a.min_apr_pct)
+    if a.roll is not None and (a.tenor is not None or a.expiry is not None):
+        p.error("--roll sets the expiry itself: leave out --tenor and --expiry")
     if a.risk is None:
         if a.min_below_pct is not None or a.min_apr_pct is not None:
             p.error("--min-below-pct and --min-apr-pct go with --risk: the version they change")
@@ -1115,23 +1135,26 @@ def apply_risk(p, a, flags):
                 "owner's own numbers go in --min-below-pct, --max-delta and --min-apr-pct"
                 % ", ".join("--" + f for f in clash))
     try:
-        a.rule = put_income_rule(a.risk, *own)
+        a.rule = put_income_rule(a.risk, *own, roll=a.roll)
     except ValueError as exc:
         p.error(str(exc))
     a.tenor, a.otm_pct, a.max_delta = a.rule["tenor"], float(a.rule["min_below_pct"]), a.rule["max_delta"]
+    a.roll = a.rule["roll"]
 
 
 def run_quote(p, a):
     if a.risk is not None:
         if a.side != "sell" or a.product != "cash_secured_put":
             p.error("--risk goes with quote --side sell --product cash_secured_put")
+    if a.roll is not None and (a.side != "sell" or a.product != "cash_secured_put"):
+        p.error("--roll goes with quote --side sell --product cash_secured_put")
     apply_risk(p, a, ("tenor", "otm-pct", "delta", "strike"))
     out = offer_rfq(build_asked_quote(p, a))
     if a.rule is not None:
         chosen = a.rule
         apr = out.get("apr_pct")
         out["strategy"] = {"name": "put-income", "risk": chosen["risk"], "based_on": chosen["based_on"],
-                           "tenor": chosen["tenor"], "min_below_pct": chosen["min_below_pct"],
+                           "tenor": chosen["tenor"], "roll": chosen["roll"], "min_below_pct": chosen["min_below_pct"],
                            "max_delta": chosen["max_delta"], "min_apr_pct": chosen["min_apr_pct"],
                            "below_floor": apr is not None and apr < chosen["min_apr_pct"]}
     return out
@@ -1168,7 +1191,7 @@ def build_asked_quote(p, a):
     if a.max_delta is not None and (a.delta is not None or a.strike is not None):
         p.error("--max-delta goes with --otm-pct, never with --delta or --strike")
     return build_quote(a.product, a.underlying, a.collateral, a.tenor or "monthly", otm, a.delta, a.expiry,
-                       a.strike, a.waive, a.max_delta)
+                       a.strike, a.waive, a.max_delta, a.roll)
 
 
 def main(argv=None):
@@ -1196,6 +1219,9 @@ def main(argv=None):
     q.add_argument("--premium-received", type=float,
                    help="buyback: what the note brought in, for the result")
     q.add_argument("--tenor", default=None, choices=sorted(TENOR_DAYS))
+    q.add_argument("--roll", choices=sorted(ROLL_PERIODS), default=None,
+                   help="sell a cash-secured put on the owner's own roll (daily, weekly or monthly) "
+                        "in place of --tenor; alone or with --risk, never with --tenor or --expiry")
     q.add_argument("--risk", choices=sorted(STRATEGIES), default=None,
                    help="sell a cash-secured put by a put-income version's rule (duty.md); never with "
                         "--tenor, --otm-pct, --delta or --strike")
@@ -1214,6 +1240,9 @@ def main(argv=None):
     m = sub.add_parser("minimum", help="the smallest cash-secured put, before the owner names an amount")
     m.add_argument("--underlying", required=True)
     m.add_argument("--tenor", default=None, choices=sorted(TENOR_DAYS))
+    m.add_argument("--roll", choices=sorted(ROLL_PERIODS), default=None,
+                   help="the owner's own roll (daily, weekly or monthly) in place of --tenor; "
+                        "never with --tenor or --expiry")
     m.add_argument("--risk", choices=sorted(STRATEGIES), default=None,
                    help="a put-income version's tenor and strike rule; never with --tenor or --strike")
     m.add_argument("--max-delta", type=float, default=None, help="with --risk: the owner's own delta cap")
@@ -1252,7 +1281,7 @@ def main(argv=None):
             p.error("minimum --max-delta goes with --risk: the version it changes")
         apply_risk(p, a, ("tenor", "strike"))
         out = build_minimum(a.underlying, a.tenor or "monthly", a.otm_pct, on=a.expiry, strike=a.strike,
-                            max_delta=a.max_delta)
+                            max_delta=a.max_delta, roll=a.roll)
     elif a.underlying:
         out = chain_rows(a.underlying, a.tenor, a.type, a.expiry)
     else:

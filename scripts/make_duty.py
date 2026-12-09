@@ -15,10 +15,12 @@ secret; it files nothing and moves nothing.
       --risk conservative --wallet-label eth-put-income --set-aside 5000 --need 150 \\
       --end-at 2027-02-23 --max-loss 500 --param UNDERLYING=ETH
 
-`--preset put-income` is a rule this script holds (PUT_INCOME): a weekly put sold whenever nothing
-is open, by the strategy table's numbers for --risk conservative or aggressive, with any the owner
-named in their place (--min-below-pct, --max-delta, --min-apr-pct, each inside quote.py's OWN_LIMITS),
-pinned into the duty, with everything sent back to the AI Wallet at the end.
+`--preset put-income` is a rule this script holds (PUT_INCOME): a put sold whenever nothing is open,
+by the strategy table's numbers for --risk conservative or aggressive, with any the owner named in
+their place (--min-below-pct, --max-delta, --min-apr-pct, each inside quote.py's OWN_LIMITS), pinned
+into the duty, with everything sent back to the AI Wallet at the end. It rolls weekly unless the
+owner names --roll daily, weekly or monthly (quote.py's ROLL_PERIODS); ROLLS counts the rolls to
+--end-at, for wording only.
 
 Exit 0: one JSON object on stdout. Exit 2: the request cannot be built, with why on
 stderr.
@@ -37,7 +39,7 @@ import types
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
-from quote import OWN_LIMITS, STRATEGIES, put_income_rule
+from quote import OWN_LIMITS, ROLL_PERIODS, STRATEGIES, put_income_rule
 PROGRAM = os.path.join(HERE, "duty_program.py")
 SKILL_MD = os.path.join(HERE, "..", "SKILL.md")
 DERIVE_PY = os.path.join(HERE, "derive.py")
@@ -57,7 +59,7 @@ def with_bridge(usd):
     return math.ceil(usd + min(usd * 0.02, 2))
 
 
-OWN_SETTINGS = ("NAME", "ALLOCATION_USD", "NEED_USD", "TIMES", "WEEKS", "DERIVE_PY",
+OWN_SETTINGS = ("NAME", "ALLOCATION_USD", "NEED_USD", "TIMES", "WEEKS", "ROLL", "ROLLS", "DERIVE_PY",
                 "END_AT", "MAX_LOSS_USD", "WITHDRAW_ON_FINISH", "WALLET_LABEL", "STOP",
                 "STRATEGY", "RISK", "MIN_BELOW_PCT", "MAX_DELTA", "MIN_APR_PCT", "REPORTS_OWN_POSITIONS",
                 "SKILL_VERSION", "CLOSE_INSTRUMENT", "CLOSE_MAX_COST")
@@ -76,11 +78,12 @@ STATUS = {
     "unreadable": "Couldn't read the options account · retrying",
     "finishing": "Finishing: waiting for {venue} to settle",
     "home": "Finishing: bringing its money home",
-    "holding": "Wk {week} of {weeks} · {put} · {pnl}",
+    "holding": "{count} · {put} · {pnl}",
     "on_hold": "On hold: {why} · retry {retry}",
 }
 
 PUT_INCOME = '''UNDERLYING = str(P["UNDERLYING"]).upper()
+ROLL = str(P["ROLL"])
 BELOW = float(P.get("MIN_BELOW_PCT", 10))
 ODDS = float(P.get("MAX_DELTA", 0.10))
 FLOOR = float(P.get("MIN_APR_PCT", 8))
@@ -180,11 +183,12 @@ def winding_down():
     return bool(S.get("finishing") or STOP or stop_reason())
 
 
-def next_friday():
+def next_window():
     now = time.time()
     days = int(now // 86400)
-    at = (days + (4 - (days + 3) % 7) % 7) * 86400 + 8 * 3600 + 20 * 60
-    return at if at > now else at + 7 * 86400
+    daily = ROLL == "daily"
+    at = (days + (0 if daily else (4 - (days + 3) % 7) % 7)) * 86400 + 8 * 3600 + 20 * 60
+    return at if at > now else at + (1 if daily else 7) * 86400
 
 
 def trigger():
@@ -203,7 +207,7 @@ def trigger():
     return True, "nothing open, so the next put is due"
 
 
-def skip_week(why, note):
+def skip_roll(why, note):
     S["hold"] = {"why": why, "note": note}
     return None, note
 
@@ -213,19 +217,20 @@ def order():
     if not free:
         return None, "its free USDC unread"
     q = quote("quote", "--product", "cash_secured_put", "--underlying", UNDERLYING,
-              "--collateral", "%.2f" % free, "--tenor", "weekly",
+              "--collateral", "%.2f" % free, "--roll", ROLL,
               "--otm-pct", "%g" % BELOW, "--max-delta", "%g" % ODDS)
     if q.get("error"):
         return None, "the quote failed (%s)" % q["error"]
     if not q.get("tradeable") or q.get("waivable"):
         reasons = list(q.get("reasons") or []) + [x.get("text") for x in q.get("safeguards") or [] if x.get("text")]
         text = str(reasons[0] if reasons else "the quote is not tradeable now").strip().rstrip(".")
-        return skip_week("no tradeable quote", "This week's put is on hold: %s. Nothing is locked; I keep checking "
-                    "and sell when it can." % text)
+        return skip_roll("no tradeable quote", "%s is on hold: %s. Nothing is locked; I keep checking "
+                    "and sell when it can." % (WORDS["this_put"], text))
     apr = figure(q.get("apr_pct"))
     if apr < FLOOR:
-        return skip_week("low premium", "This week's put is on hold: the rule's put pays %d%% a year, under the "
-                    "%g%% floor. Nothing is locked; I keep checking and sell when it pays more." % (round(apr), FLOOR))
+        return skip_roll("low premium", "%s is on hold: the rule's put pays %d%% a year, under the "
+                    "%g%% floor. Nothing is locked; I keep checking and sell when it pays more." % (
+                        WORDS["this_put"], round(apr), FLOOR))
     S.pop("hold", None)
     return (["open", "--instrument", q["instrument"], "--size", "%g" % q["size"],
              "--min-premium", "%g" % q["min_premium_usd"],
@@ -252,11 +257,11 @@ def settled(b, name, entry, price, exp):
     del b["open"][name]
     b["owed" if owed > 0 else "kept"] += 1
     total = realised(b)
-    head = "Week %d: %s settled at $%s, " % (entry["week"], UNDERLYING, format(price, ",.0f"))
+    head = "%s %d: %s settled at $%s, " % (WORDS["unit"], entry["week"], UNDERLYING, format(price, ",.0f"))
     if owed <= 0:
-        text = head + "%s your %s put. You kept %s. So far: %s on %s (%d of %d weeks kept).%s" % (
+        text = head + "%s your %s put. You kept %s. So far: %s on %s (%d of %d %s kept).%s" % (
             "above" if price > k else "at", usd(k), usd(entry["net"]), signed(total), usd(ALLOCATION),
-            b["kept"], weeks_done(b), next_put(exp))
+            b["kept"], weeks_done(b), WORDS["units"], next_put(exp))
         return text, "%s put kept %s" % (UNDERLYING, usd(entry["net"]))
     tail = []
     if MAX_LOSS and -total >= MAX_LOSS:
@@ -266,9 +271,10 @@ def settled(b, name, entry, price, exp):
             tail.append("Loss limit %s" % usd(MAX_LOSS))
         if not winding_down():
             tail.append("the next put sells with %s" % usd(ALLOCATION + total))
-    text = head + ("under your %s put. You paid %s in cash (%g %s x %s); after the %s premium, this week is %s. "
+    text = head + ("under your %s put. You paid %s in cash (%g %s x %s); after the %s premium, %s is %s. "
                    "So far: %s. Derive settles in cash: you hold USDC, not %s.%s") % (
-        usd(k), usd(owed), size, UNDERLYING, usd(k - price), usd(entry["net"]), signed(entry["net"] - owed),
+        usd(k), usd(owed), size, UNDERLYING, usd(k - price), usd(entry["net"]), WORDS["this"],
+        signed(entry["net"] - owed),
         signed(total), UNDERLYING, (" " + "; ".join(tail) + ".") if tail else "")
     return text, "%s put paid out %s" % (UNDERLYING, usd(owed))
 
@@ -296,9 +302,9 @@ def observe():
                 notes.append(settled(b, name, entry, price, exp))
             elif now - exp >= LATE and not entry.get("late"):
                 entry["late"] = True
-                notes.append(("Week %d: Derive has not published %s's settlement price for your %s put yet. "
+                notes.append(("%s %d: Derive has not published %s's settlement price for your %s put yet. "
                               "Nothing is asked of you; I report the result when it is out." % (
-                                  entry["week"], UNDERLYING, usd(strike_of(name))),
+                                  WORDS["unit"], entry["week"], UNDERLYING, usd(strike_of(name))),
                               "%s put: settlement is late" % UNDERLYING))
         elif name in rows and 0 < exp - now <= ALERT_WITHIN and not entry.get("alerted"):
             spot, k = figure(quote("ticker", "--instrument", name).get("index")), strike_of(name)
@@ -348,10 +354,10 @@ def opened(argv, answer, name):
         fees = " after %s in fees (Derive's; no Virtuals platform fee)" % usd(fee)
     part = "" if not asked or size >= asked - 1e-9 else " Only %g of the %g asked for filled." % (size, asked)
     if week <= 1:
-        return ("Week %d: sold %g %s %s, expiring %s, for %s%s. If %s ends below %s you pay the difference in "
-                "cash.%s" % (week, size, UNDERLYING, usd(strike_of(name)) + " put", stamp(name), usd(net), fees,
+        return ("%s %d: sold %g %s %s, expiring %s, for %s%s. If %s ends below %s you pay the difference in "
+                "cash.%s" % (WORDS["unit"], week, size, UNDERLYING, usd(strike_of(name)) + " put", stamp(name), usd(net), fees,
                              UNDERLYING, usd(strike_of(name)), part))
-    return "Week %d: rolled into the %s for %s after fees.%s" % (week, put_to(name), usd(net), part)
+    return "%s %d: rolled into the %s for %s after fees.%s" % (WORDS["unit"], week, put_to(name), usd(net), part)
 
 
 def closed(answer, name):
@@ -361,12 +367,12 @@ def closed(answer, name):
     b["bought"] += cost
     b["closed"] += 1
     b["done"] = b["done"] + [name]
-    S["pi_pause"] = next_friday()
+    S["pi_pause"] = next_window()
     keep(b)
     brought = " (it brought in %s)" % usd(entry["net"]) if entry else ""
     result = ": %s on it" % signed(entry["net"] - cost) if entry else ""
-    return ("Bought back your %s put for %s%s%s. No new put until Friday 08:20 UTC unless you stop me." % (
-        usd(strike_of(name)), usd(cost), brought, result))
+    return ("Bought back your %s put for %s%s%s. No new put until %s 08:20 UTC unless you stop me." % (
+        usd(strike_of(name)), usd(cost), brought, result, WEEKDAYS_FULL[(S["pi_pause"] // 86400) % 7]))
 
 
 def receipt(argv, answer):
@@ -419,10 +425,10 @@ def wrapped(reason, cash):
     bought = ", bought back %s" % usd(b["bought"]) if b["bought"] else ""
     pace = ""
     days = (time.time() - b["since"]) / 86400 if b["since"] else 0
-    if weeks >= 4 and days >= 1 and ALLOCATION:
+    if weeks >= WORDS["pace_after"] and days >= 1 and ALLOCATION:
         pace = ", about %d%% a year at that pace" % round(realised(b) / ALLOCATION * 365 / days * 100)
-    return "%d week%s: %d kept, %d paid out%s. Premium %s, paid %s%s, fees %s: %s%s. %s" % (
-        weeks, "" if weeks == 1 else "s", b["kept"], b["owed"], early, usd(b["premium"]), usd(b["paid"]), bought,
+    return "%d %s: %d kept, %d paid out%s. Premium %s, paid %s%s, fees %s: %s%s. %s" % (
+        weeks, WORDS["unit"].lower() if weeks == 1 else WORDS["units"], b["kept"], b["owed"], early, usd(b["premium"]), usd(b["paid"]), bought,
         usd(b["fees"]), signed(realised(b)), pace, sent)
 '''
 PRESETS = {"put-income": PUT_INCOME}
@@ -532,16 +538,10 @@ def build(a):
         if re.search(r"(^|\s),\d{3}\b", text):
             raise Refused("%s reads %r: the shell ate a $ figure. Put --name and --spec in "
                           "single quotes" % (flag, text))
-    weeks = None
+    rolls = None
     if a.preset == "put-income":
         a.times = 1
-        weeks = 1
-        if a.end_at:
-            try:
-                ends = datetime.datetime.strptime(a.end_at, "%Y-%m-%d").replace(tzinfo=datetime.timezone.utc)
-                weeks = max(1, math.ceil((ends.timestamp() - time.time()) / (7 * 86400)))
-            except ValueError:
-                pass
+        rolls = 1
     elif a.times is None:
         a.times = 1
     if a.need <= 0 or a.set_aside <= 0 or a.times < 1:
@@ -554,9 +554,10 @@ def build(a):
     if a.set_aside < MIN_VENUE_DEPOSIT:
         raise Refused("a duty that trades needs at least $%d set aside, Derive's minimum deposit; "
                       "for less, trade it in chat instead" % MIN_VENUE_DEPOSIT)
-    if (a.risk or a.min_below_pct is not None or a.max_delta is not None or a.min_apr_pct is not None) \
-            and a.preset != "put-income":
-        raise Refused("--risk, --min-below-pct, --max-delta and --min-apr-pct go with --preset put-income only")
+    if (a.risk or a.roll or a.min_below_pct is not None or a.max_delta is not None
+            or a.min_apr_pct is not None) and a.preset != "put-income":
+        raise Refused("--risk, --roll, --min-below-pct, --max-delta and --min-apr-pct go with "
+                      "--preset put-income only")
     if a.preset == "put-income" and a.risk not in STRATEGIES:
         raise Refused("--preset put-income needs --risk conservative or aggressive: the version the owner "
                       "chose, which their own numbers change")
@@ -593,10 +594,12 @@ def build(a):
                           "sells puts on")
         extra["UNDERLYING"] = str(extra["UNDERLYING"]).strip().upper()
         try:
-            chosen = put_income_rule(a.risk, a.min_below_pct, a.max_delta, a.min_apr_pct)
+            chosen = put_income_rule(a.risk, a.min_below_pct, a.max_delta, a.min_apr_pct, a.roll)
         except ValueError as exc:
             raise Refused(str(exc))
-        pinned = {"STRATEGY": "put-income", "RISK": chosen["risk"], "MIN_BELOW_PCT": chosen["min_below_pct"],
+        period = ROLL_PERIODS[chosen["roll"]]["period_days"] * 86400
+        rolls = max(1, math.ceil((end_at - time.time()) / period))
+        pinned = {"STRATEGY": "put-income", "RISK": chosen["risk"], "ROLL": chosen["roll"], "MIN_BELOW_PCT": chosen["min_below_pct"],
                   "MAX_DELTA": chosen["max_delta"], "MIN_APR_PCT": chosen["min_apr_pct"],
                   "REPORTS_OWN_POSITIONS": True, "SKILL_VERSION": skill_version()}
     try_trigger(rule, {**pinned, **extra})
@@ -607,9 +610,9 @@ def build(a):
     code = RULE.sub(lambda _: "# the rule\n" + rule.strip("\n") + "\n", program)
     if a.preset == "put-income":
         code = swap(code, 'TIMES = int(P.get("TIMES", 1))', "TIMES = 0")
-        code = swap(code, 'WEEKS = int(P.get("WEEKS") or 0)', 'WEEKS = int(P["WEEKS"])')
+        code = swap(code, 'ROLLS = int(P.get("ROLLS") or 0)', 'ROLLS = int(P["ROLLS"])')
     else:
-        code = swap(code, 'WEEKS = int(P.get("WEEKS") or 0)', "WEEKS = 0")
+        code = swap(code, 'ROLLS = int(P.get("ROLLS") or 0)', "ROLLS = 0")
     compile(code, "duty.py", "exec")
 
     # Letters only: the agent refuses a name carrying a figure that is one of its settings.
@@ -625,7 +628,7 @@ def build(a):
     params = {"NAME": name, "ALLOCATION_USD": a.set_aside,
               "NEED_USD": a.need, "DERIVE_PY": DERIVE_PY,
               "WALLET_LABEL": a.wallet_label}
-    params["WEEKS" if weeks else "TIMES"] = weeks or a.times
+    params["ROLLS" if rolls else "TIMES"] = rolls or a.times
     if end_at:
         params["END_AT"] = end_at
     if a.max_loss is not None:
@@ -635,7 +638,7 @@ def build(a):
     params.update(pinned)
     params.update(extra)
     timer = {"kind": "timer", "intervalSeconds": a.every}
-    if a.times == 1 and not weeks:
+    if a.times == 1 and not rolls:
         timer["untilDone"] = True
     payload = {
         "name": slug,
@@ -643,7 +646,7 @@ def build(a):
         "title": "{NAME}",
         "movesFunds": True,
         "triggers": [timer],
-        "spendBasis": {"perTrade": "NEED_USD", "times": "WEEKS" if weeks else "TIMES"},
+        "spendBasis": {"perTrade": "NEED_USD", "times": "ROLLS" if rolls else "TIMES"},
         # Both as JSON text: that is the type the duty_create tool declares for them.
         "statusTemplate": json.dumps(STATUS, ensure_ascii=False),
         "params": json.dumps(params, ensure_ascii=False),
@@ -681,6 +684,8 @@ def main(argv=None):
                      help="a rule this script holds: put-income (duty.md)")
     p.add_argument("--risk", choices=sorted(STRATEGIES),
                    help="put-income: the version, conservative or aggressive")
+    p.add_argument("--roll", choices=sorted(ROLL_PERIODS), default=None,
+                   help="put-income: the owner's own roll, daily, weekly or monthly (weekly when left out)")
     p.add_argument("--min-below-pct", type=float, default=None,
                    help="put-income: the owner's own least distance below the price, in %% (%g to %g)"
                         % OWN_LIMITS["min_below_pct"][:2])
