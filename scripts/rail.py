@@ -232,8 +232,11 @@ def file_trade(argv, amount, floor=None):
     """Check the wallet covers it and the route lands enough, then file it (unless a dry run)."""
     # No headroom: gathering from other chains costs a few cents, which the bot takes out of the
     # amount, and the arrival floor below refuses a route that would land short.
-    cash = wallet_stablecoins()
-    if cash < amount:
+    try:
+        cash = wallet_stablecoins()
+    except Unreadable:
+        cash = None
+    if cash is not None and cash < amount:
         raise Refused("your wallet holds $%.2f of stablecoins, under the $%.2f this needs; nothing was filed"
                       % (cash, amount))
     summary, lands = preview(argv)

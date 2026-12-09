@@ -189,6 +189,13 @@ class WalletCash(unittest.TestCase):
     def test_the_headline_is_used_when_it_reads_cash(self):
         self.assertEqual(self.cash({"cashUsd": 12.5, "spot": {"tokens": []}}), 12.5)
 
+    def test_a_refused_holdings_read_leaves_the_check_to_the_dry_run(self):
+        def refused():
+            raise rail.Unreadable("bevo-read assets failed: Refused, nothing ran")
+        with mock.patch.object(rail, "wallet_stablecoins", refused), \
+                mock.patch.object(rail, "preview", lambda argv: ("receive ~142 USDC (min 141.9)", 141.9)):
+            self.assertEqual(rail.file_trade(["acp", "trade", "--x", "1"], 142, 130)[1], 141.9)
+
     def test_an_unverified_read_falls_back_to_the_known_stablecoin_rows(self):
         tokens = [
             {"symbol": "USDC", "chainId": 42161, "tokenAddress": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
