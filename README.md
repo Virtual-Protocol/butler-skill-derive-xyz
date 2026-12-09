@@ -48,8 +48,8 @@ its signatures, each checked to recover to that address before it is sent. A set
 replaces a key, or one stopped by a refused card, drops the other key (`dropKey`).
 `scripts/session.mjs` is the only code that talks to the vault; it answers on a descriptor
 `rail.py` opens, never on stdout. An image whose vault cannot sign (`VAULT_SIGNS`) is refused
-as `signer_outdated`. A key file `options-trading` left in `~/.options-trading/` is deleted,
-never read: that key sat where the model could read it, so the owner sets up a new one.
+as `signer_outdated`. A key file `options-trading` keeps in `~/.options-trading/` is never
+read: that key sat where the model could read it, so the owner sets up a new one here.
 
 | If this leaks | It can |
 | --- | --- |

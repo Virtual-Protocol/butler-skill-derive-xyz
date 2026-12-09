@@ -875,27 +875,12 @@ def vault_dropkey(wallet, address):
 _SESSIONS = {}
 
 
-def _legacy_cred():
-    """Deletes the key files options-trading kept; a key that sat in a file is never used again."""
-    try:
-        names = os.listdir(LEGACY_CRED_DIR)
-    except OSError:
-        return
-    for name in names:
-        if name.startswith("derive-trade-") and name.endswith(".json"):
-            try:
-                os.remove(os.path.join(LEGACY_CRED_DIR, name))
-            except OSError:
-                pass
-
-
 def load_cred(wallet):
     """The trading key for `wallet` as the vault holds it, in the shape the commands use:
     {wallet, session_key, expiry_sec, header, keys} once set up, else {keys} or {pending, keys}.
     `keys` are the addresses of every key the vault holds for the wallet. Read once a run."""
     key = wallet.lower()
     if key not in _SESSIONS:
-        _legacy_cred()
         got = _vault("read", wallet)
         session = got.get("session") or {}
         keys = [str(k).lower() for k in got.get("keys") or []]

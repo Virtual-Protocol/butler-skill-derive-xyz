@@ -226,10 +226,10 @@ class TradingKeyInTheVault(unittest.TestCase):
                                     "expiry_sec": expiry_sec, "header": {"timestamp": "1", "signature": "0xsig"}}))
         return path
 
-    def test_an_old_key_file_is_deleted_never_imported(self):
+    def test_an_old_key_file_is_never_imported_and_left_to_its_own_skill(self):
         path = self.old_file(int(rail.time.time()) + 60 * 86400)
         self.assertEqual(rail.load_cred(WALLET), {"keys": []})
-        self.assertFalse(path.exists())
+        self.assertTrue(path.exists())
         self.assertEqual([c for c in self.vault.calls if c[0] != "read"], [])
         self.assertEqual(self.vault.keys[WALLET.lower()], {})
 

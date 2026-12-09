@@ -7,8 +7,8 @@
   skill keeps only its address and checks every signature recovers to it. The session in
   `derive.<wallet>` no longer carries `key` or `pending.key`. A renewed key, or one a refused setup
   left, is dropped from the vault (`dropKey`). An image whose vault cannot sign is refused as
-  `signer_outdated`, and must be redeployed. A key file in `~/.options-trading` is deleted, never
-  imported.
+  `signer_outdated`, and must be redeployed. A key file in `~/.options-trading` is never
+  imported; it stays for the options-trading skill that owns it.
 
 - **Signatures follow the server's rule: chat asks, duties sign.** A signature started from chat is
   always a card; a duty's own code signs without asking. Setup in chat is two cards again (the
