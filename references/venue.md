@@ -62,8 +62,9 @@ deposit as step 4 says; then:
   gathers them from every chain (USDC, USDT or USDG, each moved as USDC; also Solana's
   and Hyperliquid's free USDC), Base first. The bridge fee comes out of the amount, and
   Derive credits it a few minutes after it lands.
-- **It files only what cannot arrive short.** The wallet's stablecoins must cover the
-  amount, or it files nothing. Gathering from other chains costs a few cents, which the
+- **It files only what cannot arrive short.** The trade's dry run says whether the
+  wallet's stablecoins cover the amount; when they do not, it files nothing and says
+  how much the wallet holds. Gathering from other chains costs a few cents, which the
   bot takes out of the amount. Derive gives a deposit that arrives under $10 to its security module, so the
   preview's guaranteed arrival (or, for a route through several chains, its estimate
   less the slippage) must clear $10; under it, the reason ends `deposit at least $N`:

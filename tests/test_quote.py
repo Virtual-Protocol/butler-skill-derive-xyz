@@ -592,19 +592,16 @@ class BuyRoutes(unittest.TestCase):
     def setUp(self):
         self.quote = helper("quote")
 
-    def worked(self, gross, mark, ask, cash=None, ceiling=None):
+    def worked(self, gross, mark, ask, ceiling=None):
         q = {"warnings": []}
         inst = {"tick_size": "0.1", "amount_step": "0.01", "minimum_amount": "0.01", "maker_fee_rate": "0.0001"}
         self.quote.PLATFORM["rate"] = 0.0
-        with mock.patch.object(self.quote, "wallet_cash", lambda: cash):
-            size = gross / ask
-            q.update(self.quote.worked("buy", ETH_CALL, inst, size, ask, 1.0, mark, gross + 1, other=ask - 1,
-                                       index=3000, venue_fee=1.0))
-            over = ask / mark - 1
-            q["worked"]["recommended"] = gross >= self.quote.WORK_RECOMMEND_MIN_USD and over >= \
-                self.quote.WORK_RECOMMEND_OVER_FAIR
-            if cash is not None and cash < q["worked"]["fund_usdc"]:
-                q["worked"]["recommended"] = False
+        size = gross / ask
+        q.update(self.quote.worked("buy", ETH_CALL, inst, size, ask, 1.0, mark, gross + 1, other=ask - 1,
+                                   index=3000, venue_fee=1.0))
+        over = ask / mark - 1
+        q["worked"]["recommended"] = gross >= self.quote.WORK_RECOMMEND_MIN_USD and over >= \
+            self.quote.WORK_RECOMMEND_OVER_FAIR
         return q
 
     def test_a_big_buy_well_over_fair_recommends_the_order_manager(self):
@@ -614,9 +611,6 @@ class BuyRoutes(unittest.TestCase):
     def test_a_small_or_fair_buy_takes_the_book(self):
         self.assertFalse(self.worked(500, 100, 106)["worked"]["recommended"])
         self.assertFalse(self.worked(2000, 100, 102)["worked"]["recommended"])
-
-    def test_a_main_wallet_too_short_to_fund_it_never_recommends_it(self):
-        self.assertFalse(self.worked(2000, 100, 106, cash=10)["worked"]["recommended"])
 
     def test_a_ceiling_under_today_names_no_default(self):
         self.assertIn("pick one", self.quote.route_question(False, under_now=True))

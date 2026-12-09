@@ -22,7 +22,7 @@ uses are generic:
 
 | Rail | Used for |
 | --- | --- |
-| `bevo-read assets`, `request` | their USDC per chain, a card's outcome |
+| `request` | a card's outcome |
 | `acp trade` | the deposit (to the account's own deposit address on Ethereum), and home to Base after a withdrawal |
 | `acp wallet sign-message` | the wallet's Derive login (a key's registration and every withdrawal) |
 | `bevo-wallet sign-typed-data` | the owner's approval card for every trade, cancel and withdrawal (`VenueAction`), the trading key's registration, and the Derive withdrawal itself |

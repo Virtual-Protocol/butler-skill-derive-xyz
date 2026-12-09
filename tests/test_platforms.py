@@ -181,34 +181,6 @@ class Platforms(td.Harness):
         self.assertFalse(os.path.exists(rail._watch_path(td.OWNER)))
 
 
-class WalletCash(unittest.TestCase):
-    def cash(self, body):
-        with mock.patch.object(rail, "run_json", lambda argv, what: body):
-            return rail.wallet_stablecoins()
-
-    def test_the_headline_is_used_when_it_reads_cash(self):
-        self.assertEqual(self.cash({"cashUsd": 12.5, "spot": {"tokens": []}}), 12.5)
-
-    def test_a_refused_holdings_read_leaves_the_check_to_the_dry_run(self):
-        def refused():
-            raise rail.Unreadable("bevo-read assets failed: Refused, nothing ran")
-        with mock.patch.object(rail, "wallet_stablecoins", refused), \
-                mock.patch.object(rail, "preview", lambda argv: ("receive ~142 USDC (min 141.9)", 141.9)):
-            self.assertEqual(rail.file_trade(["acp", "trade", "--x", "1"], 142, 130)[1], 141.9)
-
-    def test_an_unverified_read_falls_back_to_the_known_stablecoin_rows(self):
-        tokens = [
-            {"symbol": "USDC", "chainId": 42161, "tokenAddress": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
-             "balance": 35.939025, "verified": None},
-            {"symbol": "USDC", "chainId": 8453, "tokenAddress": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
-             "balance": 0.5},
-            {"symbol": "USDC", "chainId": 56, "tokenAddress": "0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d",
-             "balance": 1.34},
-            {"symbol": "USDC", "chainId": 42161, "tokenAddress": "0x" + "1" * 40, "balance": 1000},
-        ]
-        self.assertAlmostEqual(self.cash({"cashUsd": 0, "spot": {"tokens": tokens}}), 36.439025)
-
-
 class WithdrawAll(td.Harness):
     def signed_withdrawal(self, world, *args):
         self.run_cli(world, *args)

@@ -104,8 +104,7 @@ Four beats, in this order:
    - **Order manager**: it rests at Derive's fair price for up to an hour and reprices as
      the market moves; `worked.saves_up_to_usd` (`saves_up_to_pct`) saved, as an
      estimate; unfilled by then, it buys at the ask, never over the ceiling
-     (`order-manager.md`). With `worked.wallet_short_usd`, add that its wallet is funded
-     from their main wallet, which is that much short: "needs $X more in your main wallet".
+     (`order-manager.md`).
 
    In that order, unless `worked.recommended` is true: then the order manager first,
    marked recommended with its reason in a few words (the ask is

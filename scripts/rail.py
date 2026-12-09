@@ -167,44 +167,6 @@ def derive_prime(wallet):
     return body["account"].get("subaccountId"), None, body["account"]
 
 
-#: Circle's USDC and Tether's USDT on the chains a deposit gathers from, by chain id: the rows a
-#: fallback counts, so a token that only calls itself USDC never does.
-STABLECOINS = {
-    1: {"0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", "0xdac17f958d2ee523a2206206994597c13d831ec7"},
-    8453: {"0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"},
-    42161: {"0xaf88d065e77c8cc2239327c5edb3a432268e5831", "0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9"},
-    10: {"0x0b2c639c533813f4aa9d7837caf62653d097ff85", "0x94b008aa00579c1307b0ef2c499ad98a8ce58e58"},
-    137: {"0x3c499c542cef5e3811e1192ce70d8cc03d5c3359", "0xc2132d05d31c914a87c6611c10748aeb04b58e8f"},
-    56: {"0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d", "0x55d398326f99059ff775485246999027b3197955"},
-    999: {"0xb88339cb7199b77e23db6e890353e22632ba630f"},
-}
-#: Like bevo-server's Cash line: a stablecoin off Base under $2 cannot pay for its own move.
-OFF_BASE_DUST_USD = 2.0
-
-
-def wallet_stablecoins():
-    """The owner's spendable stablecoins on every chain (`cashUsd`), what a trade gathers from. The
-    headline counts only rows the token registry verified, so when that lookup fails it reads $0 with
-    the money still there (live 2026-12-07: $35.94 USDC on Arbitrum read as $0); then the wallet's
-    own USDC and USDT rows are added up instead. The trade's dry run still decides what it can gather."""
-    body = run_json(["bevo-read", "assets"], "bevo-read assets")
-    cash = body.get("cashUsd")
-    if isinstance(cash, bool) or not isinstance(cash, (int, float)):
-        raise Unreadable("bevo-read assets gave no cashUsd")
-    if cash > 0:
-        return float(cash)
-    held = 0.0
-    for t in (body.get("spot") or {}).get("tokens") or []:
-        chain, address = t.get("chainId"), str(t.get("tokenAddress") or "").lower()
-        try:
-            balance = float(t.get("balance") or 0)
-        except (TypeError, ValueError):
-            continue
-        if address in STABLECOINS.get(chain, ()) and (chain == BASE or balance >= OFF_BASE_DUST_USD):
-            held += balance
-    return max(float(cash), held)
-
-
 def trade_argv(amount, chain_out, key, recipient=None):
     argv = ["acp", "trade", "--token-in", "usdc", "--chain-in", str(BASE), "--amount-in", amount,
             "--token-out", "usdc", "--chain-out", str(chain_out)]
@@ -229,16 +191,8 @@ def preview(argv):
 
 
 def file_trade(argv, amount, floor=None):
-    """Check the wallet covers it and the route lands enough, then file it (unless a dry run)."""
-    # No headroom: gathering from other chains costs a few cents, which the bot takes out of the
-    # amount, and the arrival floor below refuses a route that would land short.
-    try:
-        cash = wallet_stablecoins()
-    except Unreadable:
-        cash = None
-    if cash is not None and cash < amount:
-        raise Refused("your wallet holds $%.2f of stablecoins, under the $%.2f this needs; nothing was filed"
-                      % (cash, amount))
+    """Check the route lands enough, then file it (unless a dry run). Whether the wallet covers it is
+    the trade rail's answer: its dry run reads "would fail" with how much the wallet holds."""
     summary, lands = preview(argv)
     if floor is not None:
         if lands is None:

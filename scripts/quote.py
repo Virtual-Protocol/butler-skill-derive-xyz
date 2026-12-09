@@ -506,20 +506,6 @@ def worked_buy_worst(inst, ask, size, max_cost, venue_fee, own=False):
     return max(worst, tick) if own else max(ask, worst)
 
 
-def wallet_cash():
-    """Spendable cash in the owner's main wallet, which funds the order manager's own
-    wallet (rail.wallet_stablecoins: the headline, or its USDC rows when the token registry
-    could not vouch for them); None when it cannot be read."""
-    here = os.path.dirname(os.path.abspath(__file__))
-    if here not in sys.path:
-        sys.path.insert(0, here)
-    try:
-        import rail
-        return rail.wallet_stablecoins()
-    except Exception:  # noqa: BLE001 - an unread wallet only leaves the shortfall unsaid
-        return None
-
-
 def route_question(recommended, under_now=False):
     """The offer's closing route question, saying which way a yes with no pick takes.
     Under an owner's ceiling below today's total, buying now cannot fill: none."""
@@ -880,13 +866,6 @@ def build_buy_quote(product, underlying, budget_usd=None, tenor="monthly",
         over = ask / mark - 1 if mark > 0 else 0.0
         q["worked"]["ask_over_fair_pct"] = rnd(over * 100, 1)
         q["worked"]["recommended"] = gross >= WORK_RECOMMEND_MIN_USD and over >= WORK_RECOMMEND_OVER_FAIR
-        cash = wallet_cash()
-        if cash is not None:
-            fund = q["worked"]["fund_usdc"]
-            q["worked"]["wallet_cash_usd"] = rnd(cash, 2)
-            if cash < fund:  # its card draws on the main wallet, not on Derive
-                q["worked"]["wallet_short_usd"] = int(math.ceil(fund - cash))
-                q["worked"]["recommended"] = False
         q["route_question"] = route_question(q["worked"]["recommended"],
                                              own_ceiling is not None and max_cost < total_r)
     if own_ceiling is not None and max_cost < total_r:
