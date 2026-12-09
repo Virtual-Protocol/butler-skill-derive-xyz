@@ -954,6 +954,9 @@ def card_result(key):
         outcome = read.get("approvalOutcome") or {}
         if outcome.get("signature"):
             return "signed", outcome
+        response = read.get("response") or {}
+        if read.get("state") == "executed" and response.get("signature"):
+            return "signed", response
         status = read.get("approvalStatus")
         # Approved but not yet signed: the signature lands a moment after the tap.
         if status not in ("approved", "signing", "executing") or attempt == 15:

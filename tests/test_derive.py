@@ -279,7 +279,7 @@ class World:
     def card(self, kind="approval"):
         return [a for a in self.filed if kind_of(a) == kind][-1]
 
-    def sign(self, argv=None, key=OWNER_KEY, edit=None):
+    def sign(self, argv=None, key=OWNER_KEY, edit=None, auto=False):
         """The owner signs the last filed card (or `argv`): EIP-191 of its message, or EIP-712 of its
         data (the approval card's own VenueAction, or Derive's Action). `edit` changes the typed data first."""
         argv = argv or self.filed[-1]
@@ -291,8 +291,9 @@ class World:
                 edit(typed)
             digest = (venue.approval_digest if typed["primaryType"] == "VenueAction" else venue.derive_action_digest)
             signature = venue.sign_digest(key, digest(typed))
-        self.cards[self.flag(argv, "--idempotency-key")] = {
-            "state": "manual", "approvalStatus": "confirmed", "approvalOutcome": {"signature": signature}}
+        self.cards[self.flag(argv, "--idempotency-key")] = (
+            {"state": "executed", "approvalStatus": None, "response": {"signature": signature}} if auto else
+            {"state": "manual", "approvalStatus": "confirmed", "approvalOutcome": {"signature": signature}})
 
     # Derive
     def urlopen(self, request, timeout=None):
@@ -905,6 +906,16 @@ class TradingKey(Harness):
         for name in os.listdir(self.tmp.name):
             with open(os.path.join(self.tmp.name, name)) as fh:
                 self.assertNotIn(held["key"][2:], fh.read(), name)
+
+    def test_a_duty_s_hands_free_signatures_register_the_key_on_the_next_run(self):
+        world = World()
+        self.run_cli(world, "login")
+        world.sign(world.card("sign-message"), auto=True)
+        world.sign(world.card("sign-typed-data"), auto=True)
+        code, out, err = self.run_cli(world, "login")
+        self.assertEqual(code, 0, err)
+        [body] = world.calls("private/set_session_key")
+        self.assertEqual(self.vault.items[OWNER.lower()]["address"], body["public_session_key"])
 
     def key_card_rows(self, locale):
         world = World()
