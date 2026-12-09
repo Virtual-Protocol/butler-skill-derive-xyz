@@ -635,5 +635,14 @@ class Listings(unittest.TestCase):
         self.assertIn("\n  ", self.quote.shown({"instrument": "ETH-20261225-2300-P", "size": 0.2}))
 
 
+class Moneyness(unittest.TestCase):
+    def test_pct_otm_is_positive_out_of_the_money_for_puts_and_calls(self):
+        quote = helper("quote")
+        self.assertEqual(quote.moneyness("P", 2000, 2047.7), (2.33, "otm"))
+        self.assertEqual(quote.moneyness("C", 2100, 2000), (5.0, "otm"))
+        self.assertEqual(quote.moneyness("P", 2100, 2000), (-5.0, "itm"))
+        self.assertEqual(quote.moneyness("C", 1900, 2000), (-5.0, "itm"))
+
+
 if __name__ == "__main__":
     unittest.main()

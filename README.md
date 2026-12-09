@@ -138,6 +138,22 @@ background, never failing the command):
 
 Outside a Butler (no `bevo-platforms` on `PATH`) nothing is run.
 
+## Notices
+
+`scripts/portfolio.py` returns only the events that happen later and either need the owner to act or
+settle their money. Who placed the option (the AI Wallet in chat or a duty) never decides it. Order
+fills, cancels and expiries are the chat reply or the account read, never a notice.
+
+| Event | Why it is told | Key |
+| --- | --- | --- |
+| An option held expires within 24 hours | The owner may want to close or roll it before it settles | `expiring:<subaccount>:<instrument>` |
+| An option settled, kept or paid | Every settlement is told: it is the final result of money put in | `settled:<subaccount>:<instrument>` |
+
+Each notice carries `placedFrom` (`{dutyId}` or `{sessionKey}`) when the run that placed the option
+recorded it: `rail.py` keeps one file per wallet and instrument under
+`$BEVO_SKILL_DATA_DIR/derive-xyz/placed-from/`, until four days after expiry. Without that variable
+nothing is recorded and the notices carry no `placedFrom`.
+
 ## Open before release
 
 - The Virtuals platform fee on Derive starts at 0 (`PLATFORM_FEE_RATE` in `scripts/derive.py`).
@@ -256,8 +272,8 @@ scripts/
   account.py                the account read
   rail.py                   the trading key, the vault, the approval card, deposits
   session.mjs               the only code that touches the vault item
-  portfolio.py              the hourly platforms sync, and the expiry notices it returns (with
-                            BEVO_NOTICE_PREVIEW=1, a staging chat sync, a preview of every one)
+  portfolio.py              the hourly platforms sync, and the expiry notices it returns
+                            (with BEVO_NOTICE_PREVIEW=1, a staging chat sync, a preview of every one)
   venue.py                  a duty wallet's teardown
   make_duty.py, duty_program.py   a duty that trades on a rule
 templates/

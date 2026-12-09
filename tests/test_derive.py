@@ -597,6 +597,22 @@ class Bounds(Harness):
         self.assertTrue(world.calls("private/order")[0]["reduce_only"])
         self.assertEqual(world.calls("private/order")[0]["direction"], "sell")
 
+    def test_an_accepted_order_remembers_where_it_was_placed_from(self):
+        data = tempfile.TemporaryDirectory()
+        self.addCleanup(data.cleanup)
+        duty = "11111111-2222-3333-4444-555555555555"
+        env = {"BEVO_SKILL_DATA_DIR": data.name, "BEVO_SESSION_ID": "agent:main:bevo:duty:" + duty}
+        world = World()
+        resting = ["open", "--instrument", PUT, "--size", "0.1", "--max-collateral", "300", "--order", "gtc",
+                   "--min-price", "25", "--idempotency-key", "k:pf"]
+        with mock.patch.dict(os.environ, env):
+            self.run_cli(world, *resting)
+            world.sign()
+            code, _, err = self.run_cli(world, *resting)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(venue.placed_from_of(OWNER, PUT), {"dutyId": duty})
+            self.assertIsNone(venue.placed_from_of(OWNER, "ETH-20261225-2000-P"))
+
     def test_a_post_only_that_would_cross_is_refused(self):
         world = World(order_answer={"error": {"code": 11008, "message": "post only would cross"}})
         resting = ["open", "--instrument", PUT, "--size", "0.1", "--max-collateral", "300", "--order", "post-only",

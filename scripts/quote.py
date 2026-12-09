@@ -232,6 +232,15 @@ def num(x):
     return v if math.isfinite(v) else 0.0
 
 
+def moneyness(opt_type, strike, spot):
+    """How far the strike sits from spot, as a positive share when the option is out of the money
+    (a put below spot, a call above it) and negative when it is in the money."""
+    if not spot:
+        return 0.0, "otm"
+    pct = (spot - strike) / spot * 100 if opt_type == "P" else (strike / spot - 1) * 100
+    return rnd(pct, 2), "otm" if pct >= 0 else "itm"
+
+
 def rnd(v, places):
     # Half-up, so the numbers match bevo-server's quote engine to the cent.
     f = 10 ** places
@@ -589,7 +598,8 @@ def build_quote(product, underlying, collateral_usd, tenor="monthly",
         "instrument": inst["instrument_name"],
         "spot": rnd(spot, 6),
         "strike": strike,
-        "pct_otm": rnd((strike / spot - 1) * 100, 2) if spot else 0.0,
+        "pct_otm": moneyness(opt_type, strike, spot)[0],
+        "moneyness": moneyness(opt_type, strike, spot)[1],
         "expiry": iso(expiry),
         "expiry_sec": expiry,
         "days_to_expiry": rnd(dte, 2),
@@ -782,7 +792,8 @@ def build_buy_quote(product, underlying, budget_usd=None, tenor="monthly",
         "instrument": inst["instrument_name"],
         "spot": rnd(spot, 6),
         "strike": strike,
-        "pct_otm": rnd((strike / spot - 1) * 100, 2) if spot else 0.0,
+        "pct_otm": moneyness(opt_type, strike, spot)[0],
+        "moneyness": moneyness(opt_type, strike, spot)[1],
         "expiry": iso(expiry),
         "expiry_sec": expiry,
         "days_to_expiry": rnd(dte, 2),

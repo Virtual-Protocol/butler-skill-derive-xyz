@@ -1044,6 +1044,9 @@ def nothing_done(intent, side):
     return "Nothing was sold and no collateral is locked." if side == "sell" else "Nothing was bought or spent."
 
 
+PLACED_FROM_GRACE_SEC = 4 * 86400
+
+
 def execute_trade(trader, state):
     """Run 2, after the approval verified: fund the gap, re-check collateral, sign and send the approved order."""
     p = state["payload"]
@@ -1110,6 +1113,7 @@ def execute_trade(trader, state):
                 fill["status"] or "no status", ": %s" % fill["cancel_reason"] if fill["cancel_reason"] else "", none))
     if not resting and not fill["filled"] > 0:
         raise NotFilled("nobody took it inside the approved bound. %s" % none)
+    rail.remember_placed_from(trader.wallet, name, parts["expiry_sec"] + PLACED_FROM_GRACE_SEC)
     filled, gross, fee = fill["filled"], fill["gross"], fill["fee"]
     out.update(order_id=fill["order_id"], filled_size=filled, limit_price=fill["limit_price"],
                avg_price=round(gross / filled, 6) if filled else None, premium_usd=round(gross, 2),

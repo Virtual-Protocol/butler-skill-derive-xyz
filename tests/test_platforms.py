@@ -336,15 +336,6 @@ class Notices(unittest.TestCase):
         blind = portfolio.notices_of(self.view(-0.5, 120), [], {}, self.EXPIRY - 3600)
         self.assertEqual(blind[0], [])
 
-    def test_a_position_still_held_six_hours_after_expiry_is_told_once_as_unsettled(self):
-        self.assertEqual(portfolio.notices_of(self.view(1, 40), [], {}, self.EXPIRY + 5 * 3600)[0], [])
-        notices, _ = portfolio.notices_of(self.view(1, 40), [], {}, self.EXPIRY + 7 * 3600)
-        self.assertEqual([n["key"] for n in notices], ["unsettled:7:" + self.INSTRUMENT])
-        self.assertIn("7 hours ago", notices[0]["text"]["en"])
-        self.assertEqual(notices[0]["push"]["zh"], "你在 Derive 的 ETH 期权尚无结算价")
-        both, _ = portfolio.notices_of(self.view(1, 40), [self.settled(1, 2600.0, -40.0)], {}, self.EXPIRY + 7 * 3600)
-        self.assertEqual([n["key"] for n in both], ["settled:7:" + self.INSTRUMENT])
-
     def test_a_settled_option_is_told_from_the_history_for_72_hours_with_the_derived_net(self):
         now = self.EXPIRY + 3600
         row = self.settled(-0.5, 2600.0, -150.0)
@@ -393,13 +384,6 @@ class Notices(unittest.TestCase):
         notices, _ = portfolio.notices_of(self.view(-0.5, 120), [], {}, self.EXPIRY - 5 * 86400, preview=True)
         self.assertEqual(notices, [])
 
-    def test_preview_tells_unsettled_after_one_hour(self):
-        now = self.EXPIRY + 2 * 3600
-        self.assertEqual(portfolio.notices_of(self.view(1, 40), [], {}, now)[0], [])
-        notices, _ = portfolio.notices_of(self.view(1, 40), [], {}, now, preview=True)
-        self.assertEqual([n["key"] for n in notices], ["preview:unsettled:7:" + self.INSTRUMENT])
-        self.assertEqual(portfolio.notices_of(self.view(1, 40), [], {}, self.EXPIRY + 1800, preview=True)[0], [])
-
     def test_preview_settled_notice_is_the_real_one_with_a_preview_key(self):
         now = self.EXPIRY + 3600
         row = self.settled(-0.5, 2600.0, -150.0)
@@ -423,6 +407,24 @@ class Notices(unittest.TestCase):
             asked.clear()
             portfolio.venue_inputs(WALLET, view, now)
             self.assertEqual(asked, ["ETH-20261214-3000-P"])
+
+    def test_a_notice_carries_placed_from_when_known_and_not_otherwise(self):
+        now = self.EXPIRY - 5 * 3600
+        spots = {self.INSTRUMENT: 2800.0}
+        duty = {"dutyId": "11111111-2222-3333-4444-555555555555"}
+        known = portfolio.notices_of(self.view(-0.5, 120), [], spots, now,
+                                     placed=lambda s: duty if s == self.INSTRUMENT else None)[0]
+        self.assertEqual(known[0]["placedFrom"], duty)
+        bare = portfolio.notices_of(self.view(-0.5, 120), [], spots, now, placed=lambda s: None)[0]
+        self.assertNotIn("placedFrom", bare[0])
+        self.assertNotIn("placedFrom", portfolio.notices_of(self.view(-0.5, 120), [], spots, now)[0][0])
+        row = self.settled(-0.5, 2600.0, -150.0)
+        settled = portfolio.notices_of({"accounts": []}, [row], {}, self.EXPIRY + 600, placed=lambda s: duty)[0]
+        self.assertEqual(settled[0]["placedFrom"], duty)
+
+    def test_a_position_past_expiry_without_a_settlement_tells_nothing(self):
+        self.assertEqual(portfolio.notices_of(self.view(1, 40), [], {}, self.EXPIRY + 7 * 3600)[0], [])
+        self.assertEqual(portfolio.notices_of(self.view(1, 40), [], {}, self.EXPIRY + 7 * 3600, preview=True)[0], [])
 
     def test_every_language_has_every_wording(self):
         self.assertEqual({lang: set(words) for lang, words in portfolio.WORDS.items()}["ko"],

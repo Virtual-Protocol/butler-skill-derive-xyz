@@ -151,10 +151,9 @@ ask, and file nothing this turn.
 
 ### Portfolio
 
-`scripts/portfolio.py` is Butler's Platforms sync; in chat use `account`. It returns expiry
-notices: a heads-up within a day, a note if no settlement price six hours after, the outcome
-once settled; never from orders. A duty's `REPORTS_OWN_POSITIONS` or `REPORTS_POSITIONS`
-silences them.
+`scripts/portfolio.py` is Butler's Platforms sync; in chat use `account`. Its notices: a heads-up
+a day before expiry, and the outcome once settled; never from orders. A duty's
+`REPORTS_OWN_POSITIONS` or `REPORTS_POSITIONS` silences them.
 
 ### Duty usage
 

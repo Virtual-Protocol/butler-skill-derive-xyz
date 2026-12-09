@@ -65,11 +65,12 @@ the option can expire. Never say where an order or position stands from earlier 
 conversation. Read `account` first and say what it shows; an order no longer in
 `openOrders` has ended.
 
-## Expiry notices
+## Notices
 
-Nothing is filed for a resting order. The portfolio sync reads what the account holds, so
-it picks the option up from its first fill, at what it cost, and an order that ends with
-nothing filled leaves it nothing to tell.
+Nothing is filed for a resting order, and its fill, cancel or expiry sends no notice. The
+portfolio sync reads what the account holds, so it picks the option up from its first fill and
+gives that option's expiry and settlement notices; an order that ends with nothing filled
+leaves it nothing to tell.
 
 ## When the market passes their price
 

@@ -1521,7 +1521,7 @@ class PutIncomeLiveReads(unittest.TestCase):
             q = self.read("quote", "--product", "cash_secured_put", "--underlying", "ETH", "--collateral", "5000",
                           "--risk", risk)
             self.assertEqual(q["strategy"]["risk"], risk)
-            self.assertLessEqual(q["pct_otm"], -table["min_below_pct"] + 0.01)
+            self.assertGreaterEqual(q["pct_otm"], table["min_below_pct"] - 0.01)
             self.assertLessEqual(abs(q["delta"]), table["max_delta"])
             self.assertIsInstance(q["strategy"]["below_floor"], bool)
 

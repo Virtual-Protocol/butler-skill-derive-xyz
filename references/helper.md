@@ -117,6 +117,7 @@ lowest strike, or `null` when the put is that one. Puts only.
 | --- | --- |
 | `instrument` | Derive's name, e.g. `ETH-20261030-2300-P`; passed to `--instrument` as is |
 | `strike`, `expiry`, `days_to_expiry` | the price and the instant the note turns on, as Derive states it |
+| `pct_otm`, `moneyness` | how far the strike is from spot, in percent, positive when out of the money (a put below spot, a call above it) and negative in the money; `moneyness` says `otm` or `itm`. Say "2.3% below the current price" for an `otm` put, never "in the money" |
 | `size` | contracts, which are units of the asset; passed to `--size` as is |
 | `collateral.amount` | what the note locks: USDC for a put, units of the asset for a call; passed to `--max-collateral` |
 | `collateral.usd` | the same in dollars |

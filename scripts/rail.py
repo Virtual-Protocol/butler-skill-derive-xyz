@@ -320,6 +320,80 @@ def deposit(amount, key, mode="file"):
 # --- the trading key, in Butler's vault ----------------------------------------------------
 
 #: What this skill keeps on disk: approvals waiting for the owner and their locks. Never a key.
+PLACED_FROM_CAP = 2000
+DUTY_SESSION = re.compile(r"^agent:main:bevo:duty:([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$")
+
+
+def placed_from():
+    """Where this run was started from, read only from the environment: a duty's run is
+    {"dutyId": uuid}, a chat's {"sessionKey": key}, anything else None."""
+    duty = DUTY_SESSION.match(os.environ.get("BEVO_SESSION_ID") or "")
+    if duty:
+        return {"dutyId": duty.group(1).lower()}
+    key = (os.environ.get("BEVO_TURN_SESSION_KEY") or "").strip()
+    return {"sessionKey": key} if key and len(key) <= 200 else None
+
+
+def _placed_dir():
+    base = os.environ.get("BEVO_SKILL_DATA_DIR")
+    return os.path.join(base, "derive-xyz", "placed-from") if base else None
+
+
+def _placed_path(directory, wallet, instrument):
+    name = hashlib.sha256(("%s|%s" % (str(wallet).lower(), instrument)).encode()).hexdigest()[:32]
+    return os.path.join(directory, name + ".json")
+
+
+def remember_placed_from(wallet, instrument, until):
+    """Keep where an order for `instrument` came from, one file per wallet and instrument, until
+    `until` (unix seconds). Expired files are pruned and at most PLACED_FROM_CAP are kept. Nothing
+    happens without BEVO_SKILL_DATA_DIR or a known source; a failure to write never fails the trade."""
+    directory, source = _placed_dir(), placed_from()
+    if not directory or not source:
+        return
+    now = time.time()
+    try:
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        path = _placed_path(directory, wallet, instrument)
+        tmp = "%s.%d.tmp" % (path, os.getpid())
+        with open(tmp, "w") as f:
+            json.dump({"placedFrom": source, "at": now, "until": until}, f)
+        os.replace(tmp, path)
+        kept = []
+        for entry in os.listdir(directory):
+            if not entry.endswith(".json"):
+                continue
+            full = os.path.join(directory, entry)
+            try:
+                with open(full) as f:
+                    row = json.load(f)
+                if float(row["until"]) < now:
+                    os.remove(full)
+                else:
+                    kept.append((float(row["at"]), full))
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+        for _, full in sorted(kept)[:max(0, len(kept) - PLACED_FROM_CAP)]:
+            os.remove(full)
+    except OSError:
+        return
+
+
+def placed_from_of(wallet, instrument):
+    directory = _placed_dir()
+    if not directory:
+        return None
+    try:
+        with open(_placed_path(directory, wallet, instrument)) as f:
+            row = json.load(f)
+        source = row["placedFrom"]
+        if float(row["until"]) >= time.time() and isinstance(source, dict) and len(source) == 1:
+            return source
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return None
+
+
 STATE_DIR = os.environ.get("DERIVE_XYZ_HOME") or os.path.expanduser("~/.derive-xyz")
 #: Where options-trading kept the key before this skill; read once, moved into the vault, deleted.
 LEGACY_CRED_DIR = os.path.expanduser("~/.options-trading")

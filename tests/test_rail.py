@@ -8,6 +8,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 import urllib.error
@@ -295,6 +296,59 @@ class SessionScript(unittest.TestCase):
     def test_an_unknown_field_is_refused(self):
         with self.assertRaises(rail.Refused):
             rail._vault("set", WALLET, json.dumps({"secret": "x"}))
+
+
+class PlacedFrom(unittest.TestCase):
+    DUTY = "11111111-2222-3333-4444-555555555555"
+    NAME = "ETH-20261225-3000-P"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        env = {"BEVO_SKILL_DATA_DIR": self.tmp.name, "BEVO_SESSION_ID": "", "BEVO_TURN_SESSION_KEY": ""}
+        patch = mock.patch.dict(os.environ, env)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.dir = pathlib.Path(self.tmp.name) / "derive-xyz" / "placed-from"
+
+    def test_the_source_is_a_duty_key_else_the_chat_key_else_none(self):
+        self.assertIsNone(rail.placed_from())
+        os.environ["BEVO_TURN_SESSION_KEY"] = "agent:main:bevo:chat-1"
+        self.assertEqual(rail.placed_from(), {"sessionKey": "agent:main:bevo:chat-1"})
+        os.environ["BEVO_SESSION_ID"] = "agent:main:bevo:duty:" + self.DUTY
+        self.assertEqual(rail.placed_from(), {"dutyId": self.DUTY})
+        os.environ["BEVO_SESSION_ID"] = "agent:main:bevo:main"
+        self.assertEqual(rail.placed_from(), {"sessionKey": "agent:main:bevo:chat-1"})
+
+    def test_a_remembered_source_is_read_back_per_wallet_and_instrument_until_it_lapses(self):
+        os.environ["BEVO_SESSION_ID"] = "agent:main:bevo:duty:" + self.DUTY
+        rail.remember_placed_from(WALLET, self.NAME, time.time() + 100)
+        self.assertEqual(rail.placed_from_of(WALLET.upper().replace("0X", "0x"), self.NAME), {"dutyId": self.DUTY})
+        self.assertIsNone(rail.placed_from_of(WALLET, "ETH-20261225-2000-P"))
+        self.assertEqual([p.suffix for p in self.dir.iterdir()], [".json"])
+        row = json.loads(next(self.dir.iterdir()).read_text())
+        self.assertEqual(set(row), {"placedFrom", "at", "until"})
+        later = time.time() + 200
+        with mock.patch.object(rail.time, "time", lambda: later):
+            self.assertIsNone(rail.placed_from_of(WALLET, self.NAME))
+
+    def test_a_write_prunes_expired_files_and_keeps_at_most_the_cap(self):
+        os.environ["BEVO_TURN_SESSION_KEY"] = "agent:main:bevo:chat-1"
+        rail.remember_placed_from(WALLET, "ETH-20201225-3000-P", time.time() - 1)
+        with mock.patch.object(rail, "PLACED_FROM_CAP", 2):
+            for n in range(4):
+                rail.remember_placed_from(WALLET, "ETH-2026122%d-3000-P" % n, time.time() + 100)
+        self.assertIsNone(rail.placed_from_of(WALLET, "ETH-20201225-3000-P"))
+        self.assertEqual(len(list(self.dir.iterdir())), 2)
+
+    def test_nothing_is_written_without_the_data_dir_or_a_source(self):
+        rail.remember_placed_from(WALLET, self.NAME, time.time() + 100)
+        self.assertFalse(self.dir.exists())
+        os.environ["BEVO_TURN_SESSION_KEY"] = "agent:main:bevo:chat-1"
+        del os.environ["BEVO_SKILL_DATA_DIR"]
+        rail.remember_placed_from(WALLET, self.NAME, time.time() + 100)
+        self.assertIsNone(rail.placed_from_of(WALLET, self.NAME))
+
 
 if __name__ == "__main__":
     unittest.main()

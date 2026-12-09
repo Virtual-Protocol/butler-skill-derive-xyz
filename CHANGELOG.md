@@ -6,16 +6,18 @@ The Derive half of `options-trading` 2.19.0 as a skill of its own, built like `a
 and `ondoperps-xyz`.
 
 - **Expiry notices come from the portfolio sync; the `derive-lifecycle` template is removed.**
-  `scripts/portfolio.py` returns `notices` (a heads-up within a day of an option's expiry, a
-  note when no settlement price exists six hours after, and the outcome from Derive's
-  `private/get_option_settlement_history`, each once, in en, ko and zh) and `awakeUntil`, two
-  hours past the latest expiry held. The wording moved from the old template. A duty's
+  `scripts/portfolio.py` returns `notices` (a heads-up within a day of an option's expiry and
+  the outcome from Derive's `private/get_option_settlement_history`, each once, in en, ko and zh)
+  and `awakeUntil`, seven hours past the latest expiry held. The wording moved from the old template. A duty's
   `REPORTS_OWN_POSITIONS` (renamed from `REPORTS_OWN_OPTIONS`) or `REPORTS_POSITIONS` (new, on
   `derive-put-delivery`, replacing its `EXCEPT` in `derive-lifecycle`) silences them. SKILL.md
   step 7 is gone and the steps after it are renumbered.
+- **Notices record where they were placed from.** `rail.py` keeps `placedFrom` per wallet and
+  instrument when an order is accepted; the portfolio notices carry it.
+- **`pct_otm` is positive out of the money** for puts and calls, with a `moneyness` field.
 - **A staging notice preview.** With `BEVO_NOTICE_PREVIEW=1` in its environment (set by the
   Butler only on a staging chat-asked sync) `scripts/portfolio.py` returns a notice for every
-  unexpired option held, the no-settlement note after one hour, and every key prefixed `preview:`.
+  unexpired option held, and every key prefixed `preview:`.
   Without it nothing changes.
 - **The put-income roll is the owner's to name**: `--roll daily|weekly|monthly` on `quote`,
   `minimum` and `make_duty.py` (`ROLL_PERIODS` in `quote.py`: nearest to 1, 9 or 28 days out, at
