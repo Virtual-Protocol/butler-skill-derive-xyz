@@ -86,7 +86,7 @@ SPREAD_WARN_SHARE = 0.10
 SPREAD_GUARD_SHARE = 0.20
 SPREAD_MIN_USD = 1.00
 FEE_WARN_SHARE = 0.15
-FEE_GUARD_SHARE = 0.30
+FEE_GUARD_SHARE = 0.90
 SAFEGUARDS = ("spread", "fees")
 # A close or a buy-back only ever warns, past this many vol points.
 MAX_VOL_GAP_PTS = 5.0
