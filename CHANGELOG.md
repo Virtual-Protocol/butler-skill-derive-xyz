@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Signatures follow the server's rule: chat asks, duties sign.** A signature started from chat is
+  always a card; a duty's own code signs without asking. Setup in chat is two cards again (the
+  login, then the trading key). Card titles now come from each signature's purpose, reworded as a
+  short sentence of what is signed.
+
 ## 0.1.0
 
 The Derive half of `options-trading` 2.19.0 as a skill of its own, built like `aster-dex`

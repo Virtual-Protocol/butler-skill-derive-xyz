@@ -81,10 +81,8 @@ place of asking.
 
 ### Why its own wallet
 
-Butler signs hands-free only for a duty's own wallet, so a duty that trades always runs
-from one: it trades the moment it fires, with no card to miss; it deposits on the venue
-itself; its money has its own account and Platforms row, apart from the owner's; and it
-can be copied. Free USDC already in their main options account stays there: the duty is
+A duty that trades always runs from its own wallet: it deposits on the venue itself; its
+money has its own account and Platforms row, apart from the owner's; and it can be copied. Free USDC already in their main options account stays there: the duty is
 funded from the AI Wallet by one card. When they want a card for every trade, or set
 aside less than $11 (the venue's minimum deposit), trade it in chat instead.
 

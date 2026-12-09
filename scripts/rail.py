@@ -676,10 +676,10 @@ WORDS = {
         "side_buy": "Buy", "side_sell": "Sell",
         "purpose_open": "Approve this Derive sale", "purpose_buy": "Approve this Derive buy",
         "purpose_close": "Approve closing this Derive option", "purpose_cancel": "Approve cancelling a Derive order",
-        "purpose_login_withdraw": "Log in to Derive to withdraw",
-        "purpose_withdraw": "Withdraw {amount} USDC from Derive to your wallet",
-        "purpose_login_setup": "Set up option trading on your Derive account",
-        "purpose_key": "Let Butler trade options on your Derive account (trading key)",
+        "purpose_login_withdraw": "Log in to Derive (no money moves)",
+        "purpose_withdraw": "Withdraw {amount} USDC from Derive back to this wallet",
+        "purpose_login_setup": "Log in to Derive (no money moves)",
+        "purpose_key": "Authorize a Derive trading key (cannot withdraw)",
         "wd_action": "Withdraw USDC to your wallet", "wd_amount": "{usd} USDC", "wd_network": "Ethereum",
         "wd_fee": "Up to $1.00 (Derive)", "wd_gather": "{usd} into subaccount {id}",
         "key_action": "Register a trading key",
@@ -729,10 +729,10 @@ WORDS = {
         "side_buy": "매수", "side_sell": "매도",
         "purpose_open": "이 Derive 매도 승인", "purpose_buy": "이 Derive 매수 승인",
         "purpose_close": "이 Derive 옵션 청산 승인", "purpose_cancel": "Derive 주문 취소 승인",
-        "purpose_login_withdraw": "출금을 위한 Derive 로그인",
-        "purpose_withdraw": "Derive에서 내 지갑으로 {amount} USDC 출금",
-        "purpose_login_setup": "Derive 계정에서 옵션 거래 설정",
-        "purpose_key": "Butler가 Derive 계정에서 옵션을 거래하도록 허용 (거래 키)",
+        "purpose_login_withdraw": "Derive 로그인 (자금 이동 없음)",
+        "purpose_withdraw": "Derive에서 이 지갑으로 {amount} USDC 출금",
+        "purpose_login_setup": "Derive 로그인 (자금 이동 없음)",
+        "purpose_key": "Derive 거래 키 승인 (출금 불가)",
         "wd_action": "내 지갑으로 USDC 출금", "wd_amount": "{usd} USDC", "wd_network": "이더리움",
         "wd_fee": "최대 $1.00 (Derive)", "wd_gather": "하위 계정 {id}(으)로 {usd} 먼저 모음",
         "key_action": "거래 키 등록",
@@ -781,10 +781,10 @@ WORDS = {
         "side_buy": "买入", "side_sell": "卖出",
         "purpose_open": "批准此 Derive 卖出", "purpose_buy": "批准此 Derive 买入",
         "purpose_close": "批准平仓此 Derive 期权", "purpose_cancel": "批准取消 Derive 订单",
-        "purpose_login_withdraw": "登录 Derive 以提现",
-        "purpose_withdraw": "从 Derive 提现 {amount} USDC 到您的钱包",
-        "purpose_login_setup": "在您的 Derive 账户上设置期权交易",
-        "purpose_key": "允许 Butler 在您的 Derive 账户交易期权（交易密钥）",
+        "purpose_login_withdraw": "登录 Derive（不涉及资金）",
+        "purpose_withdraw": "从 Derive 提现 {amount} USDC 回到此钱包",
+        "purpose_login_setup": "登录 Derive（不涉及资金）",
+        "purpose_key": "授权 Derive 交易密钥（无法提现）",
         "wd_action": "提现 USDC 到您的钱包", "wd_amount": "{usd} USDC", "wd_network": "以太坊",
         "wd_fee": "最多 $1.00（Derive）", "wd_gather": "先将 {usd} 归集到子账户 {id}",
         "key_action": "注册交易密钥",
@@ -964,10 +964,9 @@ def card_result(key):
     return "waiting", None
 
 
-def file_signature(argv, what, hands_free=False):
-    """File one sign card, or sign hands-free (a duty's own wallet, or `hands_free` typed data the
-    owner's own wallet may sign unasked); its JSON answer."""
-    return run_json(argv + (["--auto-execute"] if AUTO_EXECUTE or hands_free else []) + ["--json"], what)
+def file_signature(argv, what):
+    """File one sign card (or sign hands-free in a duty); its JSON answer."""
+    return run_json(argv + (["--auto-execute"] if AUTO_EXECUTE else []) + ["--json"], what)
 
 
 def abi_session_key_data(address, expiry_sec, scopes=()):
@@ -1002,9 +1001,6 @@ TRADE_PROTOCOL_SCOPES = ["trade:orderbook:option", "trade:rfq:option", "transfer
 SETUP_CARD_LINE = ("Two cards ask you, once, to let Butler trade options on your Derive account: a login with "
                    "your wallet, and a trading key that cannot withdraw or send money out of Derive. Each trade "
                    "still waits for your own approval. Approve both within 15 minutes.")
-SETUP_LOGIN_LINE = ("One card asks you, once, to log in to Derive with your wallet, so Butler can finish setting up "
-                    "a trading key that cannot withdraw or send money out of Derive. Each trade still waits for "
-                    "your own approval. Approve it within 15 minutes.")
 
 
 def derive_session_key(wallet):
@@ -1035,28 +1031,20 @@ def derive_session_key(wallet):
         file_signature(["acp", "wallet", "sign-message", "--message", stamp, "--purpose",
                         say("purpose_login_setup"), "--idempotency-key", tag + ":login"],
                        "acp wallet sign-message")
-        signed = file_signature(["bevo-wallet", "sign-typed-data", "--data", json.dumps(typed), "--chain-id", "1",
+        file_signature(["bevo-wallet", "sign-typed-data", "--data", json.dumps(typed), "--chain-id", "1",
                         "--purpose", say("purpose_key"),
                         "--reading", json.dumps({
                             label("Action"): say("key_action"), label("Permitted"): say("key_permitted"),
                             label("Not permitted"): say("key_not_permitted"), label("Key"): address,
                             label("Valid until"): valid_until(expiry, now)},
                             ensure_ascii=False),
-                        "--idempotency-key", tag + ":key"], "bevo-wallet sign-typed-data", hands_free=True)
-        if signed.get("status") == "signed" and signed.get("signature"):
-            pending["key_signature"] = signed["signature"]
-            save_cred(wallet, {**cred, "pending": pending})
-    if pending.get("key_signature"):
-        states = [card_result(pending["tag"] + ":login"), ("signed", {"signature": pending["key_signature"]})]
-    else:
-        states = [card_result(pending["tag"] + suffix) for suffix in (":login", ":key")]
+                        "--idempotency-key", tag + ":key"], "bevo-wallet sign-typed-data")
+    states = [card_result(pending["tag"] + suffix) for suffix in (":login", ":key")]
     if any(state == "refused" for state, _ in states):
         save_cred(wallet, {k: v for k, v in cred.items() if k != "pending"})
         why = "; ".join(str(v) for state, v in states if state == "refused")
         raise Refused("the Derive key cards were not signed (%s); run it again to ask anew" % why)
     if any(state == "waiting" for state, _ in states):
-        if pending.get("key_signature"):
-            return waiting("derive", [pending["tag"] + ":login"], SETUP_LOGIN_LINE)
         return waiting("derive", [pending["tag"] + ":login", pending["tag"] + ":key"], SETUP_CARD_LINE)
     login, action = states[0][1], states[1][1]
     message = pending["typed"]["message"]
