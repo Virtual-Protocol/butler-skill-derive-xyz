@@ -120,7 +120,7 @@ ask, and file nothing this turn.
 
    One bound per close. At their price: `references/resting.md`; RFQ: `references/rfq.md`;
    order manager: `references/order-manager.md`. It files the approval card (step 8); the first trade on Derive
-   adds the trading key's two cards, once. Say its `card_line`.
+   adds the trading key's setup, once: a login card (the wallet signs the key itself where it can, else a second card). Say its `card_line`.
 
 6. [FIXED] It trades the moment they approve and sends them the outcome; never poll.
    Asked later, run **the same command again** for the fill, maybe partial: `filled_size`

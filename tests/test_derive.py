@@ -267,6 +267,9 @@ class World:
         elif argv[:3] == ["acp", "wallet", "sign-message"] or argv[:2] == ["bevo-wallet", "sign-typed-data"]:
             self.filed.append(argv)
             body = {"status": "manual_signing_required", "approvalId": len(self.filed)}
+            if getattr(self, "hands_free", False) and "--auto-execute" in argv and kind_of(argv) != "sign-message":
+                typed = json.loads(self.flag(argv, "--data"))
+                body = {"status": "signed", "signature": venue.sign_digest(OWNER_KEY, venue.derive_action_digest(typed))}
         elif argv[:2] == ["bevo-read", "request"]:
             body = self.cards.get(argv[2], {"state": "manual", "approvalStatus": "pending"})
         else:
@@ -905,6 +908,21 @@ class TradingKey(Harness):
         for name in os.listdir(self.tmp.name):
             with open(os.path.join(self.tmp.name, name)) as fh:
                 self.assertNotIn(held["key"][2:], fh.read(), name)
+
+    def test_the_wallet_signs_the_key_unasked_so_only_the_login_waits_on_the_owner(self):
+        world = World()
+        world.hands_free = True
+        code, out, _ = self.run_cli(world, "login")
+        self.assertEqual(out["waiting_for"], "signature")
+        self.assertEqual(len(out["sign_keys"]), 1)
+        self.assertTrue(out["sign_keys"][0].endswith(":login"))
+        self.assertIn("--auto-execute", world.card("sign-typed-data"))
+        self.assertNotIn("--auto-execute", world.card("sign-message"))
+        world.sign(world.card("sign-message"))
+        code, out, err = self.run_cli(world, "login")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(world.calls("private/set_session_key")), 1)
+        self.assertEqual(len([a for a in world.filed if kind_of(a) == "sign-typed-data"]), 1)
 
     def key_card_rows(self, locale):
         world = World()

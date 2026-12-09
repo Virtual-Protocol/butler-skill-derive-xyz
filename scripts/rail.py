@@ -964,9 +964,10 @@ def card_result(key):
     return "waiting", None
 
 
-def file_signature(argv, what):
-    """File one sign card (or sign hands-free in a duty); its JSON answer."""
-    return run_json(argv + (["--auto-execute"] if AUTO_EXECUTE else []) + ["--json"], what)
+def file_signature(argv, what, hands_free=False):
+    """File one sign card, or sign hands-free (a duty's own wallet, or `hands_free` typed data the
+    owner's own wallet may sign unasked); its JSON answer."""
+    return run_json(argv + (["--auto-execute"] if AUTO_EXECUTE or hands_free else []) + ["--json"], what)
 
 
 def abi_session_key_data(address, expiry_sec, scopes=()):
@@ -1001,6 +1002,9 @@ TRADE_PROTOCOL_SCOPES = ["trade:orderbook:option", "trade:rfq:option", "transfer
 SETUP_CARD_LINE = ("Two cards ask you, once, to let Butler trade options on your Derive account: a login with "
                    "your wallet, and a trading key that cannot withdraw or send money out of Derive. Each trade "
                    "still waits for your own approval. Approve both within 15 minutes.")
+SETUP_LOGIN_LINE = ("One card asks you, once, to log in to Derive with your wallet, so Butler can finish setting up "
+                    "a trading key that cannot withdraw or send money out of Derive. Each trade still waits for "
+                    "your own approval. Approve it within 15 minutes.")
 
 
 def derive_session_key(wallet):
@@ -1031,20 +1035,28 @@ def derive_session_key(wallet):
         file_signature(["acp", "wallet", "sign-message", "--message", stamp, "--purpose",
                         say("purpose_login_setup"), "--idempotency-key", tag + ":login"],
                        "acp wallet sign-message")
-        file_signature(["bevo-wallet", "sign-typed-data", "--data", json.dumps(typed), "--chain-id", "1",
+        signed = file_signature(["bevo-wallet", "sign-typed-data", "--data", json.dumps(typed), "--chain-id", "1",
                         "--purpose", say("purpose_key"),
                         "--reading", json.dumps({
                             label("Action"): say("key_action"), label("Permitted"): say("key_permitted"),
                             label("Not permitted"): say("key_not_permitted"), label("Key"): address,
                             label("Valid until"): valid_until(expiry, now)},
                             ensure_ascii=False),
-                        "--idempotency-key", tag + ":key"], "bevo-wallet sign-typed-data")
-    states = [card_result(pending["tag"] + suffix) for suffix in (":login", ":key")]
+                        "--idempotency-key", tag + ":key"], "bevo-wallet sign-typed-data", hands_free=True)
+        if signed.get("status") == "signed" and signed.get("signature"):
+            pending["key_signature"] = signed["signature"]
+            save_cred(wallet, {**cred, "pending": pending})
+    if pending.get("key_signature"):
+        states = [card_result(pending["tag"] + ":login"), ("signed", {"signature": pending["key_signature"]})]
+    else:
+        states = [card_result(pending["tag"] + suffix) for suffix in (":login", ":key")]
     if any(state == "refused" for state, _ in states):
         save_cred(wallet, {k: v for k, v in cred.items() if k != "pending"})
         why = "; ".join(str(v) for state, v in states if state == "refused")
         raise Refused("the Derive key cards were not signed (%s); run it again to ask anew" % why)
     if any(state == "waiting" for state, _ in states):
+        if pending.get("key_signature"):
+            return waiting("derive", [pending["tag"] + ":login"], SETUP_LOGIN_LINE)
         return waiting("derive", [pending["tag"] + ":login", pending["tag"] + ":key"], SETUP_CARD_LINE)
     login, action = states[0][1], states[1][1]
     message = pending["typed"]["message"]
