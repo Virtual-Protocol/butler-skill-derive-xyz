@@ -19,9 +19,9 @@ import derive  # noqa: E402
 import fake_vault  # noqa: E402
 
 OWNER_KEY = 0x59C6995E998F97A5A0044966F0945389DC9E86DAE88C7A8412F4603B6B78690D
-OWNER = venue.address_of(OWNER_KEY)
+OWNER = fake_vault.address_of(OWNER_KEY)
 TRADE_KEY = 0x4C0883A69102937D6231471B5DBB6204FE5129617082792AE468D01A3F362318
-TRADE_SIGNER = venue.address_of(TRADE_KEY)
+TRADE_SIGNER = fake_vault.address_of(TRADE_KEY)
 OTHER_KEY = 0x8B3A350CF5C34C9194CA85829A2DF0EC3153BE0318B5E2D3348E872092EDFFBA
 ASSET = "0x4bb4c3cdc7562f08e9910a0c7d8bb7e108861eb4"
 USDC = "0x6879287835a86f50f784313dbed5e5ccc5bb8481"
@@ -71,7 +71,7 @@ class Vectors(unittest.TestCase):
         A = "0x4bb4c3cdc7562f08e9910a0c7d8bb7e108861eb4"
         legs = lambda d: [{"instrument_name": PUT, "asset": A, "sub_id": "123", "price": "12.3", "amount": "0.1",
                            "direction": d}]
-        signer = venue.address_of(VECTOR_KEY)
+        signer = fake_vault.address_of(VECTOR_KEY)
         built = {
             "order": derive.encode_trade(A, "39614081257132168796771975168", "12.5", "0.1", "11.587", 12345, False),
             "order_bid": derive.encode_trade(A, "7", "0.3", "2", "1.000001", 99, True),
@@ -91,7 +91,7 @@ class Vectors(unittest.TestCase):
                                         VECTOR_OWNER if owner_signs else signer)
             got = venue.derive_action_digest(typed)
             self.assertEqual("0x" + got.hex(), digest, name)
-            self.assertEqual(venue.sign_digest(VECTOR_KEY, got), signature, name)
+            self.assertEqual(fake_vault.sign_digest(VECTOR_KEY, got), signature, name)
             self.assertEqual(venue.recover_address(got, signature), signer, name)
 
     def test_approval_digest_and_signature_match_viem_and_recover(self):
@@ -100,7 +100,7 @@ class Vectors(unittest.TestCase):
                                      1764000300)
         got = venue.approval_digest(typed)
         self.assertEqual("0x" + got.hex(), digest)
-        self.assertEqual(venue.sign_digest(OWNER_KEY, got), signature)
+        self.assertEqual(fake_vault.sign_digest(OWNER_KEY, got), signature)
         self.assertEqual(venue.recover_address(got, signature), OWNER)
         typed["message"]["summary"] = "Sell 1 ETH-20261225-3000-P (opens a put)"
         self.assertNotEqual(venue.recover_address(venue.approval_digest(typed), signature), OWNER)
@@ -203,10 +203,10 @@ class ApprovalCard(unittest.TestCase):
         rows, payload = [list(r) for r in self.ROWS], {"op": "open", "size": "0.1"}
         typed = venue.approval_typed(rows, "k:1", venue.details_hash(rows, payload), 2000)
         state = {"rows": rows, "payload": payload, "typed": typed, "expires_sec": 2000}
-        good = {"signature": venue.sign_digest(OWNER_KEY, venue.approval_digest(typed))}
+        good = {"signature": fake_vault.sign_digest(OWNER_KEY, venue.approval_digest(typed))}
         venue.verify_approval(state, OWNER, good, now=1000)
         cases = [
-            (state, {"signature": venue.sign_digest(OTHER_KEY, venue.approval_digest(typed))}, 1000, "not signed by"),
+            (state, {"signature": fake_vault.sign_digest(OTHER_KEY, venue.approval_digest(typed))}, 1000, "not signed by"),
             ({**state, "payload": {**payload, "size": "1"}}, good, 1000, "not the one the card showed"),
             ({**state, "rows": rows[:-1] + [["Platform fee", "$9.00 (Virtuals)"]]}, good, 1000, "not the one the card"),
             (state, good, 2000, "expired"),
@@ -284,13 +284,13 @@ class World:
         data (the approval card's own VenueAction, or Derive's Action). `edit` changes the typed data first."""
         argv = argv or self.filed[-1]
         if kind_of(argv) == "sign-message":
-            signature = venue.sign_message(key, self.flag(argv, "--message"))
+            signature = fake_vault.sign_message(key, self.flag(argv, "--message"))
         else:
             typed = json.loads(self.flag(argv, "--data"))
             if edit:
                 edit(typed)
             digest = (venue.approval_digest if typed["primaryType"] == "VenueAction" else venue.derive_action_digest)
-            signature = venue.sign_digest(key, digest(typed))
+            signature = fake_vault.sign_digest(key, digest(typed))
         self.cards[self.flag(argv, "--idempotency-key")] = (
             {"state": "executed", "approvalStatus": None, "response": {"signature": signature}} if auto else
             {"state": "manual", "approvalStatus": "confirmed", "approvalOutcome": {"signature": signature}})
@@ -899,13 +899,38 @@ class TradingKey(Harness):
                                                    "transfer:existing_subaccount", "transfer:new_subaccount"])
         self.assertEqual((body["offchain_scopes"], body["label"]), (["account_info"], "butler-derive-xyz"))
         held = self.vault.items[OWNER.lower()]
-        self.assertTrue(held["key"] and held["header"])
+        self.assertTrue(held["header"])
+        self.assertNotIn("key", held)
         self.assertEqual(held["address"], body["public_session_key"])
+        self.assertEqual(list(self.vault.keys[OWNER.lower()]), [body["public_session_key"].lower()])
         self.assertNotIn("pending", held)
-        # The key lives in the vault alone: nothing on disk carries it.
+        secret = "%064x" % self.vault.keys[OWNER.lower()][body["public_session_key"].lower()]
+        self.assertNotIn(secret, json.dumps(venue._SESSIONS))
         for name in os.listdir(self.tmp.name):
             with open(os.path.join(self.tmp.name, name)) as fh:
-                self.assertNotIn(held["key"][2:], fh.read(), name)
+                self.assertNotIn(secret, fh.read(), name)
+
+    def test_a_renewed_key_drops_the_old_one_from_the_vault(self):
+        self.vault.put(OWNER, {"wallet": OWNER, "session_key": TRADE_SIGNER, "key": hex(TRADE_KEY),
+                               "expiry_sec": int(venue.time.time()) + 86400, "header": {"timestamp": "1", "signature": "0x"}})
+        world = World()
+        self.run_cli(world, "login")
+        self.assertEqual(len(self.vault.keys[OWNER.lower()]), 2)
+        world.sign(world.card("sign-message"))
+        world.sign(world.card("sign-typed-data"))
+        code, out, err = self.run_cli(world, "login")
+        self.assertEqual(code, 0, err)
+        [body] = world.calls("private/set_session_key")
+        self.assertEqual(list(self.vault.keys[OWNER.lower()]), [body["public_session_key"].lower()])
+
+    def test_a_signature_that_does_not_recover_to_the_key_is_never_sent(self):
+        Harness.trade_key(self)
+        self.vault.forge = OTHER_KEY
+        world = World()
+        code, out, err = self.run_cli(world, "orders")
+        self.assertNotEqual(code, 0)
+        self.assertIn("did not recover", err)
+        self.assertEqual(world.http, [])
 
     def test_a_duty_s_hands_free_signatures_register_the_key_on_the_next_run(self):
         world = World()
@@ -966,6 +991,7 @@ class TradingKey(Harness):
         self.assertEqual(code, 2, err)
         self.assertIn("run it again to ask anew", err)
         self.assertNotIn("pending", self.vault.items[OWNER.lower()])
+        self.assertEqual(self.vault.keys[OWNER.lower()], {})
         filed = len(world.filed)
         code, out, _ = self.run_cli(world, "login")
         self.assertEqual(out["waiting_for"], "signature")

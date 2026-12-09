@@ -295,10 +295,9 @@ class Trader:
 
     def __init__(self, wallet, cred):
         self.wallet = rail.checksummed(wallet)
-        self.key = int(cred["key"], 16)
-        self.signer = rail.address_of(self.key)
+        self.signer = rail.checksummed(cred["session_key"])
         stamp = str(int(time.time() * 1000))
-        self.headers = rail.derive_headers(self.wallet, stamp, rail.sign_message(self.key, stamp))
+        self.headers = rail.derive_headers(self.wallet, stamp, rail.vault_sign_message(self.wallet, self.signer, stamp))
 
     def private(self, method, params):
         return rpc(method, params, self.headers)
@@ -306,10 +305,7 @@ class Trader:
     def sign_action(self, subaccount, module, data, ttl):
         typed = rail.derive_action(subaccount, action_nonce(), module, data, int(time.time()) + ttl,
                                     self.wallet, self.signer)
-        digest = rail.derive_action_digest(typed)
-        signature = rail.sign_digest(self.key, digest)
-        if rail.recover_address(digest, signature) != self.signer:
-            raise Unreadable("the trading key's signature did not recover to it; nothing was sent")
+        signature = rail.vault_sign_action(self.wallet, self.signer, typed)
         return {"nonce": typed["message"]["nonce"], "signer": self.signer, "signature": signature,
                 "signature_expiry_sec": int(typed["message"]["expiry"])}
 

@@ -254,8 +254,8 @@ does it. A link install fetches the scripts named here.
   may have traded, never re-run.
 - `scripts/rail.py`: what every command shares: Butler's commands, the approval card,
   the deposit, and the trading key's setup.
-- `scripts/session.mjs`: the trading key in Butler's vault (`derive.<wallet>`), run by
-  `rail.py` only; it prints nothing.
+- `scripts/session.mjs`: the trading key in Butler's vault (`derive.<wallet>`), made and
+  signed with there, run by `rail.py` only; it prints nothing.
 - `scripts/portfolio.py`: the Platforms row, run by Butler's sync, never in chat.
 - `scripts/venue.py`: `precheck` and `withdraw` for a duty wallet's teardown, run by
   Butler, never in chat.

@@ -27,7 +27,7 @@ uses are generic:
 | `acp wallet sign-message` | the wallet's Derive login (a key's registration and every withdrawal) |
 | `bevo-wallet sign-typed-data` | the owner's approval card for every trade, cancel and withdrawal (`VenueAction`), the trading key's registration, and the Derive withdrawal itself |
 | `bevo-wallet signer` | which wallet signs here |
-| The Butler's vault (`BEVO_SIGNER`'s `getSecret` / `updateSecret`) | the trading key: one venue credential per wallet, `derive.<wallet>` |
+| The Butler's vault (`BEVO_SIGNER`'s `getSecret` / `updateSecret` / `keygen` / `signWith` / `dropKey`) | the trading key: made, kept and signed with inside the vault, one venue credential per wallet, `derive.<wallet>` |
 
 The skills contract says a signing skill should not need `acp`; this one declares it, as
 `aster-dex`, `ondoperps-xyz` and `outcome-xyz` do, for the deposit and the login.
@@ -41,12 +41,15 @@ login card and a `bevo-wallet sign-typed-data` card that registers the key with 
 subaccounts) plus `account_info`. **It cannot withdraw**: a withdrawal is a fresh login
 and a Derive action signed by the wallet itself.
 
-The key lives in the vault item `derive.<wallet>`, labelled `Derive trading key (trading
-wallet)` or `(duty wallet)`. `scripts/session.mjs` is the only code that touches it; it
-answers on a descriptor `rail.py` opens, never on stdout, so the model cannot print the
-key by running it. A key `options-trading` left in
-`~/.options-trading/derive-trade-<wallet>.json` is moved into the vault the first time it
-is read, and the file deleted.
+The key is made inside the vault item `derive.<wallet>`, labelled `Derive trading key
+(trading wallet)` or `(duty wallet)`, and never leaves it: the vault signs Derive's actions
+and the key's login with it (`keygen`, `signWith`), and the skill sees only its address and
+its signatures, each checked to recover to that address before it is sent. A setup that
+replaces a key, or one stopped by a refused card, drops the other key (`dropKey`).
+`scripts/session.mjs` is the only code that talks to the vault; it answers on a descriptor
+`rail.py` opens, never on stdout. An image whose vault cannot sign (`VAULT_SIGNS`) is refused
+as `signer_outdated`. A key file `options-trading` left in `~/.options-trading/` is deleted,
+never read: that key sat where the model could read it, so the owner sets up a new one.
 
 | If this leaks | It can |
 | --- | --- |
@@ -271,7 +274,7 @@ scripts/
   quote.py, market.py       quotes and market reads (run through derive.py)
   account.py                the account read
   rail.py                   the trading key, the vault, the approval card, deposits
-  session.mjs               the only code that touches the vault item
+  session.mjs               the only code that talks to the vault: keygen, sign, the session
   portfolio.py              the hourly platforms sync, and the expiry notices it returns
                             (with BEVO_NOTICE_PREVIEW=1, a staging chat sync, a preview of every one)
   venue.py                  a duty wallet's teardown

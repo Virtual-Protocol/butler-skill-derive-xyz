@@ -120,7 +120,7 @@ class Failure(Exception):
 
 
 def read_only():
-    """Nothing here may write: the old options-trading key file is never imported into the vault."""
+    """Nothing here may write: not even the key files options-trading left are deleted."""
     rail.LEGACY_CRED_DIR = os.path.join(os.sep, "nonexistent", "derive-xyz")
     rail.save_cred = lambda wallet, cred: (_ for _ in ()).throw(rail.Refused("this read writes nothing"))
     # The wallet's USDC on Ethereum is not held at Derive; the sync reads only the venue.
