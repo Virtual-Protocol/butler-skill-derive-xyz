@@ -44,7 +44,8 @@ and a Derive action signed by the wallet itself.
 The key is made inside the vault item `derive.<wallet>`, labelled `Derive trading key
 (trading wallet)` or `(duty wallet)`, and never leaves it: the vault signs Derive's actions
 and the key's login with it (`keygen`, `signWith`), and the skill sees only its address and
-its signatures, each checked to recover to that address before it is sent. A setup that
+its signatures, each checked to recover to that address before it is sent. No login is kept: each account read
+signs a fresh one in the vault. A setup that
 replaces a key, or one stopped by a refused card, drops the other key (`dropKey`).
 `scripts/session.mjs` is the only code that talks to the vault; it answers on a descriptor
 `rail.py` opens, never on stdout. An image whose vault cannot sign (`VAULT_SIGNS`) is refused

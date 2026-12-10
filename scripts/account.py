@@ -303,7 +303,7 @@ def ethereum_usdc(wallet):
 def derive_read_cred(wallet):
     """The trading key, which reads the account too, or NEEDS_SETUP: a read never files a card."""
     cred = rail.load_cred(wallet)
-    if cred.get("header") and cred.get("expiry_sec", 0) > time.time() + 3600:
+    if cred.get("session_key") and cred.get("expiry_sec", 0) > time.time() + 3600:
         return cred
     return NEEDS_SETUP
 
@@ -396,7 +396,7 @@ def read_derive(wallet):
     cred = derive_read_cred(wallet)
     if cred is NEEDS_SETUP:
         return {**body, **NEEDS_SETUP}
-    headers = rail.derive_headers(wallet, cred["header"]["timestamp"], cred["header"]["signature"])
+    headers = rail.login_headers(cred)
     def read(sid):
         sub = derive.rpc("private/get_subaccount", {"subaccount_id": sid}, headers) or {}
         # The fallback subaccount Derive also creates (manager 0) trades nothing.
@@ -420,7 +420,7 @@ def derive_settlements(wallet, since_sec):
     cred = derive_read_cred(wallet)
     if cred is NEEDS_SETUP:
         raise Refused("this butler has no trading key for the wallet")
-    headers = rail.derive_headers(wallet, cred["header"]["timestamp"], cred["header"]["signature"])
+    headers = rail.login_headers(cred)
     body = derive.rpc("private/get_option_settlement_history", {"wallet": wallet}, headers) or {}
     out = []
     for row in body.get("settlements") or []:

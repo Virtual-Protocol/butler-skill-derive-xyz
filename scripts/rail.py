@@ -877,7 +877,7 @@ _SESSIONS = {}
 
 def load_cred(wallet):
     """The trading key for `wallet` as the vault holds it, in the shape the commands use:
-    {wallet, session_key, expiry_sec, header, keys} once set up, else {keys} or {pending, keys}.
+    {wallet, session_key, expiry_sec, keys} once set up, else {keys} or {pending, keys}.
     `keys` are the addresses of every key the vault holds for the wallet. Read once a run."""
     key = wallet.lower()
     if key not in _SESSIONS:
@@ -888,16 +888,16 @@ def load_cred(wallet):
         if session.get("pending"):
             cred["pending"] = session["pending"]
         address = str(session.get("address") or "")
-        if address and address.lower() in keys and session.get("header"):
+        if address and address.lower() in keys:
             cred.update(wallet=checksummed(wallet), session_key=checksummed(address),
-                        expiry_sec=int(session.get("expirySec") or 0), header=session["header"])
+                        expiry_sec=int(session.get("expirySec") or 0))
         _SESSIONS[key] = cred
     return _SESSIONS[key]
 
 
 def save_cred(wallet, cred):
     """Writes `cred` (load_cred's shape) over what the vault holds for `wallet`."""
-    patch = {"address": cred.get("session_key"), "expirySec": cred.get("expiry_sec"), "header": cred.get("header"),
+    patch = {"address": cred.get("session_key"), "expirySec": cred.get("expiry_sec"), "header": None,
              "pending": cred.get("pending")}
     _vault("set", wallet, json.dumps(patch))
     _SESSIONS[wallet.lower()] = cred
@@ -969,6 +969,11 @@ def derive_headers(wallet, timestamp, signature):
     return {"X-DeriveWallet": wallet, "X-DeriveTimestamp": timestamp, "X-DeriveSignature": signature}
 
 
+def login_headers(cred):
+    stamp = str(int(time.time() * 1000))
+    return derive_headers(cred["wallet"], stamp, vault_sign_message(cred["wallet"], cred["session_key"], stamp))
+
+
 def derive_private(method, params, headers):
     body = http_json("%s/%s" % (DERIVE_API, method), params, headers)
     if body.get("error"):
@@ -998,11 +1003,11 @@ def derive_session_key(wallet):
     Setting it up: the owner's Derive login (their wallet's signature of a timestamp) and their
     SET_SESSION_KEY action for a new key with TRADE_SCOPES, on every subaccount. The key is made
     and kept in Butler's vault, which signs with it; this process sees only its address. Then the
-    key signs its own login once; Derive holds a session key's login to no freshness window, so
-    that one header reads the account until the key expires."""
+    key signs one login to check it works. Nothing of that login is kept: each account read signs a
+    fresh one in the vault."""
     cred = load_cred(wallet)
     now = time.time()
-    if cred.get("header") and cred.get("expiry_sec", 0) - now > RENEW_WITHIN_DAYS * 86400:
+    if cred.get("session_key") and cred.get("expiry_sec", 0) - now > RENEW_WITHIN_DAYS * 86400:
         return cred
     pending = cred.get("pending")
     if not pending:
@@ -1044,11 +1049,11 @@ def derive_session_key(wallet):
         "signature": action["signature"], "signature_expiry_sec": int(message["expiry"])},
         derive_headers(wallet, pending["stamp"], login["signature"]))
     stamp = str(int(time.time() * 1000))
-    header = {"timestamp": stamp, "signature": vault_sign_message(wallet, pending["address"], stamp)}
-    derive_private("private/get_subaccounts", {"wallet": wallet}, derive_headers(wallet, stamp, header["signature"]))
+    derive_private("private/get_subaccounts", {"wallet": wallet},
+                   derive_headers(wallet, stamp, vault_sign_message(wallet, pending["address"], stamp)))
     held = cred.get("keys") or []
     cred = {"wallet": wallet, "session_key": checksummed(pending["address"]), "expiry_sec": pending["expiry"],
-            "header": header, "keys": [pending["address"].lower()]}
+            "keys": [pending["address"].lower()]}
     save_cred(wallet, cred)
     _drop_keys(wallet, held, pending["address"])
     return cred

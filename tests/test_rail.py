@@ -234,18 +234,16 @@ class TradingKeyInTheVault(unittest.TestCase):
         self.assertEqual(self.vault.keys[WALLET.lower()], {})
 
     def test_a_session_whose_key_the_vault_no_longer_holds_is_not_set_up(self):
-        self.vault.put(WALLET, {"session_key": "0x" + "cd" * 20, "expiry_sec": 4102444800,
-                                "header": {"timestamp": "2", "signature": "0xv"}})
-        self.assertNotIn("header", rail.load_cred(WALLET))
+        self.vault.put(WALLET, {"session_key": "0x" + "cd" * 20, "expiry_sec": 4102444800})
+        self.assertNotIn("session_key", rail.load_cred(WALLET))
 
     def test_no_python_state_holds_a_key(self):
         address = rail.vault_keygen(WALLET)
-        rail.save_cred(WALLET, {"session_key": address, "expiry_sec": 4102444800,
-                                "header": {"timestamp": "3", "signature": "0x"}})
+        rail.save_cred(WALLET, {"session_key": address, "expiry_sec": 4102444800})
         rail._SESSIONS.clear()
         cred = rail.load_cred(WALLET)
         self.assertEqual(cred["session_key"], address)
-        self.assertEqual(set(cred), {"wallet", "session_key", "expiry_sec", "header", "keys"})
+        self.assertEqual(set(cred), {"wallet", "session_key", "expiry_sec", "keys"})
         secret = "%x" % self.vault.keys[WALLET.lower()][address.lower()]
         self.assertNotIn(secret, json.dumps([cred, rail._SESSIONS, self.vault.items]))
         signature = rail.vault_sign_message(WALLET, address, "1764000000000")
@@ -266,8 +264,7 @@ class TradingKeyInTheVault(unittest.TestCase):
 
     def test_saving_drops_what_the_new_value_leaves_out(self):
         rail.save_cred(WALLET, {"pending": {"tag": "t"}})
-        rail.save_cred(WALLET, {"session_key": "0x" + "ef" * 20, "expiry_sec": 1,
-                                "header": {"timestamp": "3", "signature": "0x"}})
+        rail.save_cred(WALLET, {"session_key": "0x" + "ef" * 20, "expiry_sec": 1})
         self.assertNotIn("pending", self.vault.items[WALLET.lower()])
 
 
@@ -296,8 +293,7 @@ class SessionScript(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             address = rail.vault_keygen(WALLET)
-            cred = {"wallet": WALLET, "session_key": address, "expiry_sec": 4102444800,
-                    "header": {"timestamp": "1", "signature": "0xsig"}}
+            cred = {"wallet": WALLET, "session_key": address, "expiry_sec": 4102444800}
             rail.save_cred(WALLET, cred)
             rail._SESSIONS.clear()
             got = rail.load_cred(WALLET)
@@ -306,7 +302,7 @@ class SessionScript(unittest.TestCase):
                                        WALLET, address)
             action = rail.vault_sign_action(WALLET, address, typed)
         self.assertEqual(out.getvalue(), "")
-        self.assertEqual((got["session_key"], got["expiry_sec"], got["header"]), (address, 4102444800, cred["header"]))
+        self.assertEqual((got["session_key"], got["expiry_sec"]), (address, 4102444800))
         self.assertEqual(got["keys"], [address.lower()])
         self.assertEqual(rail.recover_address(rail.eip191_digest("1764000000000"), signature), address)
         self.assertEqual(rail.recover_address(rail.derive_action_digest(typed), action), address)

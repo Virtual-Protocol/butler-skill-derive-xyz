@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **The login header is no longer kept in the vault:** each account read signs a fresh one in the vault.
+
 - **The skill never holds a key.** The trading key is made inside Butler's vault
   (`keygen`) and the vault signs with it (`signWith`): Derive's actions, and the key's login. The
   skill keeps only its address and checks every signature recovers to it. The session in

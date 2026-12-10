@@ -407,13 +407,14 @@ class Notices(unittest.TestCase):
 
     def test_the_settlement_history_is_read_for_the_wallet_under_its_trading_key(self):
         calls = []
-        cred = {"header": {"timestamp": "1", "signature": "0xs"}, "expiry_sec": 9e12}
+        cred = {"wallet": WALLET, "session_key": "0x" + "ab" * 20, "expiry_sec": 9e12}
         body = {"settlements": [
             {"instrument_name": self.INSTRUMENT, "subaccount_id": 7, "amount": "-0.5", "expiry": self.EXPIRY,
              "settlement_price": "2600", "settlement_value": "-200", "option_settlement_pnl": "-150"},
             {"instrument_name": self.INSTRUMENT, "subaccount_id": 8, "amount": "-0.5", "expiry": 1000},
             {"instrument_name": "garbage", "amount": "1", "expiry": self.EXPIRY}]}
         with mock.patch.object(account, "derive_read_cred", lambda w: cred), \
+                mock.patch.object(account.rail, "login_headers", lambda c: {"X-DeriveSignature": "0xs"}), \
                 mock.patch.object(account.derive, "rpc", lambda m, p, h=None: calls.append((m, p, h)) or body):
             rows = account.derive_settlements(WALLET, self.EXPIRY - 100)
         self.assertEqual(calls[0][:2], ("private/get_option_settlement_history", {"wallet": WALLET}))

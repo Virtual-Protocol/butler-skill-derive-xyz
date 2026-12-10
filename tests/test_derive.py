@@ -390,7 +390,7 @@ class Harness(unittest.TestCase):
 
     def trade_key(self):
         self.vault.put(OWNER, {"wallet": OWNER, "session_key": TRADE_SIGNER, "key": hex(TRADE_KEY),
-                               "expiry_sec": 4102444800, "header": {"timestamp": "1", "signature": "0x"}})
+                               "expiry_sec": 4102444800})
 
     def run_cli(self, world, *argv):
         derive._PUBLIC.clear()
@@ -899,7 +899,7 @@ class TradingKey(Harness):
                                                    "transfer:existing_subaccount", "transfer:new_subaccount"])
         self.assertEqual((body["offchain_scopes"], body["label"]), (["account_info"], "butler-derive-xyz"))
         held = self.vault.items[OWNER.lower()]
-        self.assertTrue(held["header"])
+        self.assertNotIn("header", held)
         self.assertNotIn("key", held)
         self.assertEqual(held["address"], body["public_session_key"])
         self.assertEqual(list(self.vault.keys[OWNER.lower()]), [body["public_session_key"].lower()])
@@ -912,7 +912,7 @@ class TradingKey(Harness):
 
     def test_a_renewed_key_drops_the_old_one_from_the_vault(self):
         self.vault.put(OWNER, {"wallet": OWNER, "session_key": TRADE_SIGNER, "key": hex(TRADE_KEY),
-                               "expiry_sec": int(venue.time.time()) + 86400, "header": {"timestamp": "1", "signature": "0x"}})
+                               "expiry_sec": int(venue.time.time()) + 86400})
         world = World()
         self.run_cli(world, "login")
         self.assertEqual(len(self.vault.keys[OWNER.lower()]), 2)
