@@ -112,7 +112,9 @@ and `CLOSE_MAX_COST`.
 (`scripts/venue.py`, virtuals-agent `docs/skills-contract.md`):
 
 - `precheck` reports free USDC, each option (`closable` while it has not expired), resting orders and
-  what they hold back. A balance no larger than Derive's $1 withdrawal fee is a `held`
+  what they hold back. A withdrawal Derive accepted is recorded (`scripts/transit.py`) and
+  counts as `inTransitUsd` until its USDC lands on Ethereum or Derive marks it settled; one
+  that failed or is not seen after an hour makes the wallet unreadable. A balance no larger than Derive's $1 withdrawal fee is a `held`
   row. A wallet with no Derive account is empty; one whose key is not in the vault is
   unreadable, never empty.
 - `withdraw` cancels every resting order, then with `--all` closes each option at market, sold
@@ -294,6 +296,7 @@ scripts/
   portfolio.py              the hourly platforms sync, and the expiry notices it returns
                             (with BEVO_NOTICE_PREVIEW=1, a staging chat sync, a preview of every one)
   venue.py                  a duty wallet's teardown
+  transit.py                withdrawals sent from Derive and not yet arrived
   make_duty.py, duty_program.py   a duty that trades on a rule
 templates/
   derive-put-delivery/      watch one sold put, buying the asset if assigned

@@ -9,6 +9,7 @@ import os
 import pathlib
 import re
 import subprocess
+import tempfile
 import types
 import unittest
 from unittest import mock
@@ -18,6 +19,7 @@ from test_derive import venue as rail
 import account
 import derive
 import portfolio
+import transit
 import venue
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -182,6 +184,19 @@ class Platforms(td.Harness):
 
 
 class WithdrawAll(td.Harness):
+    def test_an_accepted_withdrawal_is_recorded_and_a_refused_one_is_not(self):
+        world = td.World(subs=[td.sub(7, 1, "12.34")])
+        self.run_cli(world, "withdraw", "--amount", "5", "--idempotency-key", "k:bad")
+        world.sign(world.card("sign-message"))
+        world.sign(world.card("sign-typed-data"), key=td.OTHER_KEY)
+        code, _, _ = self.run_cli(world, "withdraw", "--amount", "5", "--idempotency-key", "k:bad")
+        self.assertEqual((code, transit._load()), (2, {}))
+        world = td.World(subs=[td.sub(7, 1, "12.34")])
+        self.signed_withdrawal(world, "withdraw", "--amount", "5", "--idempotency-key", "k:ok")
+        [rec] = transit._load()[td.OWNER.lower()]
+        self.assertEqual((rec["amountUsd"], rec["maxFeeUsd"]), (5.0, 1.0))
+        self.assertGreater(rec["at"], 1_700_000_000)
+
     def signed_withdrawal(self, world, *args):
         self.run_cli(world, *args)
         world.sign(world.card("sign-message"))
@@ -268,7 +283,8 @@ class Teardown(unittest.TestCase):
 
     def test_a_solana_wallet_or_no_account_reads_empty(self):
         self.assertEqual(venue._args(["precheck", "--address", "4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T"])[1], None)
-        with mock.patch.object(venue, "_read", lambda address: None):
+        with mock.patch.object(venue, "_read", lambda address: None), \
+                mock.patch.object(venue.transit, "in_transit", lambda a, n: {"usd": 0.0, "items": [], "unreadable": None}):
             out = venue.precheck(WALLET)
         self.assertEqual((out["readable"], out["freeUsd"], out["positions"]), (True, 0, []))
 
@@ -509,6 +525,124 @@ class Closing(unittest.TestCase):
             plan = derive.plan_order(self.INST, self.ticker(mark=10, bid="9.5", bid_size="3"), 2800.0, ceiling, "sell",
                                      n, net_min=floor, reduce_only=True)
             self.assertGreaterEqual(derive.num(plan["limit_price"]), 8.0)
+
+
+class InTransit(unittest.TestCase):
+    NOW = 1_800_000_000
+    PAYOUT = transit.PAYOUT_ADDRESSES[0]
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        patch = mock.patch.object(rail, "STATE_DIR", self.tmp.name)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.logs, self.history, self.chain_down, self.blocks = [], [], False, {}
+
+    def chain(self, method, params, deadline, now):
+        if self.chain_down:
+            raise transit.Failed("rpc down")
+        if method == "eth_blockNumber":
+            return hex(20_000_000)
+        if method == "eth_getLogs":
+            return self.logs
+        return {"timestamp": hex(self.blocks[int(params[0], 16)])}
+
+    def history_of(self, address):
+        if self.history is None:
+            raise transit.Failed("history down")
+        return self.history
+
+    def run_it(self):
+        with mock.patch.object(transit, "_chain", self.chain), mock.patch.object(transit, "_history", self.history_of):
+            return transit.in_transit(WALLET, lambda: self.NOW)
+
+    def add(self, amount=25.0, ago=600, op="op-1"):
+        at = self.NOW - ago
+        self.oldest = min(getattr(self, "oldest", at), at)
+        transit.record(WALLET, amount, 1.0, at, op)
+        return at
+
+    def land(self, usd, block=19_999_990, stamp=None, tx="0xaa"):
+        self.logs.append({"blockNumber": hex(block), "data": hex(int(usd * 1e6)), "transactionHash": tx, "logIndex": "0x0"})
+        self.blocks[block] = stamp if stamp is not None else self.NOW - 60
+
+    def test_a_recorded_withdrawal_is_in_transit_until_its_usdc_lands(self):
+        self.add()
+        got = self.run_it()
+        self.assertEqual((got["usd"], got["unreadable"], len(got["items"])), (25.0, None, 1))
+        self.land(24.5)
+        got = self.run_it()
+        self.assertEqual((got["usd"], got["unreadable"]), (0.0, None))
+        self.assertEqual(transit._load(), {})
+
+    def test_settled_in_derive_s_history_alone_confirms_it(self):
+        self.add()
+        self.history = [{"operation_id": "op-1", "batch_status": "Settled", "amount": "25"}]
+        self.assertEqual(self.run_it()["usd"], 0.0)
+        self.assertEqual(transit._load(), {})
+
+    def test_an_amount_outside_the_fee_window_does_not_match(self):
+        self.add()
+        self.land(23.9)
+        self.assertEqual(self.run_it()["usd"], 25.0)
+        self.logs.clear()
+        self.land(25.5)
+        self.assertEqual(self.run_it()["usd"], 25.0)
+
+    def test_a_transfer_before_the_withdrawal_does_not_match(self):
+        self.add()
+        self.land(25.0, stamp=self.NOW - 3000)
+        self.assertEqual(self.run_it()["usd"], 25.0)
+
+    def test_one_transfer_confirms_one_record(self):
+        self.add(ago=900, op="a")
+        self.add(ago=600, op="b")
+        self.land(24.8)
+        got = self.run_it()
+        self.assertEqual((got["usd"], len(transit._load()[WALLET.lower()])), (25.0, 1))
+        self.land(24.8, block=19_999_995, tx="0xbb")
+        self.assertEqual(self.run_it()["usd"], 0.0)
+
+    def test_an_error_status_is_unreadable_and_names_the_amount(self):
+        self.add()
+        self.history = [{"operation_id": "op-1", "batch_status": "RejectedError"}]
+        got = self.run_it()
+        self.assertIn("Derive withdrawal of $25.00 failed (status RejectedError); check Derive", got["unreadable"])
+
+    def test_unconfirmed_after_an_hour_is_unreadable(self):
+        self.add(ago=3700)
+        got = self.run_it()
+        self.assertIn("not seen on Ethereum after 1 h", got["unreadable"])
+        self.assertIn("$25.00 sent at", got["unreadable"])
+
+    def test_both_sources_failing_with_records_is_unreadable_never_zero(self):
+        self.add()
+        self.chain_down, self.history = True, None
+        got = self.run_it()
+        self.assertIsNotNone(got["unreadable"])
+        self.assertEqual(got["usd"], 25.0)
+
+    def test_without_a_ledger_a_pending_history_entry_counts(self):
+        self.history = [{"operation_id": "x", "batch_status": "Pending", "amount": "12.5", "timestamp": self.NOW - 100},
+                        {"operation_id": "y", "batch_status": "Settled", "amount": "7", "timestamp": self.NOW - 100},
+                        {"operation_id": "z", "batch_status": "SigError", "amount": "9", "timestamp": self.NOW - 100},
+                        {"operation_id": "w", "batch_status": "Pending", "amount": "3", "timestamp": self.NOW - 90000}]
+        got = self.run_it()
+        self.assertEqual((got["usd"], got["unreadable"]), (12.5, None))
+
+    def test_without_a_ledger_and_nothing_pending_it_is_zero(self):
+        self.history = [{"operation_id": "y", "batch_status": "Settled", "amount": "7", "timestamp": self.NOW - 100}]
+        self.assertEqual(self.run_it(), {"usd": 0.0, "items": [], "unreadable": None})
+
+    def test_precheck_reports_what_is_in_transit_and_blocks_on_unreadable(self):
+        with mock.patch.object(venue, "_read", lambda address: view(0)), mock.patch.object(
+                venue.transit, "in_transit", lambda a, n: {"usd": 25.0, "items": [], "unreadable": None}):
+            self.assertEqual(venue.precheck(WALLET)["inTransitUsd"], 25.0)
+        with mock.patch.object(venue, "_read", lambda address: view(0)), mock.patch.object(
+                venue.transit, "in_transit", lambda a, n: {"usd": 0, "items": [], "unreadable": "stuck"}):
+            out = venue.precheck(WALLET)
+        self.assertEqual((out["readable"], out["reason"]), (False, "stuck"))
 
 
 class Notices(unittest.TestCase):

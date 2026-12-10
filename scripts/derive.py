@@ -60,6 +60,7 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rail  # noqa: E402
+import transit  # noqa: E402
 from rail import Refused, Unreadable  # noqa: E402
 
 MODULES = {
@@ -1504,6 +1505,7 @@ def withdraw(args):
             rail.end_approval(key, why)
             raise Refused(why)
         raise Anomaly("Derive may have taken the withdrawal (%s); it was not sent again. Check the account." % exc)
+    transit.record(wallet, p["amount"], WITHDRAW_MAX_FEE_USD, time.time(), transit.operation_id_of(res))
     out = {"venue": "derive", "withdrawn_usdc": p["amount"], "subaccount_id": p["subaccount_id"], "to": wallet,
            "gathered_first_usd": p["gather"], "max_fee_usd": 1.0, "arrives": "about 20 minutes, on Ethereum",
            "derive": res}

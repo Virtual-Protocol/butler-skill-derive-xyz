@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Money leaving Derive counts as in transit.** A withdrawal is recorded when Derive accepts it and stays in `inTransitUsd` until its USDC lands on Ethereum or Derive marks it settled, so a duty can't be deleted while its money is on the way.
+
 - **A duty's close-out closes options at a fair price.** `venue.py withdraw --all` buys back or sells each option at market when the book is within 10% of Derive's mark or no more than $1 off it for the whole position, never past that limit; otherwise it keeps it, says why, and retries on the next pass. The cash leaves once, after every position is closed, so Derive's withdrawal fee is paid once; while any option is kept, the cash waits for the next pass. `--cash` still closes nothing.
 
 - **The Platforms read rides out Derive's rate limit.** On staging the hourly sync failed most hours with

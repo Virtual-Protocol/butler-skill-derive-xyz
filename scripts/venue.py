@@ -34,6 +34,7 @@ import account  # noqa: E402
 import portfolio  # noqa: E402
 import derive  # noqa: E402
 import rail  # noqa: E402
+import transit  # noqa: E402
 
 VENUE = "derive-xyz"
 ROWS_MAX = 200
@@ -79,21 +80,24 @@ def _read(address):
     return view if view.get("exists") else None
 
 
-def precheck(address):
-    """`freeUsd` is the USDC a withdrawal can gather now. Derive lists no deposit or withdrawal
-    still on its way that the helper reads, so nothing is in transit."""
+def precheck(address, now=time.time):
+    """`freeUsd` is the USDC a withdrawal can gather now; `inTransitUsd` is what a withdrawal sent
+    earlier has not yet landed on Ethereum, which keeps the duty from being deleted."""
     try:
         view = _read(address)
     except (rail.Refused, rail.Unreadable) as exc:
         return _unreadable("Derive could not be read for this wallet: %s" % exc)
+    moving = transit.in_transit(address, now)
+    if moving["unreadable"]:
+        return _unreadable(moving["unreadable"])
     if view is None:
-        return _empty()
+        return {**_empty(), "inTransitUsd": round(moving["usd"], 2)}
     positions, orders = view.get("positions") or [], view.get("openOrders") or []
     if len(positions) > ROWS_MAX or len(orders) > ROWS_MAX:
         return _unreadable("too many positions or orders to list")
     free = float(view.get("freeForNewPutsUsd") or 0)
     out = {"venue": VENUE, "readable": True, "reason": None, "freeUsd": free if free > DUST_USD else 0,
-           "inTransitUsd": 0, "positions": [], "orders": []}
+           "inTransitUsd": round(moving["usd"], 2), "positions": [], "orders": []}
     for p in positions:
         out["positions"].append({"key": p["instrument"], "title": _title(p),
                                  "valueUsd": None if p["valueUsd"] is None else abs(p["valueUsd"]),
