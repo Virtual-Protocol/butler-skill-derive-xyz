@@ -86,7 +86,7 @@ SPREAD_WARN_SHARE = 0.10
 SPREAD_GUARD_SHARE = 0.20
 SPREAD_MIN_USD = 1.00
 FEE_WARN_SHARE = 0.15
-FEE_GUARD_SHARE = 0.90
+FEE_GUARD_SHARE = 0.30
 SAFEGUARDS = ("spread", "fees")
 # A close or a buy-back only ever warns, past this many vol points.
 MAX_VOL_GAP_PTS = 5.0
@@ -475,11 +475,21 @@ def check_spread(q, share, given_usd, text):
         q["warnings"].append(said)
 
 
+def fee_guard_share():
+    """FEE_GUARD_SHARE, or the fraction in DERIVE_FEE_GUARD_SHARE when it is above 0 and at most 1."""
+    try:
+        share = float(os.environ.get("DERIVE_FEE_GUARD_SHARE", ""))
+    except ValueError:
+        return FEE_GUARD_SHARE
+    return share if 0 < share <= 1 else FEE_GUARD_SHARE
+
+
 def check_fees(q, drag):
-    """Warn past FEE_WARN_SHARE of the premium, hold back past FEE_GUARD_SHARE."""
-    if drag > FEE_GUARD_SHARE:
+    """Warn past FEE_WARN_SHARE of the premium, hold back past the fee guard share."""
+    guard = fee_guard_share()
+    if drag > guard:
         q["safeguards"].append({"id": "fees", "text": "fees are %d%% of the premium (safeguard: %d%%)"
-                                % (pct(drag), pct(FEE_GUARD_SHARE))})
+                                % (pct(drag), pct(guard))})
     elif drag > FEE_WARN_SHARE:
         q["warnings"].append("fees are %d%% of the premium: a bigger ticket or a longer tenor "
                              "keeps more of it" % pct(drag))

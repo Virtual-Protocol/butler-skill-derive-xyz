@@ -745,6 +745,127 @@ class InTransit(unittest.TestCase):
         self.assertEqual((out["readable"], out["reason"]), (False, "stuck"))
 
 
+class CloseOut(unittest.TestCase):
+    NOW = 1_800_000_000
+    NAME = "ETH-20261225-3000-C"
+    LATER = "ETH-20271225-3000-P"
+    INST = {**td.Pricing.INST, "instrument_name": NAME, "amount_step": "0.01"}
+    QUIET = {"usd": 0.0, "items": [], "unreadable": None}
+
+    def tearDown(self):
+        derive.PLATFORM_FEE_RATE = 0.0
+
+    def account(self, free=12.34):
+        sold = {"instrument": self.NAME, "size": -0.19, "valueUsd": -3.76, "markPerUnitUsd": 19.8,
+                "entryPricePerUnitUsd": 15.0, "expirySec": self.NOW + 864000}
+        bought = {"instrument": self.LATER, "size": 0.5, "valueUsd": 5.0, "markPerUnitUsd": 10.0,
+                  "entryPricePerUnitUsd": 8.0, "expirySec": self.NOW + 86400 * 400}
+        order = {"orderId": "o-1", "accountId": 7, "side": "buy", "size": 1, "filledSize": 0, "status": "open", "reduceOnly": False,
+                 "instrument": self.NAME, "limitPricePerUnitUsd": 2}
+        return {"exists": True, "freeForNewPutsUsd": free, "positions": [sold, bought], "openOrders": [order]}
+
+    def book(self, name, n):
+        if name == self.NAME:
+            ticker = {"M": "19.8", "a": "21.1", "A": "39", "b": "18.0", "B": "39"}
+        else:
+            ticker = {"M": "10", "a": "10.5", "A": "3", "b": "6.0", "B": "3"}
+        return (self.INST, ticker, 2800.0, 0.5), None
+
+    def patched(self, view, moving=None):
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(venue, "_read", lambda address: view))
+        stack.enter_context(mock.patch.object(venue, "_book", self.book))
+        stack.enter_context(mock.patch.object(
+            venue.transit, "in_transit", lambda a, n, account=True: moving or self.QUIET))
+        stack.enter_context(mock.patch.object(venue.time, "time", lambda: self.NOW))
+        return stack
+
+    def test_the_close_out_view_carries_prices_expiry_and_the_hold(self):
+        with self.patched(None):
+            out = venue.close_out(WALLET, self.account(), now=lambda: self.NOW)
+        self.assertEqual((out["freeUsd"], out["inTransitUsd"]), (12.34, 0))
+        sold, bought = out["positions"]
+        self.assertEqual((sold["key"], sold["size"], sold["fairPrice"], sold["fairSource"]), (self.NAME, -0.19, 19.8, "mark"))
+        self.assertEqual((sold["closePrice"], sold["entryPrice"], sold["closable"]), (21.1, 15.0, True))
+        self.assertEqual(sold["expiresAt"], "2027-01-25T08:00:00+00:00")
+        self.assertEqual((bought["closePrice"], bought["closable"]), (6.0, False))
+        self.assertEqual(out["holdUntil"], bought["expiresAt"])
+        self.assertEqual(out["orders"][0]["key"], "o-1")
+        self.assertEqual(out["held"], [])
+
+    def test_an_empty_side_has_no_close_price_and_no_hold_when_everything_closes(self):
+        view = self.account()
+        view["positions"] = view["positions"][:1]
+        with self.patched(None), mock.patch.object(
+                venue, "_book", lambda n, s: ((self.INST, {"M": "19.8", "a": "0", "A": "0"}, 2800.0, 0.5), None)):
+            out = venue.close_out(WALLET, view, now=lambda: self.NOW)
+        self.assertEqual((out["positions"][0]["closePrice"], out["positions"][0]["closable"]), (None, False))
+        view["positions"][0]["size"] = -0.19
+        with self.patched(None):
+            out = venue.close_out(WALLET, view, now=lambda: self.NOW)
+        self.assertIsNone(out["holdUntil"])
+
+    def test_precheck_prints_the_numbers_close_out_does(self):
+        view = self.account()
+        with self.patched(view, {"usd": 25.0, "items": [], "unreadable": None}):
+            pre = venue.precheck(WALLET, now=lambda: self.NOW)
+            full = venue.close_out(WALLET, view, now=lambda: self.NOW)
+        self.assertEqual((pre["freeUsd"], pre["inTransitUsd"], pre["orders"]),
+                         (full["freeUsd"], full["inTransitUsd"], full["orders"]))
+        self.assertEqual(pre["positions"], [{k: p[k] for k in ("key", "title", "valueUsd", "closable")}
+                                            for p in full["positions"]])
+        self.assertEqual(set(pre), {"venue", "readable", "reason", "freeUsd", "inTransitUsd", "positions", "orders"})
+
+    def portfolio_read(self, view):
+        with self.patched(None), mock.patch.object(portfolio, "read_only", lambda: None), \
+                mock.patch.object(portfolio.account, "derive_subaccount_ids", lambda a, h=None: [7]), \
+                mock.patch.object(portfolio.account, "derive_read_cred", lambda a: portfolio.account.NEEDS_SETUP), \
+                mock.patch.object(portfolio.account, "read_derive",
+                                  lambda a, ids=None, universes=True: {"account": view}), \
+                mock.patch.object(portfolio.market, "ticker", lambda i: {"index": "2900"}), \
+                mock.patch.object(portfolio.account, "derive_settlements", lambda a, t: []):
+            return portfolio.read(WALLET)
+
+    def test_portfolio_and_precheck_report_the_same_numbers_for_one_account(self):
+        view = {**self.account(), "usdc": 12.34, "worthUsd": 20.0, "accounts": []}
+        out = self.portfolio_read(view)
+        self.assertEqual(out["status"], "done")
+        self.assertNotIn("closeOut", out["data"])
+        with self.patched(view):
+            pre = venue.precheck(WALLET, now=lambda: self.NOW)
+        close = out["closeOut"]
+        self.assertEqual((close["freeUsd"], close["inTransitUsd"], close["orders"]),
+                         (pre["freeUsd"], pre["inTransitUsd"], pre["orders"]))
+        self.assertEqual([(p["key"], p["closable"]) for p in close["positions"]],
+                         [(p["key"], p["closable"]) for p in pre["positions"]])
+
+    def test_a_never_used_wallet_reads_not_used_without_a_close_out_or_any_price_read(self):
+        with mock.patch.object(portfolio, "read_only", lambda: None), \
+                mock.patch.object(portfolio.account, "derive_subaccount_ids", lambda a, h=None: []), \
+                mock.patch.object(portfolio, "_login", lambda a: None), \
+                mock.patch.object(venue, "close_out", side_effect=AssertionError("read")), \
+                mock.patch.object(venue, "_book", side_effect=AssertionError("read")):
+            out = portfolio.read(WALLET)
+        self.assertEqual(out, {"ok": True, "status": "not_used"})
+
+    def test_a_failed_read_says_the_wallet_has_an_account_only_when_the_skill_knows_it(self):
+        failed = portfolio.Failure("VENUE_DOWN", "down")
+        for known, record in ((True, {"keys": ["0xab"]}), (False, {"keys": []})):
+            with mock.patch.object(portfolio, "read", side_effect=failed), \
+                    mock.patch.object(portfolio.rail, "load_cred", lambda a, r=record: r), \
+                    mock.patch.object(portfolio.transit, "_read", lambda: {"records": {}, "consumed": {}}), \
+                    contextlib.redirect_stdout(io.StringIO()) as printed:
+                portfolio.main(["--address", WALLET])
+            self.assertEqual(json.loads(printed.getvalue()).get("knownAccount"), True if known else None)
+        with mock.patch.object(portfolio, "read", side_effect=failed), \
+                mock.patch.object(portfolio.rail, "load_cred", lambda a: {"keys": []}), \
+                mock.patch.object(portfolio.transit, "_read",
+                                  lambda: {"records": {WALLET.lower(): [{"id": "r"}]}, "consumed": {}}), \
+                contextlib.redirect_stdout(io.StringIO()) as printed:
+            portfolio.main(["--address", WALLET])
+        self.assertTrue(json.loads(printed.getvalue())["knownAccount"])
+
+
 class Notices(unittest.TestCase):
     EXPIRY = 1798185600
     INSTRUMENT = "ETH-20261225-3000-P"
@@ -925,7 +1046,8 @@ class RateLimited(unittest.TestCase):
         calls, waits, clock = [], [], [0.0]
         answers = {"private/get_subaccounts": {"subaccount_ids": [7]}, "private/get_subaccount": self.SUB,
                    "public/get_subaccounts": {"subaccount_ids": []},
-                   "private/get_option_settlement_history": {"settlements": []}}
+                   "private/get_option_settlement_history": {"settlements": []},
+                   "private/get_withdrawal_history": {"withdrawals": []}}
 
         def rpc(method, params, headers=None):
             calls.append(method)
@@ -953,7 +1075,8 @@ class RateLimited(unittest.TestCase):
         self.assertEqual((out["ok"], out["status"], out["data"]["valueUsd"]), (True, "done", 100.0))
         self.assertEqual([round(w, 3) for w in waits], [2.366, 2.366])
         self.assertEqual(calls, ["private/get_subaccounts"] * 3 + ["private/get_subaccount",
-                                                                 "private/get_option_settlement_history"])
+                                                                 "private/get_option_settlement_history",
+                                                                 "private/get_withdrawal_history"])
         self.assertIsNone(derive._RATE_UNTIL[0])
 
     def test_a_read_throttled_past_the_budget_is_rate_limited_within_it(self):

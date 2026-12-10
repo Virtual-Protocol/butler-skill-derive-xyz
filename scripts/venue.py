@@ -19,6 +19,8 @@ derive.py keeps in the vault for the wallet. Cancels, closes and the withdrawal 
 own commands, signed hands-free by the duty's wallet (--auto-execute), and only as the one the
 Butler pinned.
 """
+import concurrent.futures
+import datetime
 import json
 import os
 import re
@@ -43,6 +45,7 @@ ROW_TITLE_MAX = 200
 BUDGET = 90
 CLOSE_BY = 60
 HARD_STOP = 110
+PRICE_SECONDS = 10
 CLOSE_WITHIN = 0.10
 CLOSE_EXTRA_USD = 1.0
 #: Derive's withdrawal fee is capped at $1 (derive.py WITHDRAW_MAX_FEE_USD): no more is never worth it.
@@ -80,35 +83,114 @@ def _read(address):
     return view if view.get("exists") else None
 
 
+def _book(instrument, size):
+    try:
+        return derive.prepare(instrument, size), None
+    except derive.NotFilled as exc:
+        return None, ("not_closable", str(exc))
+    except (rail.Refused, rail.Unreadable) as exc:
+        return None, ("unreadable", "its price could not be read: %s" % exc)
+
+
+def _iso(sec):
+    return datetime.datetime.fromtimestamp(sec, datetime.timezone.utc).isoformat(timespec="seconds")
+
+
+def _per_unit(value):
+    n = derive.num(value)
+    return n if n > 0 else None
+
+
+def _unpriced(p):
+    mark = p.get("markPerUnitUsd")
+    return {"fairPrice": mark if mark and mark > 0 else None, "closePrice": None, "closable": False}
+
+
+def _priced(p, now):
+    row = _unpriced(p)
+    if (p.get("expirySec") or 0) <= now():
+        return row
+    prepared, bad = _book(p["instrument"], abs(p["size"]))
+    if bad:
+        return row
+    inst, ticker, _, ceiling = prepared
+    row["fairPrice"] = _per_unit(ticker.get("M")) or row["fairPrice"]
+    row["closePrice"] = _per_unit(ticker.get("a" if p["size"] < 0 else "b"))
+    fair = fair_close(p["size"], ticker, inst.get("tick_size"), ceiling, derive.platform_fee_rate())
+    row["closable"] = fair[0] is not None
+    return row
+
+
+def _prices(positions, now, seconds):
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=8)
+    futures = [pool.submit(_priced, p, now) for p in positions]
+    concurrent.futures.wait(futures, timeout=max(seconds, 0))
+    pool.shutdown(wait=False, cancel_futures=True)
+    out = []
+    for p, f in zip(positions, futures):
+        try:
+            out.append(f.result(timeout=0))
+        except Exception:  # noqa: BLE001 - a price that could not be read leaves the option unclosable
+            out.append(_unpriced(p))
+    return out
+
+
+def close_out(address, view, now=time.time, deadline=None):
+    """What closing the wallet out of Derive faces now, from one account `view` (None: no account).
+    Raises rail.Unreadable when it cannot be told: withdrawals in flight that cannot be checked, or too
+    many rows to list."""
+    moving = transit.in_transit(address, now, account=view is not None)
+    if moving["unreadable"]:
+        raise rail.Unreadable(moving["unreadable"])
+    out = {"freeUsd": 0, "inTransitUsd": round(moving["usd"], 2), "positions": [], "orders": [], "held": [],
+           "holdUntil": None}
+    if view is None:
+        return out
+    positions, orders = view.get("positions") or [], view.get("openOrders") or []
+    if len(positions) > ROWS_MAX or len(orders) > ROWS_MAX:
+        raise rail.Unreadable("too many positions or orders to list")
+    free = float(view.get("freeForNewPutsUsd") or 0)
+    out["freeUsd"] = free if free > DUST_USD else 0
+    seconds = PRICE_SECONDS if deadline is None else min(PRICE_SECONDS, deadline - now())
+    later = []
+    for p, row in zip(positions, _prices(positions, now, seconds)):
+        expiry = p.get("expirySec") or 0
+        out["positions"].append({
+            "key": str(p["instrument"])[:120], "title": _title(p)[:ROW_TITLE_MAX], "valueUsd": None if p["valueUsd"] is None else abs(p["valueUsd"]),
+            "size": p["size"], "fairPrice": row["fairPrice"], "fairSource": "mark" if row["fairPrice"] else None,
+            "closePrice": row["closePrice"], "entryPrice": p.get("entryPricePerUnitUsd"),
+            "expiresAt": _iso(expiry) if expiry else None, "closable": row["closable"]})
+        if not row["closable"] and expiry > now():
+            later.append(expiry)
+    out["holdUntil"] = _iso(max(later)) if later else None
+    for o in orders:
+        held, calls = account.resting_reserve([o], account.derive_parts)
+        out["orders"].append({"key": str(o["orderId"])[:120], "title": ("%s %s %s at $%s" % (
+            o["side"], account.js_str(o["size"] - o["filledSize"]), o["instrument"],
+            account.usd2(o["limitPricePerUnitUsd"])))[:ROW_TITLE_MAX], "reservedUsd": round(held, 2) if held > 0 and not calls else None})
+    if 0.01 <= free <= DUST_USD:
+        out["held"] = [{"key": "dust", "title": DUST_TITLE, "valueUsd": round(free, 2)}]
+    return out
+
+
 def precheck(address, now=time.time):
     """`freeUsd` is the USDC a withdrawal can gather now; `inTransitUsd` is what a withdrawal sent
-    earlier has not yet landed on Ethereum, which keeps the duty from being deleted."""
+    earlier has not yet landed on Ethereum, which keeps the duty from being deleted. The numbers are
+    close_out's, the same ones the portfolio read reports."""
     try:
         view = _read(address)
     except (rail.Refused, rail.Unreadable) as exc:
         return _unreadable("Derive could not be read for this wallet: %s" % exc)
-    moving = transit.in_transit(address, now, account=view is not None)
-    if moving["unreadable"]:
-        return _unreadable(moving["unreadable"])
-    if view is None:
-        return {**_empty(), "inTransitUsd": round(moving["usd"], 2)}
-    positions, orders = view.get("positions") or [], view.get("openOrders") or []
-    if len(positions) > ROWS_MAX or len(orders) > ROWS_MAX:
-        return _unreadable("too many positions or orders to list")
-    free = float(view.get("freeForNewPutsUsd") or 0)
-    out = {"venue": VENUE, "readable": True, "reason": None, "freeUsd": free if free > DUST_USD else 0,
-           "inTransitUsd": round(moving["usd"], 2), "positions": [], "orders": []}
-    for p in positions:
-        out["positions"].append({"key": p["instrument"], "title": _title(p),
-                                 "valueUsd": None if p["valueUsd"] is None else abs(p["valueUsd"]),
-                                 "closable": (p.get("expirySec") or 0) > time.time()})
-    for o in orders:
-        held, calls = account.resting_reserve([o], account.derive_parts)
-        out["orders"].append({"key": o["orderId"], "title": "%s %s %s at $%s" % (
-            o["side"], account.js_str(o["size"] - o["filledSize"]), o["instrument"],
-            account.usd2(o["limitPricePerUnitUsd"])), "reservedUsd": round(held, 2) if held > 0 and not calls else None})
-    if 0.01 <= free <= DUST_USD:
-        out["held"] = [{"key": "dust", "title": DUST_TITLE, "valueUsd": round(free, 2)}]
+    try:
+        got = close_out(address, view, now)
+    except rail.Unreadable as exc:
+        return _unreadable(exc)
+    out = {"venue": VENUE, "readable": True, "reason": None, "freeUsd": got["freeUsd"],
+           "inTransitUsd": got["inTransitUsd"],
+           "positions": [{k: p[k] for k in ("key", "title", "valueUsd", "closable")} for p in got["positions"]],
+           "orders": got["orders"]}
+    if got["held"]:
+        out["held"] = got["held"]
     return out
 
 
@@ -131,15 +213,6 @@ def _helper(address, *argv, timeout=40, deadline=None, now=time.time):
         if not out.get("waiting_for"):
             return out, None
     return None, "the duty's wallet did not sign by itself"
-
-
-def _book(instrument, size):
-    try:
-        return derive.prepare(instrument, size), None
-    except derive.NotFilled as exc:
-        return None, ("not_closable", str(exc))
-    except (rail.Refused, rail.Unreadable) as exc:
-        return None, ("unreadable", "its price could not be read: %s" % exc)
 
 
 def fair_close(size, ticker, tick, ceiling, rate):

@@ -170,6 +170,15 @@ never files a card or writes the vault: no key is `NO_CREDENTIAL`, no account is
 `not_used`. It replaces the `options-account` duty, whose alert on a resting order left
 behind the market is gone. `icon` is `assets/icon.png`, Derive's mark on an opaque tile.
 
+On a `done` envelope it adds a top-level `closeOut` (next to `data`, never inside it): the wallet's free
+cash, `inTransitUsd`, each position with its size, Derive's mark per unit (`fairPrice`, `fairSource: "mark"`),
+`closePrice` (the best ask for a short, the best bid for a long, `null` when that side is empty),
+`entryPrice`, `expiresAt` and `closable` (the same fair-close rule `withdraw --all` uses), the resting
+orders, `held`, and `holdUntil`, the latest expiry among options that cannot be closed now. An error
+envelope carries `knownAccount: true` when this butler holds a trading key or a withdrawal record for the
+wallet. A wallet that never used Derive stays `not_used`, with no price read. `venue.py precheck` prints the
+same numbers from the same function (`venue.close_out`), so the two never disagree.
+
 Between hourly syncs the Butler refreshes the row itself, 8 s after a chat command or a
 duty's note that runs this skill. What it cannot see happens after the command returned, and
 only that is refreshed here (`bevo-platforms sync --venue derive-xyz --wallet <wallet>`, in the
@@ -251,10 +260,14 @@ and re-quoted with `--waive <ids>`; and warnings, said as written.
 | Check | Warns past | Safeguard past | Side |
 | --- | --- | --- | --- |
 | spread (`1 - bid/mark`, `ask/mark - 1`) | 10% | 20% (`spread`) | sell, buy |
-| fees / premium | 15% | 30% (`fees`) | sell, buy |
+| fees / premium | 15% | 30% (`fees`), or `DERIVE_FEE_GUARD_SHARE` | sell, buy |
 | premium | under $1 | - | sell |
 | depth < size | yes | - | all |
 | book misses the bound | - | refused before the card | all |
+
+`DERIVE_FEE_GUARD_SHARE` is the fees safeguard as a fraction of the premium, above 0 and at most 1
+(`0.9` holds a trade back only past 90%); anything else means the default 30%. Set it fleet-wide through
+bevo-server's `BUTLER_EXTRA_ENV`, or for one Butler through `hosted_agents.extra_env`.
 
 ## Measurements
 

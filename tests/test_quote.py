@@ -6,6 +6,7 @@ import contextlib
 import datetime
 import io
 import json
+import os
 import pathlib
 import sys
 import time
@@ -135,6 +136,19 @@ class DeriveQuoteTest(unittest.TestCase):
         q = self.q.build_quote("cash_secured_put", "NVDA", 140, strike=140, waived=("fees", "spread"))
         self.assertTrue(q["tradeable"])
         self.assertEqual(q["waive"], "fees")
+
+    def test_the_fee_guard_defaults_to_thirty_percent_and_an_env_fraction_overrides_it(self):
+        for given, expected in ((None, 0.30), ("0.9", 0.9), ("1", 1.0), ("0", 0.30), ("1.5", 0.30), ("-0.2", 0.30),
+                                ("abc", 0.30), ("nan", 0.30), ("", 0.30)):
+            env = {} if given is None else {"DERIVE_FEE_GUARD_SHARE": given}
+            with mock.patch.dict(os.environ, env, clear=False):
+                if given is None:
+                    os.environ.pop("DERIVE_FEE_GUARD_SHARE", None)
+                self.assertEqual(self.q.fee_guard_share(), expected, given)
+        self.chain(inst("NVDA-20261125-140-P", 140, 1, 1), ticker(161.16, 0.87, 4, 1.78, 32, 1.31))
+        with mock.patch.dict(os.environ, {"DERIVE_FEE_GUARD_SHARE": "1"}):
+            q = self.q.build_quote("cash_secured_put", "NVDA", 140, strike=140)
+        self.assertEqual(q["safeguards"], [])
 
     def test_the_venue_minimum_and_no_bid_refuse_and_cannot_be_waived(self):
         self.chain(*NVDA_150)

@@ -29,6 +29,7 @@ import account  # noqa: E402
 import derive  # noqa: E402
 import market  # noqa: E402
 import rail  # noqa: E402
+import transit  # noqa: E402
 
 LIMIT = 50
 BOUND = 1e15
@@ -37,6 +38,7 @@ HEADS_UP_SECONDS = 24 * 3600
 SETTLED_SPAN_SECONDS = 72 * 3600
 AWAKE_SLACK_SECONDS = 7 * 3600
 RATE_BUDGET_SECONDS = 20
+READ_BUDGET_SECONDS = 40
 SEPARATOR = " · "
 PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 FIGURE = re.compile(r"[0-9$\u20ac\u00a3\u00a5%]")
@@ -361,12 +363,25 @@ def _login(address):
         return None
 
 
+def known_account(address):
+    """True when this butler holds a trading key or a withdrawal record for the wallet: it has a Derive
+    account whether or not Derive can be read now."""
+    try:
+        cred = rail.load_cred(address)
+        if cred.get("session_key") or cred.get("keys") or cred.get("pending"):
+            return True
+        return bool(transit._read()["records"].get(address.lower()))
+    except Exception:  # noqa: BLE001 - the flag only ever adds a fact
+        return False
+
+
 def read(address):
     with derive.rate_budget(RATE_BUDGET_SECONDS):
         return _read(address)
 
 
 def _read(address):
+    started = time.time()
     read_only()
     try:
         ids = account.derive_subaccount_ids(address, _login(address))
@@ -396,8 +411,14 @@ def _read(address):
     settlements, spots = venue_inputs(address, view, now, preview)
     notices, awake = notices_of(view, settlements, spots, now, preview,
                                 lambda subject: rail.placed_from_of(address, subject))
-    return {"ok": True, "status": "done", "data": to_portfolio(address, view), "notices": notices,
-            "awakeUntil": awake}
+    out = {"ok": True, "status": "done", "data": to_portfolio(address, view), "notices": notices,
+           "awakeUntil": awake}
+    try:
+        import venue
+        out["closeOut"] = venue.close_out(address, view, deadline=started + READ_BUDGET_SECONDS)
+    except (rail.Unreadable, rail.Refused):
+        pass
+    return out
 
 
 def _args(argv):
@@ -417,10 +438,14 @@ def _args(argv):
 
 
 def main(argv):
+    address = None
     try:
-        out = read(_args(argv))
+        address = _args(argv)
+        out = read(address)
     except Failure as e:
         out = {"ok": False, "status": "error", "data": None, "error": {"code": e.code, "message": str(e)[:200]}}
+        if address and known_account(address):
+            out["knownAccount"] = True
     except Exception as e:  # noqa: BLE001 - the sync takes one envelope, whatever happened
         out = {"ok": False, "status": "error", "data": None,
                "error": {"code": "UNEXPECTED", "message": ("%s: %s" % (type(e).__name__, e))[:200]}}

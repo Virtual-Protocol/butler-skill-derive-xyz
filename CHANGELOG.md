@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **The portfolio read carries the close-out view.** A `done` envelope adds a top-level `closeOut` (free cash, in transit, each position with its mark, the closing side of the book, entry price, expiry and whether the fair-close rule can close it now, resting orders, `held`, `holdUntil`), and an error envelope adds `knownAccount: true` when this butler holds a trading key or a withdrawal record for the wallet. `venue.py precheck` is now a thin wrapper over the same function (`venue.close_out`), so the two always agree. A wallet that never used Derive stays `not_used` and reads no price.
+
+- **The fees safeguard is back at 30% and can be tuned.** The temporary 90% L4 setting is reverted. `DERIVE_FEE_GUARD_SHARE` (a fraction above 0 and at most 1; anything else means 30%) overrides it, fleet-wide through bevo-server's `BUTLER_EXTRA_ENV` or per Butler through `hosted_agents.extra_env`.
+
 - **Money leaving Derive counts as in transit.** A withdrawal is recorded when Derive accepts it and stays in `inTransitUsd` until its USDC lands on Ethereum or Derive marks it settled, so a duty can't be deleted while its money is on the way.
 
 - **A duty's close-out closes options at a fair price.** `venue.py withdraw --all` buys back or sells each option at market when the book is within 10% of Derive's mark or no more than $1 off it for the whole position, never past that limit; otherwise it keeps it, says why, and retries on the next pass. The cash leaves once, after every position is closed, so Derive's withdrawal fee is paid once; while any option is kept, the cash waits for the next pass. `--cash` still closes nothing.
