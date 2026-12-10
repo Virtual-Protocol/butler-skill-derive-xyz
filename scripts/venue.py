@@ -171,18 +171,22 @@ def _row_title(text, p, ending=None):
 
 def _kept(p, reason, text):
     value = None if p["valueUsd"] is None else abs(p["valueUsd"])
-    return "kept", {"key": p["instrument"], "title": _row_title(text, p), "valueUsd": value, "reason": reason}
+    return "kept", {"key": p["instrument"], "title": _row_title("%s: %s" % (_title(p), text), p), "valueUsd": value,
+                    "reason": reason}
 
 
 def _close(address, p, stamp, deadline, bound, now=time.time):
     n = abs(p["size"])
     sold = p["size"] < 0
     got, why = _helper(address, "close", "--instrument", p["instrument"], "--size", repr(n), "--order", "ioc",
-                       bound[0], repr(bound[1]), "--idempotency-key", "teardown:%d:close:%s" % (stamp, p["instrument"]),
+                       bound[0], repr(bound[1]), "--idempotency-key",
+                       "teardown:%d:close:%s:%s" % (stamp, p["instrument"], p.get("subaccountId", "x")),
                        deadline=deadline, now=now)
     if why:
         return [_kept(p, "close_failed", "close refused (%s)" % why)]
-    filled = derive.num(got.get("filled_size")) if got.get("filled_size") is not None else n
+    if got.get("filled_size") is None:
+        return [_kept(p, "close_failed", "fill unknown")]
+    filled = derive.num(got.get("filled_size"))
     if filled <= 0:
         return [_kept(p, "close_failed", "the close filled nothing")]
     paid = got.get("total_cost_usd") if sold else got.get("net_usd")
@@ -198,24 +202,29 @@ def _close(address, p, stamp, deadline, bound, now=time.time):
     return rows
 
 
-def _position(address, p, stamp, started, now):
+def _position(address, p, stamp, started, now, blocked=()):
+    value = None if p["valueUsd"] is None else abs(p["valueUsd"])
     if (p.get("expirySec") or 0) <= now():
-        value = None if p["valueUsd"] is None else abs(p["valueUsd"])
-        return [("kept", {"key": p["instrument"], "title": (EXPIRED_KEPT % account.day(p["expirySec"]))[:ROW_TITLE_MAX],
+        return [("kept", {"key": p["instrument"],
+                          "title": ("%s: %s" % (_title(p), EXPIRED_KEPT % account.day(p["expirySec"])))[:ROW_TITLE_MAX],
                           "valueUsd": value, "reason": "not_closable"})]
+    later = [("pending", {"key": p["instrument"], "title": _row_title(
+        "%s: close-out continues next run" % _title(p), p), "valueUsd": value, "approvalId": None})]
+    if p["instrument"] in blocked:
+        return [_kept(p, "close_failed", "an order on it could not be cancelled")]
     if now() - started > CLOSE_BY:
-        value = None if p["valueUsd"] is None else abs(p["valueUsd"])
-        return [("pending", {"key": p["instrument"], "title": _row_title("close-out continues next run", p),
-                             "valueUsd": value, "approvalId": None})]
+        return later
     n = abs(p["size"])
     prepared, bad = _book(p["instrument"], n)
     if bad:
         return [_kept(p, *bad)]
+    if now() - started > BUDGET:
+        return later
     inst, ticker, _, ceiling = prepared
     fair = fair_close(p["size"], ticker, inst.get("tick_size"), ceiling, derive.platform_fee_rate())
     if fair[0] is None:
         return [_kept(p, fair[1], fair[2])]
-    return _close(address, p, stamp, started + HARD_STOP, fair, now)
+    return _close(address, p, stamp, started + BUDGET, fair, now)
 
 
 def withdraw(address, everything, now=time.time):
@@ -228,6 +237,7 @@ def withdraw(address, everything, now=time.time):
     if view is None:
         return out
 
+    blocked = set()
     for o in view.get("openOrders") or []:
         if now() - started > BUDGET:
             out["pending"].append({"key": o["orderId"], "title": "order still resting", "valueUsd": 0, "approvalId": None})
@@ -235,21 +245,31 @@ def withdraw(address, everything, now=time.time):
         got, why = _helper(address, "cancel", "--order-id", o["orderId"], "--subaccount", str(o["accountId"]),
                            "--idempotency-key", "teardown:%d:cancel:%s" % (stamp, o["orderId"][:40]), deadline=stop, now=now)
         if why:
+            blocked.add(o["instrument"])
             out["kept"].append({"key": o["orderId"], "title": ("order not cancelled (%s)" % why)[:200], "valueUsd": 0,
                                 "reason": "close_failed"})
 
     positions = view.get("positions") or []
     if everything:
         for p in sorted(positions, key=lambda r: r["size"] >= 0):
-            for bucket, row in _position(address, p, stamp, started, now):
+            for bucket, row in _position(address, p, stamp, started, now, blocked):
                 out[bucket].append(row)
     else:
         for p in positions:
             bucket, row = _kept(p, "position_kept", OPTION_KEPT)
             out[bucket].append(row)
 
+    if now() - started > BUDGET:
+        out["pending"].append({"key": "cash", "title": CASH_TITLE, "valueUsd": 0, "approvalId": None})
+        return out
     # Cancelled orders free what they held back: read again for what can come out now.
-    view = _read(address) or {}
+    try:
+        view = _read(address) or {}
+    except (rail.Refused, rail.Unreadable):
+        if not (out["moved"] or out["kept"] or out["pending"]):
+            raise
+        out["pending"].append({"key": "cash", "title": CASH_TITLE, "valueUsd": 0, "approvalId": None})
+        return out
     free = float(view.get("freeForNewPutsUsd") or 0)
     if free < 0.01:
         return out

@@ -318,7 +318,7 @@ class Closing(unittest.TestCase):
         limit = derive.num(derive.floor_to_tick(max(19.8 * 1.1, 19.8 + 1 / 0.19), "0.1"))
         self.assertEqual(argv[argv.index("--max-cost") + 1], repr(limit * 0.19 + 0.5))
         self.assertEqual(limit, 25.0)
-        self.assertIn("teardown:%d:close:%s" % (self.NOW, self.NAME), argv)
+        self.assertIn("teardown:%d:close:%s:x" % (self.NOW, self.NAME), argv)
         self.assertEqual(out["moved"][0]["key"], self.NAME)
         self.assertEqual(out["moved"][0]["valueUsd"], 4.1)
         self.assertIsNone(out["moved"][0]["txHash"])
@@ -416,6 +416,72 @@ class Closing(unittest.TestCase):
         self.assertEqual(seen, [venue.HARD_STOP - 89])
         self.assertIsNone(got)
         self.assertIn("no time left", why)
+
+    def test_past_the_budget_after_a_close_there_is_no_re_read_and_no_more_helper_calls(self):
+        clock = [self.NOW]
+        reads, calls = [], []
+
+        def read(address):
+            reads.append(1)
+            return view(12.34, positions=[self.position(-0.19)])
+
+        def helper(address, *argv, **kw):
+            calls.append(argv[0])
+            clock[0] = self.NOW + venue.BUDGET + 1
+            return {"filled_size": 0.19, "total_cost_usd": 4.1}, None
+
+        with mock.patch.object(venue, "_read", read), mock.patch.object(venue, "_helper", helper), \
+                mock.patch.object(venue, "_book", lambda n, size: ((self.INST, self.ticker(), 2800.0, 0.5), None)):
+            out = venue.withdraw(WALLET, True, now=lambda: clock[0])
+        self.assertEqual((reads, calls), ([1], ["close"]))
+        self.assertEqual(out["moved"][0]["key"], self.NAME)
+        self.assertEqual(out["pending"][0]["key"], "cash")
+
+    def test_a_close_without_a_filled_size_is_not_reported_moved(self):
+        out, _, _ = self.run_all([self.position(-0.19)], {self.NAME: self.ticker()}, answers=[{"total_cost_usd": 4.1}])
+        self.assertEqual(out["moved"], [])
+        self.assertEqual((out["kept"][0]["reason"], "fill unknown" in out["kept"][0]["title"]), ("close_failed", True))
+
+    def test_the_same_option_in_two_subaccounts_gets_two_keys(self):
+        one, two = dict(self.position(-0.19), subaccountId=7), dict(self.position(-0.19), subaccountId=8)
+        out, calls, _ = self.run_all([one, two], {self.NAME: self.ticker()})
+        keys = [c[0][c[0].index("--idempotency-key") + 1] for c in calls if c[0][0] == "close"]
+        self.assertEqual(len(keys), 2)
+        self.assertEqual(len(set(keys)), 2)
+
+    def test_an_option_with_an_order_that_would_not_cancel_is_not_closed_this_run(self):
+        order = {"orderId": "o-1", "accountId": 7, "side": "buy", "size": 1, "filledSize": 0,
+                 "instrument": self.NAME, "limitPricePerUnitUsd": 2}
+        calls = []
+
+        def helper(address, *argv, **kw):
+            calls.append(argv[0])
+            return (None, "derive.py exited 3") if argv[0] == "cancel" else ({}, None)
+
+        reads = iter([view(12.34, orders=[order], positions=[self.position(-0.19)]), view(12.34)])
+        with mock.patch.object(venue, "_read", lambda address: next(reads)), mock.patch.object(venue, "_helper", helper), \
+                mock.patch.object(venue, "_book", side_effect=AssertionError):
+            out = venue.withdraw(WALLET, True, now=lambda: self.NOW)
+        self.assertEqual(calls, ["cancel", "withdraw"])
+        self.assertIn("an order on it could not be cancelled", [k["title"] for k in out["kept"]][-1])
+
+    def test_a_failed_re_read_after_a_close_keeps_the_rows_and_reports_the_cash_pending(self):
+        def reads():
+            yield view(12.34, positions=[self.position(-0.19)])
+            raise venue.rail.Unreadable("rate limited")
+
+        feed = reads()
+        with mock.patch.object(venue, "_read", lambda address: next(feed)), \
+                mock.patch.object(venue, "_helper", lambda address, *argv, **kw: ({"filled_size": 0.19, "total_cost_usd": 4.1}, None)), \
+                mock.patch.object(venue, "_book", lambda n, size: ((self.INST, self.ticker(), 2800.0, 0.5), None)):
+            out = venue.withdraw(WALLET, True, now=lambda: self.NOW)
+        self.assertEqual(out["moved"][0]["key"], self.NAME)
+        self.assertEqual(out["pending"][0]["key"], "cash")
+
+    def test_every_position_title_names_the_option(self):
+        out, _, _ = self.run_all([self.position(-1.9)], {self.NAME: self.ticker(ask="23.0")})
+        self.assertTrue(out["kept"][0]["title"].startswith("Sold 1.9 " + self.NAME))
+        self.assertLessEqual(len(out["kept"][0]["title"]), 200)
 
     def test_the_bound_is_what_derive_plans_and_an_ask_past_it_is_refused(self):
         for rate in (0.0, 0.005):
