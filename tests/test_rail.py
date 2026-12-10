@@ -237,6 +237,12 @@ class TradingKeyInTheVault(unittest.TestCase):
         self.vault.put(WALLET, {"session_key": "0x" + "cd" * 20, "expiry_sec": 4102444800})
         self.assertNotIn("session_key", rail.load_cred(WALLET))
 
+    def test_a_login_header_left_by_an_older_version_is_deleted_on_read(self):
+        self.vault.put(WALLET, {"session_key": "0x" + "cd" * 20, "expiry_sec": 4102444800,
+                                "header": {"timestamp": "1", "signature": "0xsig"}})
+        rail.load_cred(WALLET)
+        self.assertNotIn("header", self.vault.items[WALLET])
+
     def test_no_python_state_holds_a_key(self):
         address = rail.vault_keygen(WALLET)
         rail.save_cred(WALLET, {"session_key": address, "expiry_sec": 4102444800})

@@ -884,6 +884,8 @@ def load_cred(wallet):
         got = _vault("read", wallet)
         session = got.get("session") or {}
         keys = [str(k).lower() for k in got.get("keys") or []]
+        if "header" in session:
+            _vault("set", wallet, json.dumps({"header": None}))
         cred = {"keys": keys}
         if session.get("pending"):
             cred["pending"] = session["pending"]
