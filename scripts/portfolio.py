@@ -402,6 +402,8 @@ def _read(address):
         ids = account.derive_subaccount_ids(address, _login(address))
         if not ids:
             return _without_account(address, started)
+        import venue
+        moving = venue.moving_now(address, True, deadline=started + READ_BUDGET_SECONDS)
         body = account.read_derive(address, ids, universes=False)
     except derive.DeriveError as exc:
         text = str(exc)
@@ -429,8 +431,7 @@ def _read(address):
     out = {"ok": True, "status": "done", "data": to_portfolio(address, view), "notices": notices,
            "awakeUntil": awake}
     try:
-        import venue
-        out["closeOut"] = venue.close_out(address, view, deadline=started + READ_BUDGET_SECONDS)
+        out["closeOut"] = venue.close_out(address, view, deadline=started + READ_BUDGET_SECONDS, moving=moving)
     except (rail.Unreadable, rail.Refused):
         pass
     return out

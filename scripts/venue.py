@@ -53,7 +53,6 @@ DUST_USD = 1.0
 CASH_TITLE = "USDC to this wallet on Ethereum"
 CASH_ONCE_TITLE = "cash comes out once every position is closed"
 DUST_TITLE = "Derive balance no larger than its withdrawal fee"
-BELOW_MIN_TITLE = "Deposit under Derive's minimum, not credited until a later deposit tops it up"
 OPTION_KEPT = "this run closes no option; it settles to cash at expiry"
 EXPIRED_KEPT = "expired %s; settles to cash, next run withdraws"
 
@@ -72,10 +71,13 @@ def _title(p):
     return "%s %s %s" % ("Bought" if p["size"] > 0 else "Sold", account.js_str(abs(p["size"])), p["instrument"])
 
 
-def _read(address):
+def _read(address, before=None):
     """The account view, None when Derive has none for the wallet; raises when it cannot be read."""
     portfolio.read_only()
-    if not account.derive_subaccount_ids(address):
+    has = bool(account.derive_subaccount_ids(address))
+    if before:
+        before(has)
+    if not has:
         return None
     body = account.read_derive(address)
     if body.get("action") == "setup":
@@ -164,7 +166,7 @@ def steps(out, moving, reasons):
     leaving = [i for i in items if i.get("kind") != "deposit"]
     arriving = sum(i.get("amountUsd") or 0 for i in items if i.get("kind") == "deposit")
     if leaving:
-        add("withdraw", "current", usd=round(sum(i.get("amountUsd") or 0 for i in leaving), 2),
+        add("withdraw", "current", usd=round(sum(i.get("amountUsd") or 0 for i in leaving) + out["freeUsd"], 2),
             since=_iso(min(i["at"] for i in leaving)))
     elif out["freeUsd"] > 0 or arriving > 0:
         add("withdraw", "pending" if orders or positions or arriving > 0 else "current",
@@ -176,18 +178,21 @@ def steps(out, moving, reasons):
     return rows
 
 
-def close_out(address, view, now=time.time, deadline=None):
+def moving_now(address, has_account, now=time.time, deadline=None):
+    return transit.in_transit(address, now, account=has_account, deadline=deadline)
+
+
+def close_out(address, view, now=time.time, deadline=None, moving=None):
     """What closing the wallet out of Derive faces now, from one account `view` (None: no account).
     Raises rail.Unreadable when it cannot be told: withdrawals in flight that cannot be checked, or too
     many rows to list."""
-    moving = transit.in_transit(address, now, account=view is not None)
+    if moving is None:
+        moving = moving_now(address, view is not None, now, deadline)
     if moving["unreadable"]:
         raise rail.Unreadable(moving["unreadable"])
     out = {"freeUsd": 0, "inTransitUsd": round(moving["usd"], 2), "positions": [], "orders": [], "held": [],
            "holdUntil": None}
-    if moving.get("belowMinUsd"):
-        out["held"].append({"key": "deposit_below_minimum", "title": BELOW_MIN_TITLE,
-                            "valueUsd": round(moving["belowMinUsd"], 2)})
+    out["held"].extend(moving.get("held") or [])
     if view is None:
         out["steps"] = steps(out, moving, set())
         return out
@@ -225,12 +230,17 @@ def precheck(address, now=time.time):
     """`freeUsd` is the USDC a withdrawal can gather now; `inTransitUsd` is what a withdrawal sent
     earlier has not yet landed on Ethereum, which keeps the duty from being deleted. The numbers are
     close_out's, the same ones the portfolio read reports."""
+    moving = {}
+
+    def before(has):
+        moving["now"] = moving_now(address, has, now)
+
     try:
-        view = _read(address)
+        view = _read(address, before=before)
     except (rail.Refused, rail.Unreadable) as exc:
         return _unreadable("Derive could not be read for this wallet: %s" % exc)
     try:
-        got = close_out(address, view, now)
+        got = close_out(address, view, now, moving=moving.get("now"))
     except rail.Unreadable as exc:
         return _unreadable(exc)
     out = {"venue": VENUE, "readable": True, "reason": None, "freeUsd": got["freeUsd"],

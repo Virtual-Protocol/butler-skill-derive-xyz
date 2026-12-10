@@ -288,7 +288,7 @@ class Teardown(unittest.TestCase):
     def run_withdraw(self, views):
         calls = []
         reads = iter(views)
-        with mock.patch.object(venue, "_read", lambda address: next(reads)), \
+        with mock.patch.object(venue, "_read", lambda address, before=None: next(reads)), \
                 mock.patch.object(venue, "_helper", lambda address, *argv, **kw: (calls.append(argv), ({}, None))[1]):
             out = venue.withdraw(WALLET, True)
         return out, calls
@@ -317,8 +317,8 @@ class Teardown(unittest.TestCase):
 
     def test_a_solana_wallet_or_no_account_reads_empty(self):
         self.assertEqual(venue._args(["precheck", "--address", "4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T"])[1], None)
-        with mock.patch.object(venue, "_read", lambda address: None), \
-                mock.patch.object(venue.transit, "in_transit", lambda a, n, account=True: {"usd": 0.0, "items": [], "unreadable": None}):
+        with mock.patch.object(venue, "_read", lambda address, before=None: None), \
+                mock.patch.object(venue.transit, "in_transit", lambda a, n, account=True, deadline=None: {"usd": 0.0, "items": [], "unreadable": None}):
             out = venue.precheck(WALLET)
         self.assertEqual((out["readable"], out["freeUsd"], out["positions"]), (True, 0, []))
 
@@ -354,7 +354,7 @@ class Closing(unittest.TestCase):
             return result if isinstance(result, tuple) and len(result) == 2 and result[0] is None else (
                 (self.INST, result, 2800.0, 0.5), None)
 
-        with mock.patch.object(venue, "_read", lambda address: next(reads)), \
+        with mock.patch.object(venue, "_read", lambda address, before=None: next(reads)), \
                 mock.patch.object(venue, "_helper", helper), mock.patch.object(venue, "_book", book):
             out = venue.withdraw(WALLET, True, now=clock or (lambda: self.NOW))
         return out, calls, booked
@@ -422,7 +422,7 @@ class Closing(unittest.TestCase):
 
     def test_cash_closes_nothing_and_reads_no_book(self):
         reads = iter([view(12.34, positions=[self.position(-0.19)]), view(12.34)])
-        with mock.patch.object(venue, "_read", lambda address: next(reads)), \
+        with mock.patch.object(venue, "_read", lambda address, before=None: next(reads)), \
                 mock.patch.object(venue, "_book", side_effect=AssertionError), \
                 mock.patch.object(venue, "_helper", lambda address, *argv, **kw: ({}, None)):
             out = venue.withdraw(WALLET, False, now=lambda: self.NOW)
@@ -437,7 +437,7 @@ class Closing(unittest.TestCase):
             return (None, "derive.py exited 3") if argv[0] == "close" else ({}, None)
 
         reads = iter([view(12.34, positions=[self.position(-0.19)]), view(12.34)])
-        with mock.patch.object(venue, "_read", lambda address: next(reads)), \
+        with mock.patch.object(venue, "_read", lambda address, before=None: next(reads)), \
                 mock.patch.object(venue, "_book", lambda n, size: ((self.INST, self.ticker(), 2800.0, 0.5), None)), \
                 mock.patch.object(venue, "_helper", helper):
             out = venue.withdraw(WALLET, True, now=lambda: self.NOW)
@@ -517,7 +517,7 @@ class Closing(unittest.TestCase):
             return (None, "derive.py exited 3") if argv[0] == "cancel" else ({}, None)
 
         reads = iter([view(12.34, orders=[order], positions=[self.position(-0.19)]), view(12.34)])
-        with mock.patch.object(venue, "_read", lambda address: next(reads)), mock.patch.object(venue, "_helper", helper), \
+        with mock.patch.object(venue, "_read", lambda address, before=None: next(reads)), mock.patch.object(venue, "_helper", helper), \
                 mock.patch.object(venue, "_book", side_effect=AssertionError):
             out = venue.withdraw(WALLET, True, now=lambda: self.NOW)
         self.assertEqual(calls, ["cancel"])
@@ -529,7 +529,7 @@ class Closing(unittest.TestCase):
             raise venue.rail.Unreadable("rate limited")
 
         feed = reads()
-        with mock.patch.object(venue, "_read", lambda address: next(feed)), \
+        with mock.patch.object(venue, "_read", lambda address, before=None: next(feed)), \
                 mock.patch.object(venue, "_helper", lambda address, *argv, **kw: ({"filled_size": 0.19, "total_cost_usd": 4.1}, None)), \
                 mock.patch.object(venue, "_book", lambda n, size: ((self.INST, self.ticker(), 2800.0, 0.5), None)):
             out = venue.withdraw(WALLET, True, now=lambda: self.NOW)
@@ -789,11 +789,11 @@ class InTransit(unittest.TestCase):
         self.assertEqual(len(self.left()), 8)
 
     def test_precheck_reports_what_is_in_transit_and_blocks_on_unreadable(self):
-        with mock.patch.object(venue, "_read", lambda address: view(0)), mock.patch.object(
-                venue.transit, "in_transit", lambda a, n, account=True: {"usd": 25.0, "items": [], "unreadable": None}):
+        with mock.patch.object(venue, "_read", lambda address, before=None: view(0)), mock.patch.object(
+                venue.transit, "in_transit", lambda a, n, account=True, deadline=None: {"usd": 25.0, "items": [], "unreadable": None}):
             self.assertEqual(venue.precheck(WALLET)["inTransitUsd"], 25.0)
-        with mock.patch.object(venue, "_read", lambda address: view(0)), mock.patch.object(
-                venue.transit, "in_transit", lambda a, n, account=True: {"usd": 0, "items": [], "unreadable": "stuck"}):
+        with mock.patch.object(venue, "_read", lambda address, before=None: view(0)), mock.patch.object(
+                venue.transit, "in_transit", lambda a, n, account=True, deadline=None: {"usd": 0, "items": [], "unreadable": "stuck"}):
             out = venue.precheck(WALLET)
         self.assertEqual((out["readable"], out["reason"]), (False, "stuck"))
 
@@ -840,20 +840,48 @@ class DepositsInTransit(unittest.TestCase):
         self.actions = {14289: "applied"}
         self.assertEqual(self.run_it()["usd"], 0.0)
 
-    def test_a_deposit_under_the_minimum_is_held_not_in_transit(self):
-        self.pending = [self.entry("below_min", 3.0)]
+    def test_deposits_under_the_minimum_are_held_not_in_transit(self):
+        self.pending = [self.entry("below_min", 3.0), self.entry("confirmed", 2.0, action_id=4, below_min_deposit=True)]
         got = self.run_it()
-        self.assertEqual((got["usd"], got["belowMinUsd"]), (0.0, 3.0))
-        with mock.patch.object(venue.transit, "in_transit", lambda a, n, account=True: got):
+        self.assertEqual(got["usd"], 0.0)
+        with mock.patch.object(venue.transit, "in_transit", lambda a, n, account=True, deadline=None: got):
             out = venue.close_out(WALLET, None, now=lambda: self.NOW)
-        self.assertEqual([h["key"] for h in out["held"]], ["deposit_below_minimum"])
+        self.assertEqual([(h["key"], h["valueUsd"]) for h in out["held"]],
+                         [("deposit_below_minimum", 3.0), ("deposit_forfeited", 2.0)])
+
+    def test_a_status_this_skill_does_not_know_is_unreadable_never_zero(self):
+        self.pending = [self.entry("settling", 25.0)]
+        got = self.run_it()
+        self.assertIn("does not know (settling)", got["unreadable"])
+        self.pending = [self.entry("reverted", 25.0), self.entry("bridging", 25.0)]
+        self.assertEqual((self.run_it()["usd"], self.run_it()["unreadable"]), (0.0, None))
+
+    def test_action_id_zero_is_still_looked_up(self):
+        self.pending = [self.entry("confirmed", 25.0, action_id=0)]
+        self.actions = {0: "applied"}
+        self.assertEqual(self.run_it()["usd"], 0.0)
+
+    def test_the_note_is_renewed_while_a_deposit_is_still_waiting(self):
+        transit.note_deposit(WALLET, lambda: self.NOW - transit.DEPOSIT_RECENT_SEC + 60)
+        self.pending = [self.entry("detected", 25.0)]
+        self.run_it(account=False)
+        self.assertTrue(transit.deposit_recent(WALLET, lambda: self.NOW + transit.DEPOSIT_RECENT_SEC - 60))
+
+    def test_withdrawals_and_deposits_share_the_caller_s_deadline(self):
+        seen = []
+        with mock.patch.object(transit, "withdrawals_in_transit",
+                               lambda a, n, account, deadline: seen.append(deadline) or {"usd": 0.0, "items": [], "unreadable": None}), \
+                mock.patch.object(transit, "deposits_in_transit",
+                                  lambda a, n, deadline: seen.append(deadline) or {"usd": 0.0, "items": [], "unreadable": None, "held": []}):
+            transit.in_transit(WALLET, lambda: self.NOW, account=True, deadline=self.NOW + 7)
+        self.assertEqual(seen, [self.NOW + 7, self.NOW + 7])
 
     def test_a_failed_read_is_unreadable_never_zero(self):
         self.pending = transit.Failed("Derive down")
         got = self.run_it()
         self.assertIn("can't check Derive deposits", got["unreadable"])
-        with mock.patch.object(venue, "_read", lambda address: view(0)), mock.patch.object(
-                venue.transit, "in_transit", lambda a, n, account=True: got):
+        with mock.patch.object(venue, "_read", lambda address, before=None: view(0)), mock.patch.object(
+                venue.transit, "in_transit", lambda a, n, account=True, deadline=None: got):
             self.assertFalse(venue.precheck(WALLET)["readable"])
 
     def test_an_unpriced_asset_still_on_its_way_is_unreadable(self):
@@ -888,17 +916,55 @@ class DepositsInTransit(unittest.TestCase):
         self.assertEqual(calls[1][1]["page"], 1)
 
 
+class ReadOrder(unittest.TestCase):
+    NOW = 1_800_000_000
+
+    def credited_between_reads(self):
+        state = {"credited": False}
+
+        def moving(address, now, account=True, deadline=None):
+            usd = 0.0 if state["credited"] else 25.0
+            items = [] if state["credited"] else [{"kind": "deposit", "amountUsd": 25.0, "at": self.NOW - 60}]
+            return {"usd": usd, "items": items, "unreadable": None}
+
+        def credit_then_view(*a, **k):
+            state["credited"] = True
+            return {"account": {"exists": True, "freeForNewPutsUsd": 25.0, "positions": [], "openOrders": [],
+                                "usdc": 25.0, "worthUsd": 25.0, "accounts": []}}
+        return moving, credit_then_view
+
+    def test_precheck_reads_money_in_transit_before_the_account(self):
+        moving, view = self.credited_between_reads()
+        with mock.patch.object(venue.portfolio, "read_only", lambda: None), \
+                mock.patch.object(venue.account, "derive_subaccount_ids", lambda a: [7]), \
+                mock.patch.object(venue.account, "read_derive", view), \
+                mock.patch.object(venue.transit, "in_transit", moving):
+            out = venue.precheck(WALLET, now=lambda: self.NOW)
+        self.assertEqual((out["freeUsd"], out["inTransitUsd"]), (25.0, 25.0))
+
+    def test_the_portfolio_reads_money_in_transit_before_the_account(self):
+        moving, view = self.credited_between_reads()
+        with mock.patch.object(portfolio, "read_only", lambda: None), \
+                mock.patch.object(portfolio, "_login", lambda a: None), \
+                mock.patch.object(portfolio.account, "derive_subaccount_ids", lambda a, h=None: [7]), \
+                mock.patch.object(portfolio.account, "read_derive", view), \
+                mock.patch.object(portfolio, "venue_inputs", lambda *a: ([], [])), \
+                mock.patch.object(venue.transit, "in_transit", moving):
+            out = portfolio.read(WALLET)
+        self.assertEqual((out["closeOut"]["freeUsd"], out["closeOut"]["inTransitUsd"]), (25.0, 25.0))
+
+
 class CloseOutSteps(unittest.TestCase):
     NOW = 1_800_000_000
     QUIET = {"usd": 0.0, "items": [], "unreadable": None}
 
     def steps(self, view_, moving=None, book=None):
-        with mock.patch.object(venue.transit, "in_transit", lambda a, n, account=True: moving or self.QUIET), \
+        with mock.patch.object(venue.transit, "in_transit", lambda a, n, account=True, deadline=None: moving or self.QUIET), \
                 mock.patch.object(venue, "_book", book or (lambda n, s: (None, ("not_closable", "no book")))):
             return {s["key"]: s for s in venue.close_out(WALLET, view_, now=lambda: self.NOW)["steps"]}
 
     def test_nothing_to_do_reports_every_step_skipped_in_withdraw_all_order(self):
-        with mock.patch.object(venue.transit, "in_transit", lambda a, n, account=True: self.QUIET):
+        with mock.patch.object(venue.transit, "in_transit", lambda a, n, account=True, deadline=None: self.QUIET):
             out = venue.close_out(WALLET, None, now=lambda: self.NOW)
         self.assertEqual([(s["key"], s["state"]) for s in out["steps"]],
                          [("cancel_orders", "skipped"), ("close_positions", "skipped"), ("withdraw", "skipped")])
@@ -928,6 +994,8 @@ class CloseOutSteps(unittest.TestCase):
                             {"kind": "deposit", "amountUsd": 5.0, "at": self.NOW - 60}]}
         got = self.steps(view(0), moving)
         self.assertEqual((got["withdraw"]["state"], got["withdraw"]["usd"]), ("current", 25.0))
+        got = self.steps(view(8), moving)
+        self.assertEqual(got["withdraw"]["usd"], 33.0)
         self.assertEqual(got["withdraw"]["since"], "2027-01-15T07:50:00+00:00")
 
     def test_dust_skips_the_withdrawal_with_its_reason(self):
@@ -963,10 +1031,10 @@ class CloseOut(unittest.TestCase):
 
     def patched(self, view, moving=None):
         stack = contextlib.ExitStack()
-        stack.enter_context(mock.patch.object(venue, "_read", lambda address: view))
+        stack.enter_context(mock.patch.object(venue, "_read", lambda address, before=None: view))
         stack.enter_context(mock.patch.object(venue, "_book", self.book))
         stack.enter_context(mock.patch.object(
-            venue.transit, "in_transit", lambda a, n, account=True: moving or self.QUIET))
+            venue.transit, "in_transit", lambda a, n, account=True, deadline=None: moving or self.QUIET))
         stack.enter_context(mock.patch.object(venue.time, "time", lambda: self.NOW))
         return stack
 
@@ -1047,7 +1115,7 @@ class CloseOut(unittest.TestCase):
                 mock.patch.object(portfolio.account, "derive_subaccount_ids", lambda a, h=None: []), \
                 mock.patch.object(portfolio, "_login", lambda a: None), \
                 mock.patch.object(portfolio.transit, "_read", lambda: ledger), \
-                mock.patch.object(venue.transit, "in_transit", lambda a, n, account=True: moving):
+                mock.patch.object(venue.transit, "in_transit", lambda a, n, account=True, deadline=None: moving):
             out = portfolio.read(WALLET)
         self.assertEqual((out["status"], out["data"]["valueUsd"], out["data"]["positions"]), ("done", 0.0, []))
         self.assertEqual((out["closeOut"]["inTransitUsd"], out["closeOut"]["positions"]), (25.0, []))
@@ -1288,9 +1356,9 @@ class RateLimited(unittest.TestCase):
         out, calls, waits = self.read(2)
         self.assertEqual((out["ok"], out["status"], out["data"]["valueUsd"]), (True, "done", 100.0))
         self.assertEqual([round(w, 3) for w in waits], [2.366, 2.366])
-        self.assertEqual(calls, ["private/get_subaccounts"] * 3 + ["private/get_subaccount",
-                                                                 "private/get_option_settlement_history",
-                                                                 "private/get_withdrawal_history"])
+        self.assertEqual(calls, ["private/get_subaccounts"] * 3 + ["private/get_withdrawal_history",
+                                                                 "private/get_subaccount",
+                                                                 "private/get_option_settlement_history"])
         self.assertIsNone(derive._RATE_UNTIL[0])
 
     def test_a_read_throttled_past_the_budget_is_rate_limited_within_it(self):

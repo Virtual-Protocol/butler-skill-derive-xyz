@@ -46,10 +46,15 @@ DEPOSIT_RECENT_SEC = 2 * 3600
 DEPOSIT_USDC = "0x57b03e14d409adc7fab6cfc44b5886cad2d5f02b"
 DEPOSIT_DECIMALS = 6
 DEPOSIT_WAITING = ("detected", "pending", "confirmed")
+DEPOSIT_NEVER_ARRIVES = ("reverted",)
+DEPOSIT_BRIDGE_LEG = ("bridging",)
+DEPOSIT_UNDER_MINIMUM = ("below_min",)
 DEPOSIT_APPLIED = ("applied", "applied_with_fallback")
 ACTION_PAGE = 1000
 ACTION_PAGES = 5
-ACTION_MARGIN_MS = 3600 * 1000
+ACTION_MARGIN_MS = 10 * 60 * 1000
+UNDER_MINIMUM_TITLE = "Deposit under Derive's minimum, waiting for a later deposit to top it up"
+FORFEITED_TITLE = "Deposit under Derive's minimum, kept by Derive's security module"
 
 
 class Failed(Exception):
@@ -303,7 +308,10 @@ def _tx_proof(address, record, tx, used, deadline, now):
         if topics[0] != TRANSFER_TOPIC or topics[1] not in payers or topics[2] != pad(address):
             continue
         lid = "%s:%s" % (log.get("transactionHash") or tx, log.get("logIndex"))
-        usd = int(log["data"], 16) / 1e6
+        try:
+            usd = int(log["data"], 16) / 1e6
+        except (KeyError, TypeError, ValueError):
+            continue
         if lid not in used and low <= usd <= record["amountUsd"] + 1e-6:
             return lid
     return None
@@ -414,13 +422,27 @@ def _applied_actions(since_ms, deadline, now):
     raise Failed("Derive's action history is too long to check")
 
 
+def _amount_usd(row):
+    if str(row.get("asset") or "").lower() != DEPOSIT_USDC:
+        return None
+    try:
+        return int(row.get("amount") or 0) / 10 ** DEPOSIT_DECIMALS
+    except (TypeError, ValueError):
+        return None
+
+
+def _action_id(row):
+    value = row.get("action_id")
+    return None if value is None else int(value)
+
+
 def deposits_in_transit(address, now=time.time, deadline=None):
     deadline = deadline or now() + BUDGET_SEC
-    out = {"usd": 0.0, "items": [], "unreadable": None, "belowMinUsd": 0.0}
+    out = {"usd": 0.0, "items": [], "unreadable": None, "held": []}
     try:
         rows = _pending_deposits(address, deadline, now)
-        waiting = [r for r in rows if r.get("status") in DEPOSIT_WAITING and not r.get("below_min_deposit")]
-        confirmed = [r for r in waiting if r.get("status") == "confirmed" and r.get("action_id") is not None]
+        confirmed = [r for r in rows if r.get("status") == "confirmed" and not r.get("below_min_deposit")
+                     and _action_id(r) is not None]
         applied = {}
         if confirmed:
             since = min(int(r.get("timestamp") or 0) for r in confirmed) - ACTION_MARGIN_MS
@@ -428,46 +450,55 @@ def deposits_in_transit(address, now=time.time, deadline=None):
     except (Failed, ValueError, TypeError) as exc:
         out["unreadable"] = "can't check Derive deposits (%s)" % exc
         return out
+    under, forfeited = 0.0, 0.0
     for r in rows:
-        asset = str(r.get("asset") or "").lower()
-        try:
-            usd = int(r.get("amount") or 0) / 10 ** DEPOSIT_DECIMALS if asset == DEPOSIT_USDC else None
-        except (TypeError, ValueError):
-            usd = None
-        if r.get("status") == "below_min" and not r.get("below_min_deposit"):
-            out["belowMinUsd"] += usd or 0.0
+        status = r.get("status")
+        usd = _amount_usd(r)
+        if r.get("below_min_deposit"):
+            forfeited += usd or 0.0
             continue
-        if r not in waiting:
+        if status in DEPOSIT_NEVER_ARRIVES or status in DEPOSIT_BRIDGE_LEG:
             continue
-        if r.get("status") == "confirmed" and applied.get(int(r.get("action_id") or -1)) in DEPOSIT_APPLIED:
+        if status in DEPOSIT_UNDER_MINIMUM:
+            under += usd or 0.0
             continue
-        at = int(r.get("timestamp") or 0) / 1000
+        if status not in DEPOSIT_WAITING:
+            out["unreadable"] = out["unreadable"] or "a Derive deposit has a status this skill does not know (%s)" % status
+            continue
+        if status == "confirmed" and _action_id(r) is not None and applied.get(_action_id(r)) in DEPOSIT_APPLIED:
+            continue
         if usd is None:
             out["unreadable"] = out["unreadable"] or "a Derive deposit of an asset this skill cannot price is on its way"
             continue
         out["usd"] += usd
-        out["items"].append({"kind": "deposit", "amountUsd": round(usd, 2), "at": int(at),
-                             "status": r.get("status"), "txHash": r.get("tx_hash")})
+        out["items"].append({"kind": "deposit", "amountUsd": round(usd, 2), "at": int(int(r.get("timestamp") or 0) / 1000),
+                             "status": status, "txHash": r.get("tx_hash")})
     out["usd"] = round(out["usd"], 6)
-    out["belowMinUsd"] = round(out["belowMinUsd"], 2)
+    if under >= 0.01:
+        out["held"].append({"key": "deposit_below_minimum", "title": UNDER_MINIMUM_TITLE, "valueUsd": round(under, 2)})
+    if forfeited >= 0.01:
+        out["held"].append({"key": "deposit_forfeited", "title": FORFEITED_TITLE, "valueUsd": round(forfeited, 2)})
     return out
 
 
-def in_transit(address, now=time.time, account=True):
-    out = withdrawals_in_transit(address, now, account)
+def in_transit(address, now=time.time, account=True, deadline=None):
+    deadline = deadline or now() + BUDGET_SEC
+    out = withdrawals_in_transit(address, now, account, deadline)
     if not (account or deposit_recent(address, now)):
         return out
-    got = deposits_in_transit(address, now)
+    got = deposits_in_transit(address, now, deadline)
     out["usd"] += got["usd"]
     out["items"] += got["items"]
     out["unreadable"] = out["unreadable"] or got["unreadable"]
-    if got["belowMinUsd"] > 0:
-        out["belowMinUsd"] = got["belowMinUsd"]
+    if got["held"]:
+        out["held"] = got["held"]
+    if got["items"] and not account:
+        note_deposit(address, now)
     return out
 
 
-def withdrawals_in_transit(address, now=time.time, account=True):
-    deadline = now() + BUDGET_SEC
+def withdrawals_in_transit(address, now=time.time, account=True, deadline=None):
+    deadline = deadline or now() + BUDGET_SEC
     out = {"usd": 0.0, "items": [], "unreadable": None}
     key = address.lower()
     data = _read()
