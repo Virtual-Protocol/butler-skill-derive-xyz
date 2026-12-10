@@ -185,59 +185,59 @@ _language = None
 
 
 def speaks():
-  """The language this duty speaks for good: LANGUAGE as filed (the chat's), else the owner's
+    """The language this duty speaks for good: LANGUAGE as filed (the chat's), else the owner's
     app language, else English."""
-  asked = str(PARAMS.get("LANGUAGE") or "").strip().lower()[:2]
-  if asked in WORDS:
-    return asked
-  try:
-    me = bevo.read("/me") or {}
-    locale = str((me.get("user") or me).get("locale") or "").strip().lower()[:2]
-  except Exception:  # noqa: BLE001 - not knowing the app's language is English, never a failed run
-    locale = ""
-  return locale if locale in WORDS else "en"
+    asked = str(PARAMS.get("LANGUAGE") or "").strip().lower()[:2]
+    if asked in WORDS:
+        return asked
+    try:
+        me = bevo.read("/me") or {}
+        locale = str((me.get("user") or me).get("locale") or "").strip().lower()[:2]
+    except Exception:  # noqa: BLE001 - not knowing the app's language is English, never a failed run
+        locale = ""
+    return locale if locale in WORDS else "en"
 
 
 def shown(value):
-  if isinstance(value, bool) or not isinstance(value, (int, float)):
-    return str(value)
-  if float(value).is_integer():
-    return format(int(value), ",")
-  return format(round(value, 2), ",")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return str(value)
+    if float(value).is_integer():
+        return format(int(value), ",")
+    return format(round(value, 2), ",")
 
 
 def fill(template, values):
-  """`{name}` filled from `values`. A " · " part naming a value that is unknown (None or "") is
+    """`{name}` filled from `values`. A " · " part naming a value that is unknown (None or "") is
     left out, not guessed: the way Butler fills a template."""
-  parts = []
-  for part in template.split(SEPARATOR):
-    names = PLACEHOLDER.findall(part)
-    if any(values.get(name) in (None, "") for name in names):
-      continue
-    text = PLACEHOLDER.sub(lambda m: shown(values[m.group(1)]), part).strip()
-    if text:
-      parts.append(text)
-  return SEPARATOR.join(parts)
+    parts = []
+    for part in template.split(SEPARATOR):
+        names = PLACEHOLDER.findall(part)
+        if any(values.get(name) in (None, "") for name in names):
+            continue
+        text = PLACEHOLDER.sub(lambda m: shown(values[m.group(1)]), part).strip()
+        if text:
+            parts.append(text)
+    return SEPARATOR.join(parts)
 
 
 def worded(name, values):
-  global _language
-  if _language is None:
-    _language = speaks()
-  entry = WORDS[_language].get(name) or WORDS["en"][name]
-  return fill(entry["text"], values), fill(entry.get("push") or "", values) or None
+    global _language
+    if _language is None:
+        _language = speaks()
+    entry = WORDS[_language].get(name) or WORDS["en"][name]
+    return fill(entry["text"], values), fill(entry.get("push") or "", values) or None
 
 
 def tell(name, quiet=False, **values):
-  """One note to the owner, in the duty's language, with the line its lock screen shows."""
-  text, push = worded(name, values)
-  return bevo.notify(text, quiet=quiet, push=push)
+    """One note to the owner, in the duty's language, with the line its lock screen shows."""
+    text, push = worded(name, values)
+    return bevo.notify(text, quiet=quiet, push=push)
 
 
 def tell_done(name, **values):
-  """The note a finished duty ends with. Its push is Butler's own "done" line, in the duty's
+    """The note a finished duty ends with. Its push is Butler's own "done" line, in the duty's
     language, so these notes have none."""
-  bevo.done(worded(name, values)[0])
+    bevo.done(worded(name, values)[0])
 
 VENUE_NAME = "Derive"
 #: The derive-xyz skill's scripts, given at filing: a duty's HOME is its run directory.
@@ -266,80 +266,80 @@ PROBLEM = ""
 
 
 def say(text):
-  """`bevo.log()` on one line: an echoed error must not forge a log line."""
-  bevo.log(" ".join(str(text).split()))
+    """`bevo.log()` on one line: an echoed error must not forge a log line."""
+    bevo.log(" ".join(str(text).split()))
 
 
 def fmt(number):
-  return ("%.8f" % float(number)).rstrip("0").rstrip(".")
+    return ("%.8f" % float(number)).rstrip("0").rstrip(".")
 
 
 def money(number):
-  """A dollar value for a note, with its cents: the note writes the "$"."""
-  return format(round(float(number), 2), ",.2f")
+    """A dollar value for a note, with its cents: the note writes the "$"."""
+    return format(round(float(number), 2), ",.2f")
 
 
 def amount(number):
-  """A price for a note, trimmed to what a person says: the note writes the "$"."""
-  n = float(number)
-  return format(round(n, 2 if n < 100 else 0), ",.2f" if n < 100 else ",.0f")
+    """A price for a note, trimmed to what a person says: the note writes the "$"."""
+    n = float(number)
+    return format(round(n, 2 if n < 100 else 0), ",.2f" if n < 100 else ",.0f")
 
 
 def signed(number):
-  """A result with its sign, "+$1.77" or "-$10.73": no word to translate."""
-  return ("+$" if number >= 0 else "-$") + money(abs(number))
+    """A result with its sign, "+$1.77" or "-$10.73": no word to translate."""
+    return ("+$" if number >= 0 else "-$") + money(abs(number))
 
 
 def answer_of(text):
-  """The JSON `acp` printed, or None. None is NOT a refusal."""
-  text = (text or "").strip()
-  if not text:
-    return None
-  try:
-    value = json.loads(text)
-  except ValueError:
-    start = text.find("{")
-    if start < 0:
-      return None
+    """The JSON `acp` printed, or None. None is NOT a refusal."""
+    text = (text or "").strip()
+    if not text:
+        return None
     try:
-      value, _ = json.JSONDecoder().raw_decode(text, start)
+        value = json.loads(text)
     except ValueError:
-      return None
-  return value if isinstance(value, dict) else None
+        start = text.find("{")
+        if start < 0:
+            return None
+        try:
+            value, _ = json.JSONDecoder().raw_decode(text, start)
+        except ValueError:
+            return None
+    return value if isinstance(value, dict) else None
 
 
 def parse_instrument(name):
-  """Pull expiry and option type back out of ETH-20261030-2450-P.
+    """Pull expiry and option type back out of ETH-20261030-2450-P.
 
     The strike is parsed but never trusted over the STRIKE setting. The name
     gives the day at 08:00 UTC, when every Derive option expires.
     """
-  m = re.match(r"^([A-Z0-9]+)-(\d{8})-([0-9_]+)-([PC])$", name)
-  day_format = "%Y%m%d"
-  if not m:
-    return None
-  _, day, _strike, kind = m.groups()
-  try:
-    # Pinned to UTC: read in a DST zone this is an hour out, enough to
-    # call settlement before it has happened.
-    moment = datetime.datetime.strptime(day.title() + " 08:00", day_format + " %H:%M")
-    expiry = int(moment.replace(tzinfo=datetime.timezone.utc).timestamp())
-  except ValueError:
-    return None
-  return {"expiry": expiry, "kind": kind}
+    m = re.match(r"^([A-Z0-9]+)-(\d{8})-([0-9_]+)-([PC])$", name)
+    day_format = "%Y%m%d"
+    if not m:
+        return None
+    _, day, _strike, kind = m.groups()
+    try:
+        # Pinned to UTC: read in a DST zone this is an hour out, enough to
+        # call settlement before it has happened.
+        moment = datetime.datetime.strptime(day.title() + " 08:00", day_format + " %H:%M")
+        expiry = int(moment.replace(tzinfo=datetime.timezone.utc).timestamp())
+    except ValueError:
+        return None
+    return {"expiry": expiry, "kind": kind}
 
 
 def parse_pin(pin):
-  """`native:<chainId>` or `<address>:<chainId>` → (token-out, chain id). None otherwise.
+    """`native:<chainId>` or `<address>:<chainId>` → (token-out, chain id). None otherwise.
 
     A tokenized stock (`stock:<TICKER>:0`) is no option's underlying, so it is
     not accepted here.
     """
-  m = re.match(r"^(native|0x[0-9a-fA-F]{40}):([0-9]+)$", pin)
-  if not m:
-    return None
-  token, chain = m.groups()
-  return ("eth" if token == "native" else token), int(chain)
+    m = re.match(r"^(native|0x[0-9a-fA-F]{40}):([0-9]+)$", pin)
+    if not m:
+        return None
+    token, chain = m.groups()
+    return ("eth" if token == "native" else token), int(chain)
 
 
 DETAIL = parse_instrument(INSTRUMENT) if INSTRUMENT else None
@@ -348,112 +348,112 @@ PIN = parse_pin(TOKEN_ID) if TOKEN_ID else None
 EXAMPLE = "ETH-20261030-2450-P"
 
 if not DETAIL:
-  PROBLEM = "INSTRUMENT %r is not a %s option name like %s" % (INSTRUMENT, VENUE_NAME, EXAMPLE)
+    PROBLEM = "INSTRUMENT %r is not a %s option name like %s" % (INSTRUMENT, VENUE_NAME, EXAMPLE)
 elif DETAIL["kind"] != "P":
-  PROBLEM = "%s is a call: only a sold put is assigned into buying the asset" % INSTRUMENT
+    PROBLEM = "%s is a call: only a sold put is assigned into buying the asset" % INSTRUMENT
 elif not INSTRUMENT.startswith(UNDERLYING + "-"):
-  PROBLEM = "%s is not an option on UNDERLYING %s" % (INSTRUMENT, UNDERLYING)
+    PROBLEM = "%s is not an option on UNDERLYING %s" % (INSTRUMENT, UNDERLYING)
 elif SIZE <= 0 or STRIKE <= 0:
-  PROBLEM = "SIZE and STRIKE must both be above zero"
+    PROBLEM = "SIZE and STRIKE must both be above zero"
 elif not PIN:
-  PROBLEM = ("TOKEN_ID %r is not a pinned token like native:8453 or <address>:<chainId>"
-             % TOKEN_ID)
+    PROBLEM = ("TOKEN_ID %r is not a pinned token like native:8453 or <address>:<chainId>"
+               % TOKEN_ID)
 
 EXPIRY = DETAIL["expiry"] if DETAIL else 0
 
 
 class Unreadable(Exception):
-  """Derive could not be read. Never the same as "no price yet"."""
+    """Derive could not be read. Never the same as "no price yet"."""
 
 
 def skill(command, *args):
-  """One `derive.py` command: its JSON answer, or Unreadable."""
-  try:
-    run = subprocess.run(["python3", os.path.join(SKILL, "derive.py"), command, *args],
-                         capture_output=True, text=True, timeout=150, check=False)
-    answer = json.loads(run.stdout) if run.returncode == 0 else None
-  except (OSError, subprocess.SubprocessError, ValueError) as exc:
-    raise Unreadable(str(exc))
-  if not isinstance(answer, dict):
-    raise Unreadable(" ".join((run.stderr or "no answer").split())[-300:])
-  return answer
+    """One `derive.py` command: its JSON answer, or Unreadable."""
+    try:
+        run = subprocess.run(["python3", os.path.join(SKILL, "derive.py"), command, *args],
+                             capture_output=True, text=True, timeout=150, check=False)
+        answer = json.loads(run.stdout) if run.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise Unreadable(str(exc))
+    if not isinstance(answer, dict):
+        raise Unreadable(" ".join((run.stderr or "no answer").split())[-300:])
+    return answer
 
 
 def still_held():
-  """Whether the account still holds this put sold. None when unreadable."""
-  try:
-    body = skill("account", "--full")
-  except Unreadable as exc:
-    say("could not read the account: %s" % exc)
-    return None
-  account = body.get("account")
-  if body.get("available") is False or not isinstance(account, dict):
-    return None
-  for row in account.get("positions") or []:
-    if row.get("instrument") == INSTRUMENT and float(row.get("size") or 0) < 0:
-      return True
-  return False
+    """Whether the account still holds this put sold. None when unreadable."""
+    try:
+        body = skill("account", "--full")
+    except Unreadable as exc:
+        say("could not read the account: %s" % exc)
+        return None
+    account = body.get("account")
+    if body.get("available") is False or not isinstance(account, dict):
+        return None
+    for row in account.get("positions") or []:
+        if row.get("instrument") == INSTRUMENT and float(row.get("size") or 0) < 0:
+            return True
+    return False
 
 
 def closed_early():
-  """"closed", "unsure" or "held", from this tick's account read.
+    """"closed", "unsure" or "held", from this tick's account read.
 
     Two "not held" reads in a row, 15 minutes apart, before it counts: ending
     early on one empty read would cost an owner who still holds the put its
     heads-up, its outcome and its delivery. An unreadable account is held.
     """
-  held = still_held()
-  if held is False:
-    misses = int(bevo.state.get("not_held_reads") or 0) + 1
-    bevo.state["not_held_reads"] = misses
-    return "closed" if misses >= 2 else "unsure"
-  if held is True:
-    bevo.state["not_held_reads"] = 0
-  return "held"
+    held = still_held()
+    if held is False:
+        misses = int(bevo.state.get("not_held_reads") or 0) + 1
+        bevo.state["not_held_reads"] = misses
+        return "closed" if misses >= 2 else "unsure"
+    if held is True:
+        bevo.state["not_held_reads"] = 0
+    return "held"
 
 
 def spot_now():
-  """Derive's index for this option right now, or None for no price this run."""
-  body = skill("ticker", "--instrument", INSTRUMENT)
-  value = body.get("index")
-  if value in (None, ""):
-    return None
-  spot = float(value)
-  return spot if spot > 0 else None
+    """Derive's index for this option right now, or None for no price this run."""
+    body = skill("ticker", "--instrument", INSTRUMENT)
+    value = body.get("index")
+    if value in (None, ""):
+        return None
+    spot = float(value)
+    return spot if spot > 0 else None
 
 
 def settlement_price():
-  """The settlement Derive printed for this option. None means not published yet.
+    """The settlement Derive printed for this option. None means not published yet.
 
     Unreadable means Derive cannot answer at all, which settle() reports
     rather than guessing, and never buys on.
     """
-  body = skill("settlement", "--underlying", UNDERLYING, "--expiry", str(EXPIRY))
-  value = body.get("price")
-  if value in (None, ""):
-    return None
-  settled = float(value)
-  return settled if settled > 0 else None
+    body = skill("settlement", "--underlying", UNDERLYING, "--expiry", str(EXPIRY))
+    value = body.get("price")
+    if value in (None, ""):
+        return None
+    settled = float(value)
+    return settled if settled > 0 else None
 
 
 def heads_up():
-  """Once, the day before: where the asset is and which way this is leaning."""
-  try:
-    spot = spot_now()
-  except (Unreadable, TypeError, ValueError) as exc:
-    say("could not read the price for the heads-up: %s" % exc)
-    return
-  if spot is None:
-    say("no index for %s this run; the heads-up waits for the next tick" % INSTRUMENT)
-    return
-  hours = round(max(0, (EXPIRY - time.time()) / 3600.0))
-  if spot >= STRIKE:
-    tell("heads_up_above", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, spot=amount(spot),
-                strike=amount(STRIKE), hours=hours)
-  else:
-    tell("heads_up_under", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, spot=amount(spot),
-                strike=amount(STRIKE), hours=hours)
-  bevo.state["heads_up_sent"] = True
+    """Once, the day before: where the asset is and which way this is leaning."""
+    try:
+        spot = spot_now()
+    except (Unreadable, TypeError, ValueError) as exc:
+        say("could not read the price for the heads-up: %s" % exc)
+        return
+    if spot is None:
+        say("no index for %s this run; the heads-up waits for the next tick" % INSTRUMENT)
+        return
+    hours = round(max(0, (EXPIRY - time.time()) / 3600.0))
+    if spot >= STRIKE:
+        tell("heads_up_above", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, spot=amount(spot),
+                    strike=amount(STRIKE), hours=hours)
+    else:
+        tell("heads_up_under", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, spot=amount(spot),
+                    strike=amount(STRIKE), hours=hours)
+    bevo.state["heads_up_sent"] = True
 
 
 #: Duties that buy the asset when a sold put is assigned: options-trading's, and this one.
@@ -461,30 +461,30 @@ DELIVERY_RECIPES = ("options-put-delivery", "derive-put-delivery")
 
 
 def other_delivery():
-  """Another live duty that buys the asset for this same option, or None. An old
+    """Another live duty that buys the asset for this same option, or None. An old
     options-trading duty and this one on one put would each buy it: the other one is left
     to do it. Raises Unreadable when the duty list cannot be read, so nothing is bought blind."""
-  try:
-    duties = (bevo.read("/duties") or {}).get("duties") or []
-  except bevo.BevoError as exc:
-    raise Unreadable("duty list: %s" % exc)
-  for duty in duties:
-    if not isinstance(duty, dict) or duty.get("id") == bevo.SERVICE_ID or duty.get("enabled") is False:
-      continue
-    env = duty.get("env") or {}
-    if str(env.get("RECIPE") or "").split("@")[0] not in DELIVERY_RECIPES:
-      continue
     try:
-      params = json.loads(env.get("PARAMS") or "{}")
-    except (TypeError, ValueError):
-      continue
-    if isinstance(params, dict) and str(params.get("INSTRUMENT") or "").strip().upper() == INSTRUMENT:
-      return duty
-  return None
+        duties = (bevo.read("/duties") or {}).get("duties") or []
+    except bevo.BevoError as exc:
+        raise Unreadable("duty list: %s" % exc)
+    for duty in duties:
+        if not isinstance(duty, dict) or duty.get("id") == bevo.SERVICE_ID or duty.get("enabled") is False:
+            continue
+        env = duty.get("env") or {}
+        if str(env.get("RECIPE") or "").split("@")[0] not in DELIVERY_RECIPES:
+            continue
+        try:
+            params = json.loads(env.get("PARAMS") or "{}")
+        except (TypeError, ValueError):
+            continue
+        if isinstance(params, dict) and str(params.get("INSTRUMENT") or "").strip().upper() == INSTRUMENT:
+            return duty
+    return None
 
 
 def deliver(settled):
-  """Buy the asset the owner has just agreed to buy. One key, never retried.
+    """Buy the asset the owner has just agreed to buy. One key, never retried.
 
     It buys the pinned token (TOKEN_ID) on the pin's own chain, never a bare
     ticker. `acp trade` spends USDC, so SIZE of the asset is bought as SIZE x
@@ -495,152 +495,152 @@ def deliver(settled):
     is "unknown", never "refused": the request may have landed, and only
     `bevo.exec_status(key)` can say.
     """
-  key = "note:%s:deliver" % bevo.SERVICE_ID
-  token_out, chain = PIN
-  spend = math.ceil(SIZE * settled * 100) / 100.0
-  done = subprocess.run(
-      ["acp", "trade", "--token-in", "usdc", "--chain-in", str(chain),
-       "--amount-in", "%.2f" % spend, "--token-out", token_out,
-       "--chain-out", str(chain), "--idempotency-key", key],
-      capture_output=True, text=True, timeout=180, check=False,
-  )
-  answer = answer_of(done.stdout)
-  if answer is None:
-    state = (bevo.exec_status(key) or {}).get("state")
-    say("delivery buy outcome UNKNOWN (exec_status: %s) - not retried" % state)
-    return "unknown"
-  if answer.get("executed"):
-    return "done"
-  if answer.get("asked") or answer.get("ok"):
-    return "pending"
-  if answer.get("unrecognized"):
-    say("delivery buy: unrecognised answer %r - treated as unknown" % answer.get("status"))
-    return "unknown"
-  say("delivery buy refused: %s" % (answer.get("error") or answer.get("status")))
-  return "refused"
+    key = "note:%s:deliver" % bevo.SERVICE_ID
+    token_out, chain = PIN
+    spend = math.ceil(SIZE * settled * 100) / 100.0
+    done = subprocess.run(
+        ["acp", "trade", "--token-in", "usdc", "--chain-in", str(chain),
+         "--amount-in", "%.2f" % spend, "--token-out", token_out,
+         "--chain-out", str(chain), "--idempotency-key", key],
+        capture_output=True, text=True, timeout=180, check=False,
+    )
+    answer = answer_of(done.stdout)
+    if answer is None:
+        state = (bevo.exec_status(key) or {}).get("state")
+        say("delivery buy outcome UNKNOWN (exec_status: %s) - not retried" % state)
+        return "unknown"
+    if answer.get("executed"):
+        return "done"
+    if answer.get("asked") or answer.get("ok"):
+        return "pending"
+    if answer.get("unrecognized"):
+        say("delivery buy: unrecognised answer %r - treated as unknown" % answer.get("status"))
+        return "unknown"
+    say("delivery buy refused: %s" % (answer.get("error") or answer.get("status")))
+    return "refused"
 
 
 def settle():
-  """Read the settlement, say what happened, buy the asset if assigned, and finish."""
-  late = time.time() - EXPIRY
-  try:
-    settled = settlement_price()
-  except (Unreadable, TypeError, ValueError) as exc:
-    say("could not read settlement: %s" % exc)
-    if late > SETTLE_ALARM_SECONDS and not bevo.state.get("settle_alarm"):
-      bevo.state["settle_alarm"] = True
-      tell("settlement_unreadable", duty=NAME, option=INSTRUMENT)
-    bevo.status("settling")
-    bevo.fail("settlement unreadable: %s" % exc)
-    return
-
-  if settled is None:
-    if late > SETTLE_ALARM_SECONDS and not bevo.state.get("settle_alarm"):
-      bevo.state["settle_alarm"] = True
-      tell("no_settlement", duty=NAME, option=INSTRUMENT, hours=round(late / 3600))
-    else:
-      say("settlement not published yet (%d min past expiry)" % round(late / 60))
-    bevo.status("settling")
-    return
-
-  bevo.state["settled_price"] = settled
-  at, strike, premium = amount(settled), amount(STRIKE), money(PREMIUM_USD) if PREMIUM_USD else None
-  if settled >= STRIKE:
-    bevo.status("done", price=settled)
-    tell_done("expired_above", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
-              collateral=money(COLLATERAL_USD or (STRIKE * SIZE)), premium=premium)
-    return
-
-  shortfall = (STRIKE - settled) * SIZE
-  size, owe = fmt(SIZE), money(shortfall)
-  net = signed(PREMIUM_USD - shortfall) if PREMIUM_USD else None
-
-  # The last account read before expiry did not find the put, so it may have
-  # been bought back in the final minutes: a buy now could be for a note the
-  # owner no longer has.
-  other = None
-  if int(bevo.state.get("not_held_reads") or 0) > 0:
-    result = "missing"
-  else:
+    """Read the settlement, say what happened, buy the asset if assigned, and finish."""
+    late = time.time() - EXPIRY
     try:
-      twin = other_delivery()
-    except Unreadable as exc:
-      say("could not read the duty list before buying: %s" % exc)
-      bevo.status("settling")
-      bevo.fail("duty list unreadable before delivery: %s" % exc)
-      return
-    result = "twin" if twin is not None else deliver(settled)
-    if twin is not None:
-      other = twin.get("name") or twin.get("id")
+        settled = settlement_price()
+    except (Unreadable, TypeError, ValueError) as exc:
+        say("could not read settlement: %s" % exc)
+        if late > SETTLE_ALARM_SECONDS and not bevo.state.get("settle_alarm"):
+            bevo.state["settle_alarm"] = True
+            tell("settlement_unreadable", duty=NAME, option=INSTRUMENT)
+        bevo.status("settling")
+        bevo.fail("settlement unreadable: %s" % exc)
+        return
 
-  bevo.status("done", price=settled)
-  if result == "missing":
-    tell_done("assigned_missing", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
-              size=size, owe=owe, premium=premium, net=net)
-  elif result == "twin":
-    tell_done("assigned_twin", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
-              size=size, owe=owe, premium=premium, net=net, other=other)
-  elif result == "done":
-    tell_done("assigned_bought", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
-              size=size, owe=owe, premium=premium, net=net)
-  elif result == "pending":
-    tell_done("assigned_waiting", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
-              size=size, owe=owe, premium=premium, net=net)
-  elif result == "refused":
-    tell_done("assigned_refused", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
-              size=size, owe=owe, premium=premium, net=net)
-  else:
-    tell_done("assigned_unknown", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
-              size=size, owe=owe, premium=premium, net=net)
+    if settled is None:
+        if late > SETTLE_ALARM_SECONDS and not bevo.state.get("settle_alarm"):
+            bevo.state["settle_alarm"] = True
+            tell("no_settlement", duty=NAME, option=INSTRUMENT, hours=round(late / 3600))
+        else:
+            say("settlement not published yet (%d min past expiry)" % round(late / 60))
+        bevo.status("settling")
+        return
+
+    bevo.state["settled_price"] = settled
+    at, strike, premium = amount(settled), amount(STRIKE), money(PREMIUM_USD) if PREMIUM_USD else None
+    if settled >= STRIKE:
+        bevo.status("done", price=settled)
+        tell_done("expired_above", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
+                  collateral=money(COLLATERAL_USD or (STRIKE * SIZE)), premium=premium)
+        return
+
+    shortfall = (STRIKE - settled) * SIZE
+    size, owe = fmt(SIZE), money(shortfall)
+    net = signed(PREMIUM_USD - shortfall) if PREMIUM_USD else None
+
+    # The last account read before expiry did not find the put, so it may have
+    # been bought back in the final minutes: a buy now could be for a note the
+    # owner no longer has.
+    other = None
+    if int(bevo.state.get("not_held_reads") or 0) > 0:
+        result = "missing"
+    else:
+        try:
+            twin = other_delivery()
+        except Unreadable as exc:
+            say("could not read the duty list before buying: %s" % exc)
+            bevo.status("settling")
+            bevo.fail("duty list unreadable before delivery: %s" % exc)
+            return
+        result = "twin" if twin is not None else deliver(settled)
+        if twin is not None:
+            other = twin.get("name") or twin.get("id")
+
+    bevo.status("done", price=settled)
+    if result == "missing":
+        tell_done("assigned_missing", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
+                  size=size, owe=owe, premium=premium, net=net)
+    elif result == "twin":
+        tell_done("assigned_twin", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
+                  size=size, owe=owe, premium=premium, net=net, other=other)
+    elif result == "done":
+        tell_done("assigned_bought", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
+                  size=size, owe=owe, premium=premium, net=net)
+    elif result == "pending":
+        tell_done("assigned_waiting", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
+                  size=size, owe=owe, premium=premium, net=net)
+    elif result == "refused":
+        tell_done("assigned_refused", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
+                  size=size, owe=owe, premium=premium, net=net)
+    else:
+        tell_done("assigned_unknown", duty=NAME, option=INSTRUMENT, asset=UNDERLYING, settled=at, strike=strike,
+                  size=size, owe=owe, premium=premium, net=net)
 
 
 def fire():
-  left = EXPIRY - time.time()
+    left = EXPIRY - time.time()
 
-  if left > 0:
-    seen = closed_early()
-    if seen == "closed":
-      bevo.status("closed")
-      tell_done("closed_early", duty=NAME, option=INSTRUMENT)
-      return
-    if seen == "unsure":
-      say("%s is not in the account on this read; checking again next tick" % INSTRUMENT)
-      bevo.status("unseen")
-      return
+    if left > 0:
+        seen = closed_early()
+        if seen == "closed":
+            bevo.status("closed")
+            tell_done("closed_early", duty=NAME, option=INSTRUMENT)
+            return
+        if seen == "unsure":
+            say("%s is not in the account on this read; checking again next tick" % INSTRUMENT)
+            bevo.status("unseen")
+            return
 
-    if left >= 2 * 86400:
-      bevo.status("days", days=int(left // 86400))
-    elif left >= 2 * 3600:
-      bevo.status("hours", hours=int(left // 3600))
-    else:
-      bevo.status("soon")
+        if left >= 2 * 86400:
+            bevo.status("days", days=int(left // 86400))
+        elif left >= 2 * 3600:
+            bevo.status("hours", hours=int(left // 3600))
+        else:
+            bevo.status("soon")
 
-  if left > HEADS_UP_HOURS * 3600:
-    say("%s: %.1f days to expiry" % (INSTRUMENT, left / 86400.0))
-    return
+    if left > HEADS_UP_HOURS * 3600:
+        say("%s: %.1f days to expiry" % (INSTRUMENT, left / 86400.0))
+        return
 
-  if left > 0:
-    if not bevo.state.get("heads_up_sent"):
-      heads_up()
-    else:
-      say("%s: %.1f hours to expiry, heads-up already sent" % (INSTRUMENT, left / 3600.0))
-    return
+    if left > 0:
+        if not bevo.state.get("heads_up_sent"):
+            heads_up()
+        else:
+            say("%s: %.1f hours to expiry, heads-up already sent" % (INSTRUMENT, left / 3600.0))
+        return
 
-  if -left < SETTLE_GRACE_SECONDS:
-    say("%s expired %d min ago; waiting for the settlement price" % (INSTRUMENT, round(-left / 60)))
-    bevo.status("settling")
-    return
+    if -left < SETTLE_GRACE_SECONDS:
+        say("%s expired %d min ago; waiting for the settlement price" % (INSTRUMENT, round(-left / 60)))
+        bevo.status("settling")
+        return
 
-  settle()
+    settle()
 
 
 if PROBLEM:
-  tell("bad_settings", duty=NAME, problem=PROBLEM)
-  bevo.status("paused")
+    tell("bad_settings", duty=NAME, problem=PROBLEM)
+    bevo.status("paused")
 
 for tick in bevo.ticks():
-  if PROBLEM:
-    bevo.status("paused")
-    bevo.fail("settings: %s" % PROBLEM)
-    continue
-  fire()
+    if PROBLEM:
+        bevo.status("paused")
+        bevo.fail("settings: %s" % PROBLEM)
+        continue
+    fire()

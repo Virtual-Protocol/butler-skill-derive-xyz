@@ -117,341 +117,341 @@ PUSH = {
 
 
 class Failure(Exception):
-  def __init__(self, code, message):
-    super().__init__(message)
-    self.code = code
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
 
 
 def read_only():
-  """Nothing here may write: not even the key files options-trading left are deleted."""
-  rail.LEGACY_CRED_DIR = os.path.join(os.sep, "nonexistent", "derive-xyz")
-  rail.save_cred = lambda wallet, cred: (_ for _ in ()).throw(rail.Refused("this read writes nothing"))
-  # The wallet's USDC on Ethereum is not held at Derive; the sync reads only the venue.
-  account.ethereum_usdc = lambda wallet: {"usdc": None}
+    """Nothing here may write: not even the key files options-trading left are deleted."""
+    rail.LEGACY_CRED_DIR = os.path.join(os.sep, "nonexistent", "derive-xyz")
+    rail.save_cred = lambda wallet, cred: (_ for _ in ()).throw(rail.Refused("this read writes nothing"))
+    # The wallet's USDC on Ethereum is not held at Derive; the sync reads only the venue.
+    account.ethereum_usdc = lambda wallet: {"usdc": None}
 
 
 def _num(value, low=-BOUND):
-  try:
-    n = float(value)
-  except (TypeError, ValueError):
-    return None
-  return n if low <= n <= BOUND and n == n else None
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return None
+    return n if low <= n <= BOUND and n == n else None
 
 
 def _iso(ms):
-  try:
-    secs = float(ms) / 1000
-    return datetime.datetime.fromtimestamp(secs, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-  except (TypeError, ValueError, OverflowError, OSError):
-    return None
+    try:
+        secs = float(ms) / 1000
+        return datetime.datetime.fromtimestamp(secs, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
 
 
 def _money(n):
-  return "$" + account.usd2(n) if n is not None else None
+    return "$" + account.usd2(n) if n is not None else None
 
 
 def _position(p, sub_id):
-  held = p["size"]
-  details = [("Strike", _money(p["strike"])), ("Expires", account.day(p["expirySec"])),
-             ("Kind", "call" if p["type"] == "C" else "put"), ("Subaccount", str(sub_id)),
-             ("Paid" if held > 0 else "Received", _money(p["costUsd"]))]
-  return {"id": ("%s:%s" % (sub_id, p["instrument"]))[:120], "market": str(p["instrument"])[:120], "outcome": None,
-          "side": "long" if held > 0 else "short", "size": abs(held), "unit": str(p["underlying"])[:20],
-          "entryPrice": _num(p["entryPricePerUnitUsd"], 0), "markPrice": _num(p["markPerUnitUsd"], 0),
+    held = p["size"]
+    details = [("Strike", _money(p["strike"])), ("Expires", account.day(p["expirySec"])),
+               ("Kind", "call" if p["type"] == "C" else "put"), ("Subaccount", str(sub_id)),
+               ("Paid" if held > 0 else "Received", _money(p["costUsd"]))]
+    return {"id": ("%s:%s" % (sub_id, p["instrument"]))[:120], "market": str(p["instrument"])[:120], "outcome": None,
+            "side": "long" if held > 0 else "short", "size": abs(held), "unit": str(p["underlying"])[:20],
+            "entryPrice": _num(p["entryPricePerUnitUsd"], 0), "markPrice": _num(p["markPerUnitUsd"], 0),
             # Sold: what buying it back costs at mark, which the account owes, so it counts against it.
-          "valueUsd": None if p["valueUsd"] is None else (p["valueUsd"] if held > 0 else -p["valueUsd"]),
-          "pnlUsd": _num(p["pnlUsd"]),
-          "details": [{"label": k, "value": str(v)[:120]} for k, v in details if v not in (None, "")]}
+            "valueUsd": None if p["valueUsd"] is None else (p["valueUsd"] if held > 0 else -p["valueUsd"]),
+            "pnlUsd": _num(p["pnlUsd"]),
+            "details": [{"label": k, "value": str(v)[:120]} for k, v in details if v not in (None, "")]}
 
 
 def _order(o):
-  left = max(0.0, o["size"] - o["filledSize"])
-  held, calls = account.resting_reserve([o], account.derive_parts)
-  return {"id": str(o["orderId"])[:120], "market": str(o["instrument"])[:120], "outcome": None,
-          "side": o["side"], "type": "limit", "price": _num(o["limitPricePerUnitUsd"], 0), "size": left,
-          "unit": str((account.derive_parts(o["instrument"]) or {}).get("underlying") or "units")[:20],
-          "filled": _num(o["filledSize"], 0), "reservedUsd": round(held, 2) if held > 0 and not calls else None,
-          "placedAt": None}
+    left = max(0.0, o["size"] - o["filledSize"])
+    held, calls = account.resting_reserve([o], account.derive_parts)
+    return {"id": str(o["orderId"])[:120], "market": str(o["instrument"])[:120], "outcome": None,
+            "side": o["side"], "type": "limit", "price": _num(o["limitPricePerUnitUsd"], 0), "size": left,
+            "unit": str((account.derive_parts(o["instrument"]) or {}).get("underlying") or "units")[:20],
+            "filled": _num(o["filledSize"], 0), "reservedUsd": round(held, 2) if held > 0 and not calls else None,
+            "placedAt": None}
 
 
 def to_portfolio(wallet, view, as_of=None):
-  """The account as `portfolio/v1`. `valueUsd` is Derive's own worth of every subaccount: its
+    """The account as `portfolio/v1`. `valueUsd` is Derive's own worth of every subaccount: its
     collateral plus its positions at mark, a sold option counted against it."""
-  subs = view.get("accounts") or []
-  positions = [_position(p, a["subaccountId"]) for a in subs for p in a["positions"]]
-  orders = [_order(o) for o in view.get("openOrders") or []]
-  worth = view.get("worthUsd")
-  if worth is None:
-    worth = (view.get("usdc") or 0) + sum(p["valueUsd"] or 0 for p in positions)
-  return {"wallet": wallet, "asOf": as_of or _iso(time.time() * 1000), "currency": "USD",
-          "valueUsd": max(round(float(worth), 2), 0.0), "availableUsd": _num(view.get("freeForNewPutsUsd")),
-          "positions": positions[:LIMIT], "orders": orders[:LIMIT]}
+    subs = view.get("accounts") or []
+    positions = [_position(p, a["subaccountId"]) for a in subs for p in a["positions"]]
+    orders = [_order(o) for o in view.get("openOrders") or []]
+    worth = view.get("worthUsd")
+    if worth is None:
+        worth = (view.get("usdc") or 0) + sum(p["valueUsd"] or 0 for p in positions)
+    return {"wallet": wallet, "asOf": as_of or _iso(time.time() * 1000), "currency": "USD",
+            "valueUsd": max(round(float(worth), 2), 0.0), "availableUsd": _num(view.get("freeForNewPutsUsd")),
+            "positions": positions[:LIMIT], "orders": orders[:LIMIT]}
 
 
 def shown(value):
-  if isinstance(value, bool) or not isinstance(value, (int, float)):
-    return str(value)
-  if float(value).is_integer():
-    return format(int(value), ",")
-  return format(round(value, 2), ",")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return str(value)
+    if float(value).is_integer():
+        return format(int(value), ",")
+    return format(round(value, 2), ",")
 
 
 def fill(template, values):
-  parts = []
-  for part in template.split(SEPARATOR):
-    if any(values.get(name) in (None, "") for name in PLACEHOLDER.findall(part)):
-      continue
-    text = PLACEHOLDER.sub(lambda m: shown(values[m.group(1)]), part).strip()
-    if text:
-      parts.append(text)
-  return SEPARATOR.join(parts)
+    parts = []
+    for part in template.split(SEPARATOR):
+        if any(values.get(name) in (None, "") for name in PLACEHOLDER.findall(part)):
+            continue
+        text = PLACEHOLDER.sub(lambda m: shown(values[m.group(1)]), part).strip()
+        if text:
+            parts.append(text)
+    return SEPARATOR.join(parts)
 
 
 def money(number):
-  return format(round(float(number), 2), ",.2f")
+    return format(round(float(number), 2), ",.2f")
 
 
 def amount(number):
-  n = float(number)
-  return format(round(n, 2 if n < 100 else 0), ",.2f" if n < 100 else ",.0f")
+    n = float(number)
+    return format(round(n, 2 if n < 100 else 0), ",.2f" if n < 100 else ",.0f")
 
 
 def signed(number):
-  return ("+$" if number >= 0 else "-$") + money(abs(number))
+    return ("+$" if number >= 0 else "-$") + money(abs(number))
 
 
 def fmt(number):
-  return ("%.8f" % float(number)).rstrip("0").rstrip(".")
+    return ("%.8f" % float(number)).rstrip("0").rstrip(".")
 
 
 def intrinsic(rec, at):
-  worth = at - rec["strike"] if rec["kind"] == "C" else rec["strike"] - at
-  return max(0.0, worth) * abs(rec["size"])
+    worth = at - rec["strike"] if rec["kind"] == "C" else rec["strike"] - at
+    return max(0.0, worth) * abs(rec["size"])
 
 
 def values_of(rec):
-  return {"option": rec["instrument"], "asset": rec["underlying"], "strike": amount(rec["strike"]),
-          "cost": money(rec["usd"]) if rec["usd"] is not None else None}
+    return {"option": rec["instrument"], "asset": rec["underlying"], "strike": amount(rec["strike"]),
+            "cost": money(rec["usd"]) if rec["usd"] is not None else None}
 
 
 def record(instrument, size, cost):
-  parts = account.derive_parts(instrument)
-  if not parts or not size:
-    return None
-  return {"instrument": instrument, "size": size, "usd": None if cost is None else abs(cost),
-          "strike": float(parts["strike"]), "kind": parts["type"], "expiry": parts["expirySec"],
-          "underlying": parts["underlying"]}
+    parts = account.derive_parts(instrument)
+    if not parts or not size:
+        return None
+    return {"instrument": instrument, "size": size, "usd": None if cost is None else abs(cost),
+            "strike": float(parts["strike"]), "kind": parts["type"], "expiry": parts["expirySec"],
+            "underlying": parts["underlying"]}
 
 
 def heads_up_of(rec, spot, now):
-  strike, call = rec["strike"], rec["kind"] == "C"
-  v = values_of(rec)
-  v.update(spot=amount(spot), hours=round(max(0, rec["expiry"] - now) / 3600.0))
-  if rec["size"] > 0:
-    worth = intrinsic(rec, spot)
-    if worth > 0:
-      return "heads_up_bought_itm", {**v, "pays": money(worth)}
-    return "heads_up_bought_otm", v
-  if not call:
-    if spot >= strike:
-      return "heads_up_put_above", v
-    return "heads_up_put_under", {**v, "owe": money(intrinsic(rec, spot))}
-  return ("heads_up_call_under" if spot <= strike else "heads_up_call_above"), v
+    strike, call = rec["strike"], rec["kind"] == "C"
+    v = values_of(rec)
+    v.update(spot=amount(spot), hours=round(max(0, rec["expiry"] - now) / 3600.0))
+    if rec["size"] > 0:
+        worth = intrinsic(rec, spot)
+        if worth > 0:
+            return "heads_up_bought_itm", {**v, "pays": money(worth)}
+        return "heads_up_bought_otm", v
+    if not call:
+        if spot >= strike:
+            return "heads_up_put_above", v
+        return "heads_up_put_under", {**v, "owe": money(intrinsic(rec, spot))}
+    return ("heads_up_call_under" if spot <= strike else "heads_up_call_above"), v
 
 
 def outcome_of(rec, settled, pnl):
-  size, call, strike = abs(rec["size"]), rec["kind"] == "C", rec["strike"]
-  owed = intrinsic(rec, settled)
-  bought = rec["size"] > 0
-  if pnl is not None:
-    cost = owed - pnl if bought else pnl + owed
-    rec = {**rec, "usd": max(cost, 0.0) if cost > -0.005 else None}
-  v = values_of(rec)
-  v.update(settled=amount(settled), net=signed(pnl) if pnl is not None else None)
-  if bought:
-    if owed > 0:
-      return "settled_bought_paid", {**v, "paid": money(owed)}
-    return "settled_bought_worthless", v
-  if not call and settled >= strike:
-    return "settled_put_kept", {**v, "collateral": money(strike * size)}
-  if not call:
-    return "settled_put_assigned", {**v, "size": fmt(size), "owe": money(owed)}
-  if settled <= strike:
-    return "settled_call_kept", v
-  return "settled_call_sold", {**v, "size": fmt(size), "upside": money((settled - strike) * size)}
+    size, call, strike = abs(rec["size"]), rec["kind"] == "C", rec["strike"]
+    owed = intrinsic(rec, settled)
+    bought = rec["size"] > 0
+    if pnl is not None:
+        cost = owed - pnl if bought else pnl + owed
+        rec = {**rec, "usd": max(cost, 0.0) if cost > -0.005 else None}
+    v = values_of(rec)
+    v.update(settled=amount(settled), net=signed(pnl) if pnl is not None else None)
+    if bought:
+        if owed > 0:
+            return "settled_bought_paid", {**v, "paid": money(owed)}
+        return "settled_bought_worthless", v
+    if not call and settled >= strike:
+        return "settled_put_kept", {**v, "collateral": money(strike * size)}
+    if not call:
+        return "settled_put_assigned", {**v, "size": fmt(size), "owe": money(owed)}
+    if settled <= strike:
+        return "settled_call_kept", v
+    return "settled_call_sold", {**v, "size": fmt(size), "upside": money((settled - strike) * size)}
 
 
 def notice(key, subject, kind, name, values, expires, placed=None):
-  text = {lang: fill(WORDS[lang][name], values) for lang in WORDS}
-  push = {lang: fill(line, values) for lang, line in PUSH[kind].items()}
-  if not all(text.values()):
-    return None
-  if not all(push.values()) or any(FIGURE.search(line) for line in push.values()):
-    push = None
-  out = {"key": key[:80], "subject": subject[:120], "text": text, "push": push, "expiresAt": _iso(expires * 1000)}
-  source = placed(subject) if placed else None
-  if source:
-    out["placedFrom"] = source
-  return out
+    text = {lang: fill(WORDS[lang][name], values) for lang in WORDS}
+    push = {lang: fill(line, values) for lang, line in PUSH[kind].items()}
+    if not all(text.values()):
+        return None
+    if not all(push.values()) or any(FIGURE.search(line) for line in push.values()):
+        push = None
+    out = {"key": key[:80], "subject": subject[:120], "text": text, "push": push, "expiresAt": _iso(expires * 1000)}
+    source = placed(subject) if placed else None
+    if source:
+        out["placedFrom"] = source
+    return out
 
 
 def held_of(view):
-  held = []
-  for a in view.get("accounts") or []:
-    for p in a.get("positions") or []:
-      rec = record(str(p.get("instrument") or ""), p.get("size"), p.get("costUsd"))
-      if rec:
-        held.append((a["subaccountId"], rec))
-  return held
+    held = []
+    for a in view.get("accounts") or []:
+        for p in a.get("positions") or []:
+            rec = record(str(p.get("instrument") or ""), p.get("size"), p.get("costUsd"))
+            if rec:
+                held.append((a["subaccountId"], rec))
+    return held
 
 
 def notices_of(view, settlements, spots, now, preview=False, placed=None):
-  """(notices, awakeUntil) for what the account held and settled. `settlements` is None when
+    """(notices, awakeUntil) for what the account held and settled. `settlements` is None when
     Derive's history could not be read (only the settled notices are then dropped); `spots` maps an
     option to its underlying's index; `placed` maps an option to where it was placed from, or None.
     `preview` widens the heads-up to any unexpired option and prefixes every key with `preview:`."""
-  out, held = {}, held_of(view)
-  prefix = "preview:" if preview else ""
-  ahead = None if preview else HEADS_UP_SECONDS
-  for sub, rec in held:
-    left = rec["expiry"] - now
-    name = rec["instrument"]
-    if 0 < left and (ahead is None or left <= ahead) and spots.get(name):
-      kind, values = heads_up_of(rec, spots[name], now)
-      n = notice("%sexpiring:%s:%s" % (prefix, sub, name), name, "expiring", kind, values, rec["expiry"], placed)
-      if n:
-        out[n["key"]] = n
-  for row in settlements or []:
-    rec = record(row["instrument"], row["size"], None)
-    age = now - row["expirySec"]
-    if not rec or not row.get("price") or not 0 <= age <= SETTLED_SPAN_SECONDS:
-      continue
-    kind, values = outcome_of(rec, row["price"], row.get("pnl"))
-    n = notice("%ssettled:%s:%s" % (prefix, row["subaccountId"], row["instrument"]), row["instrument"], "settled", kind,
-               values, row["expirySec"] + SETTLED_SPAN_SECONDS, placed)
-    if n:
-      out[n["key"]] = n
-  notices = sorted(out.values(), key=lambda n: n["expiresAt"])[:MAX_NOTICES]
-  latest = max((rec["expiry"] + AWAKE_SLACK_SECONDS for _, rec in held), default=None)
-  return notices, None if latest is None else _iso(latest * 1000)
+    out, held = {}, held_of(view)
+    prefix = "preview:" if preview else ""
+    ahead = None if preview else HEADS_UP_SECONDS
+    for sub, rec in held:
+        left = rec["expiry"] - now
+        name = rec["instrument"]
+        if 0 < left and (ahead is None or left <= ahead) and spots.get(name):
+            kind, values = heads_up_of(rec, spots[name], now)
+            n = notice("%sexpiring:%s:%s" % (prefix, sub, name), name, "expiring", kind, values, rec["expiry"], placed)
+            if n:
+                out[n["key"]] = n
+    for row in settlements or []:
+        rec = record(row["instrument"], row["size"], None)
+        age = now - row["expirySec"]
+        if not rec or not row.get("price") or not 0 <= age <= SETTLED_SPAN_SECONDS:
+            continue
+        kind, values = outcome_of(rec, row["price"], row.get("pnl"))
+        n = notice("%ssettled:%s:%s" % (prefix, row["subaccountId"], row["instrument"]), row["instrument"], "settled", kind,
+                   values, row["expirySec"] + SETTLED_SPAN_SECONDS, placed)
+        if n:
+            out[n["key"]] = n
+    notices = sorted(out.values(), key=lambda n: n["expiresAt"])[:MAX_NOTICES]
+    latest = max((rec["expiry"] + AWAKE_SLACK_SECONDS for _, rec in held), default=None)
+    return notices, None if latest is None else _iso(latest * 1000)
 
 
 def venue_inputs(address, view, now, preview=False):
-  spots = {}
-  held = sorted((rec for _, rec in held_of(view)), key=lambda rec: rec["expiry"])
-  if preview:
-    reach = [rec for rec in held if rec["expiry"] > now][:MAX_NOTICES]
-  else:
-    reach = [rec for rec in held if 0 < rec["expiry"] - now <= HEADS_UP_SECONDS]
-  for rec in reach:
+    spots = {}
+    held = sorted((rec for _, rec in held_of(view)), key=lambda rec: rec["expiry"])
+    if preview:
+        reach = [rec for rec in held if rec["expiry"] > now][:MAX_NOTICES]
+    else:
+        reach = [rec for rec in held if 0 < rec["expiry"] - now <= HEADS_UP_SECONDS]
+    for rec in reach:
+        try:
+            spots[rec["instrument"]] = float(market.ticker(rec["instrument"])["index"])
+        except (rail.Unreadable, market.Unknown, KeyError, TypeError, ValueError):
+            continue
     try:
-      spots[rec["instrument"]] = float(market.ticker(rec["instrument"])["index"])
-    except (rail.Unreadable, market.Unknown, KeyError, TypeError, ValueError):
-      continue
-  try:
-    settlements = account.derive_settlements(address, now - SETTLED_SPAN_SECONDS)
-  except (derive.DeriveError, rail.Unreadable, rail.Refused, OSError, KeyError, TypeError, ValueError):
-    settlements = None
-  return settlements, spots
+        settlements = account.derive_settlements(address, now - SETTLED_SPAN_SECONDS)
+    except (derive.DeriveError, rail.Unreadable, rail.Refused, OSError, KeyError, TypeError, ValueError):
+        settlements = None
+    return settlements, spots
 
 
 def _login(address):
-  try:
-    cred = account.derive_read_cred(address)
-    return None if cred is account.NEEDS_SETUP else rail.login_headers(cred)
-  except (rail.Refused, rail.Unreadable):
-    return None
+    try:
+        cred = account.derive_read_cred(address)
+        return None if cred is account.NEEDS_SETUP else rail.login_headers(cred)
+    except (rail.Refused, rail.Unreadable):
+        return None
 
 
 def known_account(address):
-  """True when this butler holds a trading key or a withdrawal record for the wallet: it has a Derive
+    """True when this butler holds a trading key or a withdrawal record for the wallet: it has a Derive
     account whether or not Derive can be read now."""
-  try:
-    cred = rail.load_cred(address)
-    if cred.get("session_key") or cred.get("keys") or cred.get("pending"):
-      return True
-    return bool(transit._read()["records"].get(address.lower()))
-  except Exception:  # noqa: BLE001 - the flag only ever adds a fact
-    return False
+    try:
+        cred = rail.load_cred(address)
+        if cred.get("session_key") or cred.get("keys") or cred.get("pending"):
+            return True
+        return bool(transit._read()["records"].get(address.lower()))
+    except Exception:  # noqa: BLE001 - the flag only ever adds a fact
+        return False
 
 
 def read(address):
-  with derive.rate_budget(RATE_BUDGET_SECONDS):
-    return _read(address)
+    with derive.rate_budget(RATE_BUDGET_SECONDS):
+        return _read(address)
 
 
 def _read(address):
-  started = time.time()
-  read_only()
-  try:
-    ids = account.derive_subaccount_ids(address, _login(address))
-    if not ids:
-      return {"ok": True, "status": "not_used"}
-    body = account.read_derive(address, ids, universes=False)
-  except derive.DeriveError as exc:
-    text = str(exc)
-    if derive.throttled(exc):
-      raise Failure("RATE_LIMITED", "Derive is rate limiting this butler; the next sync reads it again")
-    if re.search(r"auth|signature|session key|unauthori", text, re.I):
-      raise Failure("CREDENTIAL_INVALID", "Derive refused this butler's trading key for the wallet; "
-                                          "`derive.py setup` registers a new one")
-    raise Failure("VENUE_DOWN", text[:200])
-  except rail.Refused as exc:
-    raise Failure("NO_CREDENTIAL", str(exc)[:200])
-  except rail.Unreadable as exc:
-    raise Failure("VENUE_DOWN", str(exc)[:200])
-  if body.get("action") == "setup":
-    raise Failure("NO_CREDENTIAL", "Derive holds an account for this wallet, but this butler has no trading "
-                                   "key for it; `derive.py setup` registers one")
-  view = body.get("account") or {}
-  if not view.get("exists"):
-    return {"ok": True, "status": "not_used"}
-  now = time.time()
-  preview = os.environ.get("BEVO_NOTICE_PREVIEW") == "1"
-  settlements, spots = venue_inputs(address, view, now, preview)
-  notices, awake = notices_of(view, settlements, spots, now, preview,
-                              lambda subject: rail.placed_from_of(address, subject))
-  out = {"ok": True, "status": "done", "data": to_portfolio(address, view), "notices": notices,
-         "awakeUntil": awake}
-  try:
-    import venue
-    out["closeOut"] = venue.close_out(address, view, deadline=started + READ_BUDGET_SECONDS)
-  except (rail.Unreadable, rail.Refused):
-    pass
-  return out
+    started = time.time()
+    read_only()
+    try:
+        ids = account.derive_subaccount_ids(address, _login(address))
+        if not ids:
+            return {"ok": True, "status": "not_used"}
+        body = account.read_derive(address, ids, universes=False)
+    except derive.DeriveError as exc:
+        text = str(exc)
+        if derive.throttled(exc):
+            raise Failure("RATE_LIMITED", "Derive is rate limiting this butler; the next sync reads it again")
+        if re.search(r"auth|signature|session key|unauthori", text, re.I):
+            raise Failure("CREDENTIAL_INVALID", "Derive refused this butler's trading key for the wallet; "
+                                                "`derive.py setup` registers a new one")
+        raise Failure("VENUE_DOWN", text[:200])
+    except rail.Refused as exc:
+        raise Failure("NO_CREDENTIAL", str(exc)[:200])
+    except rail.Unreadable as exc:
+        raise Failure("VENUE_DOWN", str(exc)[:200])
+    if body.get("action") == "setup":
+        raise Failure("NO_CREDENTIAL", "Derive holds an account for this wallet, but this butler has no trading "
+                                       "key for it; `derive.py setup` registers one")
+    view = body.get("account") or {}
+    if not view.get("exists"):
+        return {"ok": True, "status": "not_used"}
+    now = time.time()
+    preview = os.environ.get("BEVO_NOTICE_PREVIEW") == "1"
+    settlements, spots = venue_inputs(address, view, now, preview)
+    notices, awake = notices_of(view, settlements, spots, now, preview,
+                                lambda subject: rail.placed_from_of(address, subject))
+    out = {"ok": True, "status": "done", "data": to_portfolio(address, view), "notices": notices,
+           "awakeUntil": awake}
+    try:
+        import venue
+        out["closeOut"] = venue.close_out(address, view, deadline=started + READ_BUDGET_SECONDS)
+    except (rail.Unreadable, rail.Refused):
+        pass
+    return out
 
 
 def _args(argv):
-  address, i = None, 0
-  while i < len(argv):
-    arg = argv[i]
-    if arg == "--address" and i + 1 < len(argv):
-      address, i = argv[i + 1], i + 1
-    elif arg == "--walletid" and i + 1 < len(argv):
-      i += 1
-    else:
-      raise Failure("UNEXPECTED", ("unknown argument %s" % arg)[:200])
-    i += 1
-  if not address or not re.fullmatch(r"0x[0-9a-fA-F]{40}", address):
-    raise Failure("UNEXPECTED", "--address is the wallet's 0x address")
-  return rail.checksummed(address)
+    address, i = None, 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--address" and i + 1 < len(argv):
+            address, i = argv[i + 1], i + 1
+        elif arg == "--walletid" and i + 1 < len(argv):
+            i += 1
+        else:
+            raise Failure("UNEXPECTED", ("unknown argument %s" % arg)[:200])
+        i += 1
+    if not address or not re.fullmatch(r"0x[0-9a-fA-F]{40}", address):
+        raise Failure("UNEXPECTED", "--address is the wallet's 0x address")
+    return rail.checksummed(address)
 
 
 def main(argv):
-  address = None
-  try:
-    address = _args(argv)
-    out = read(address)
-  except Failure as e:
-    out = {"ok": False, "status": "error", "data": None, "error": {"code": e.code, "message": str(e)[:200]}}
-    if address and known_account(address):
-      out["knownAccount"] = True
-  except Exception as e:  # noqa: BLE001 - the sync takes one envelope, whatever happened
-    out = {"ok": False, "status": "error", "data": None,
-           "error": {"code": "UNEXPECTED", "message": ("%s: %s" % (type(e).__name__, e))[:200]}}
-  print(json.dumps(out))
-  return 0
+    address = None
+    try:
+        address = _args(argv)
+        out = read(address)
+    except Failure as e:
+        out = {"ok": False, "status": "error", "data": None, "error": {"code": e.code, "message": str(e)[:200]}}
+        if address and known_account(address):
+            out["knownAccount"] = True
+    except Exception as e:  # noqa: BLE001 - the sync takes one envelope, whatever happened
+        out = {"ok": False, "status": "error", "data": None,
+               "error": {"code": "UNEXPECTED", "message": ("%s: %s" % (type(e).__name__, e))[:200]}}
+    print(json.dumps(out))
+    return 0
 
 
 if __name__ == "__main__":
-  sys.exit(main(sys.argv[1:]))
+    sys.exit(main(sys.argv[1:]))

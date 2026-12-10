@@ -196,59 +196,59 @@ _language = None
 
 
 def speaks():
-  """The language this duty speaks for good: LANGUAGE as filed (the chat's), else the owner's
+    """The language this duty speaks for good: LANGUAGE as filed (the chat's), else the owner's
     app language, else English."""
-  asked = str(PARAMS.get("LANGUAGE") or "").strip().lower()[:2]
-  if asked in WORDS:
-    return asked
-  try:
-    me = bevo.read("/me") or {}
-    locale = str((me.get("user") or me).get("locale") or "").strip().lower()[:2]
-  except Exception:  # noqa: BLE001 - not knowing the app's language is English, never a failed run
-    locale = ""
-  return locale if locale in WORDS else "en"
+    asked = str(PARAMS.get("LANGUAGE") or "").strip().lower()[:2]
+    if asked in WORDS:
+        return asked
+    try:
+        me = bevo.read("/me") or {}
+        locale = str((me.get("user") or me).get("locale") or "").strip().lower()[:2]
+    except Exception:  # noqa: BLE001 - not knowing the app's language is English, never a failed run
+        locale = ""
+    return locale if locale in WORDS else "en"
 
 
 def shown(value):
-  if isinstance(value, bool) or not isinstance(value, (int, float)):
-    return str(value)
-  if float(value).is_integer():
-    return format(int(value), ",")
-  return format(round(value, 2), ",")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return str(value)
+    if float(value).is_integer():
+        return format(int(value), ",")
+    return format(round(value, 2), ",")
 
 
 def fill(template, values):
-  """`{name}` filled from `values`. A " · " part naming a value that is unknown (None or "") is
+    """`{name}` filled from `values`. A " · " part naming a value that is unknown (None or "") is
     left out, not guessed: the way Butler fills a template."""
-  parts = []
-  for part in template.split(SEPARATOR):
-    names = PLACEHOLDER.findall(part)
-    if any(values.get(name) in (None, "") for name in names):
-      continue
-    text = PLACEHOLDER.sub(lambda m: shown(values[m.group(1)]), part).strip()
-    if text:
-      parts.append(text)
-  return SEPARATOR.join(parts)
+    parts = []
+    for part in template.split(SEPARATOR):
+        names = PLACEHOLDER.findall(part)
+        if any(values.get(name) in (None, "") for name in names):
+            continue
+        text = PLACEHOLDER.sub(lambda m: shown(values[m.group(1)]), part).strip()
+        if text:
+            parts.append(text)
+    return SEPARATOR.join(parts)
 
 
 def worded(name, values):
-  global _language
-  if _language is None:
-    _language = speaks()
-  entry = WORDS[_language].get(name) or WORDS["en"][name]
-  return fill(entry["text"], values), fill(entry.get("push") or "", values) or None
+    global _language
+    if _language is None:
+        _language = speaks()
+    entry = WORDS[_language].get(name) or WORDS["en"][name]
+    return fill(entry["text"], values), fill(entry.get("push") or "", values) or None
 
 
 def tell(name, quiet=False, **values):
-  """One note to the owner, in the duty's language, with the line its lock screen shows."""
-  text, push = worded(name, values)
-  return bevo.notify(text, quiet=quiet, push=push)
+    """One note to the owner, in the duty's language, with the line its lock screen shows."""
+    text, push = worded(name, values)
+    return bevo.notify(text, quiet=quiet, push=push)
 
 
 def tell_done(name, **values):
-  """The note a finished duty ends with. Its push is Butler's own "done" line, in the duty's
+    """The note a finished duty ends with. Its push is Butler's own "done" line, in the duty's
     language, so these notes have none."""
-  bevo.done(worded(name, values)[0])
+    bevo.done(worded(name, values)[0])
 #: The owner's own name for this duty: a value, so never translated, and left out when unset.
 NAME = os.environ.get("BEVO_SERVICE_NAME") or None
 
@@ -316,10 +316,10 @@ S = bevo.state
 #: State and keys belong to one set of settings: new settings are a new order, and its
 #: keys must not meet the approvals stored for the old one.
 def fnv1a(text):
-  h = 0x811C9DC5
-  for byte in text.encode("utf-8"):
-    h = ((h ^ byte) * 0x01000193) & 0xFFFFFFFF
-  return "%08x" % h
+    h = 0x811C9DC5
+    for byte in text.encode("utf-8"):
+        h = ((h ^ byte) * 0x01000193) & 0xFFFFFFFF
+    return "%08x" % h
 
 
 # STOP ends the order it is set on, so it is no part of which order this is.
@@ -330,687 +330,687 @@ QUOTE_RE = re.compile(r"best quote (?:costs|pays) \$([0-9][0-9,]*(?:\.[0-9]+)?)"
 
 
 def say(text):
-  """`bevo.log()` on one line: an echoed error must not forge a log line."""
-  bevo.log(" ".join(str(text).split()))
+    """`bevo.log()` on one line: an echoed error must not forge a log line."""
+    bevo.log(" ".join(str(text).split()))
 
 
 def cents(value):
-  """A dollar value for a note: the note writes the "$"."""
-  return format(round(float(value), 2), ",.2f")
+    """A dollar value for a note: the note writes the "$"."""
+    return format(round(float(value), 2), ",.2f")
 
 
 def signed(value):
-  """A difference with its sign, "+$4.62" or "-$1.10": no word to translate."""
-  return ("+$" if value >= 0 else "-$") + cents(abs(value))
+    """A difference with its sign, "+$4.62" or "-$1.10": no word to translate."""
+    return ("+$" if value >= 0 else "-$") + cents(abs(value))
 
 
 def units(value):
-  return ("%.8f" % float(value)).rstrip("0").rstrip(".")
+    return ("%.8f" % float(value)).rstrip("0").rstrip(".")
 
 
 def problem():
-  """What is wrong with the settings, or ""."""
-  if not NAME_RE.match(INSTRUMENT):
-    return "INSTRUMENT must be a Derive option name such as ETH-20261128-3000-P"
-  if ACTION not in ("open", "buy", "close"):
-    return "ACTION must be open, buy or close"
-  if SIZE <= 0 or WORST <= 0:
-    return "SIZE and WORST_PRICE must be above 0"
-  if FEE_USD < 0 or STEP_SECONDS < 60 or WORK_SECONDS < STEP_SECONDS:
-    return "FEE_USD, STEP_MINUTES or WORK_MINUTES is out of range"
-  if not 0 <= TAKE_SAVING <= 1:
-    return "TAKE_SAVING must be between 0 and 1"
-  if expiry() - EXPIRY_MARGIN <= time.time():
-    return "%s expires within the hour" % INSTRUMENT
-  return ""
+    """What is wrong with the settings, or ""."""
+    if not NAME_RE.match(INSTRUMENT):
+        return "INSTRUMENT must be a Derive option name such as ETH-20261128-3000-P"
+    if ACTION not in ("open", "buy", "close"):
+        return "ACTION must be open, buy or close"
+    if SIZE <= 0 or WORST <= 0:
+        return "SIZE and WORST_PRICE must be above 0"
+    if FEE_USD < 0 or STEP_SECONDS < 60 or WORK_SECONDS < STEP_SECONDS:
+        return "FEE_USD, STEP_MINUTES or WORK_MINUTES is out of range"
+    if not 0 <= TAKE_SAVING <= 1:
+        return "TAKE_SAVING must be between 0 and 1"
+    if expiry() - EXPIRY_MARGIN <= time.time():
+        return "%s expires within the hour" % INSTRUMENT
+    return ""
 
 
 def expiry():
-  """Derive settles at 08:00 UTC on the day the name gives."""
-  day = NAME_RE.match(INSTRUMENT).group(2)
-  at = datetime.datetime.strptime(day + "08", "%Y%m%d%H").replace(tzinfo=datetime.timezone.utc)
-  return at.timestamp()
+    """Derive settles at 08:00 UTC on the day the name gives."""
+    day = NAME_RE.match(INSTRUMENT).group(2)
+    at = datetime.datetime.strptime(day + "08", "%Y%m%d%H").replace(tzinfo=datetime.timezone.utc)
+    return at.timestamp()
 
 
 def strike():
-  return float(NAME_RE.match(INSTRUMENT).group(3).replace("_", "."))
+    return float(NAME_RE.match(INSTRUMENT).group(3).replace("_", "."))
 
 
 def is_call():
-  return NAME_RE.match(INSTRUMENT).group(4) == "C"
+    return NAME_RE.match(INSTRUMENT).group(4) == "C"
 
 
 def side():
-  """`sell` or `buy`. A close is the opposite of what the account held when it started."""
-  if ACTION == "open":
-    return "sell"
-  if ACTION == "buy":
-    return "buy"
-  return "sell" if float(S.get("start_pos") or 0) > 0 else "buy"
+    """`sell` or `buy`. A close is the opposite of what the account held when it started."""
+    if ACTION == "open":
+        return "sell"
+    if ACTION == "buy":
+        return "buy"
+    return "sell" if float(S.get("start_pos") or 0) > 0 else "buy"
 
 
 def floor_to(value, step):
-  return math.floor(value / step + 1e-9) * step
+    return math.floor(value / step + 1e-9) * step
 
 
 def fee(size):
-  """What Derive and the Virtuals platform fee charge on one order of `size`, estimated
+    """What Derive and the Virtuals platform fee charge on one order of `size`, estimated
     from the fill-now quote."""
-  return BASE_FEE_USD + max(FEE_USD - BASE_FEE_USD, 0.0) * size / SIZE
+    return BASE_FEE_USD + max(FEE_USD - BASE_FEE_USD, 0.0) * size / SIZE
 
 
 def skill(command, *args, timeout=170):
-  """One `derive.py` command: (exit code, its JSON answer or {}, what it said on stderr).
+    """One `derive.py` command: (exit code, its JSON answer or {}, what it said on stderr).
     The code is None when it did not finish."""
-  try:
-    run = subprocess.run(["python3", os.path.join(SKILL, "derive.py"), command, *args],
-                         capture_output=True, text=True, timeout=timeout, check=False)
-  except (OSError, subprocess.SubprocessError) as exc:
-    return None, {}, str(exc)
-  try:
-    answer = json.loads(run.stdout or "{}")
-  except ValueError:
-    answer = {}
-  return run.returncode, answer if isinstance(answer, dict) else {}, " ".join((run.stderr or "").split())[-400:]
+    try:
+        run = subprocess.run(["python3", os.path.join(SKILL, "derive.py"), command, *args],
+                             capture_output=True, text=True, timeout=timeout, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, {}, str(exc)
+    try:
+        answer = json.loads(run.stdout or "{}")
+    except ValueError:
+        answer = {}
+    return run.returncode, answer if isinstance(answer, dict) else {}, " ".join((run.stderr or "").split())[-400:]
 
 
 def derive(key, *argv):
-  """One `derive.py` command from its own wallet, run again at once while its card is signed:
+    """One `derive.py` command from its own wallet, run again at once while its card is signed:
     run 1 files the approval (or the trading key's setup), run 2 trades. ("done", answer),
     ("refused", why): nothing was done, ("waiting", why): a card is still unsigned, ("unread",
     why): a read failed and nothing was done, or ("unknown", why): it may have traded."""
-  why = ""
-  for attempt in range(RUNS):
-    if attempt:
-      time.sleep(3)
-    code, out, why = skill(*argv, "--wallet", S["wallet"], "--auto-execute",
-                           *(["--idempotency-key", key] if key else []))
-    if code == 0 and not out.get("waiting_for"):
-      return "done", out
-    if code == 2:
-      return "refused", why
-    if code == 1:
-      return "unread", why
-    if code != 0:
-      return "unknown", why or "no answer came back"
-    why = "its %s card is not signed yet" % out["waiting_for"]
-  return "waiting", why
+    why = ""
+    for attempt in range(RUNS):
+        if attempt:
+            time.sleep(3)
+        code, out, why = skill(*argv, "--wallet", S["wallet"], "--auto-execute",
+                               *(["--idempotency-key", key] if key else []))
+        if code == 0 and not out.get("waiting_for"):
+            return "done", out
+        if code == 2:
+            return "refused", why
+        if code == 1:
+            return "unread", why
+        if code != 0:
+            return "unknown", why or "no answer came back"
+        why = "its %s card is not signed yet" % out["waiting_for"]
+    return "waiting", why
 
 
 def own_wallet():
-  """This duty's own EVM wallet, from Butler's wallet list: its address, "" when it has none,
+    """This duty's own EVM wallet, from Butler's wallet list: its address, "" when it has none,
     or None when the list cannot be read."""
-  if S.get("wallet"):
-    return S["wallet"]
-  try:
-    wallets = (bevo.read("/wallets") or {}).get("wallets") or []
-  except bevo.BevoError as exc:
-    say("could not list its wallets: %s" % exc)
-    return None
-  for wallet in wallets:
-    address = str(wallet.get("address") or "")
-    if (isinstance(wallet, dict) and wallet.get("boundDutyId") == bevo.SERVICE_ID
-            and wallet.get("chainType") == "ethereum" and wallet.get("status") != "archived"
-            and ADDRESS.match(address)):
-      S["wallet"] = address
-      return address
-  return ""
+    if S.get("wallet"):
+        return S["wallet"]
+    try:
+        wallets = (bevo.read("/wallets") or {}).get("wallets") or []
+    except bevo.BevoError as exc:
+        say("could not list its wallets: %s" % exc)
+        return None
+    for wallet in wallets:
+        address = str(wallet.get("address") or "")
+        if (isinstance(wallet, dict) and wallet.get("boundDutyId") == bevo.SERVICE_ID
+                and wallet.get("chainType") == "ethereum" and wallet.get("status") != "archived"
+                and ADDRESS.match(address)):
+            S["wallet"] = address
+            return address
+    return ""
 
 
 def read_market():
-  """{mark, bid, ask, index, fresh}, or None when it cannot be read."""
-  code, body, why = skill("ticker", "--instrument", INSTRUMENT, timeout=60)
-  try:
-    mark, index = float(body["mark"]), float(body["index"])
-  except (KeyError, TypeError, ValueError):
-    say("could not read %s's prices: %s" % (INSTRUMENT, why or code))
-    return None
-  as_of = float(body.get("asOf") or 0) / 1000.0
-  return {"mark": mark, "index": index,
-          "bid": float(body["bid"]) if body.get("bid") else None,
-          "ask": float(body["ask"]) if body.get("ask") else None,
-          "fresh": time.time() - as_of <= STALE_SECONDS}
+    """{mark, bid, ask, index, fresh}, or None when it cannot be read."""
+    code, body, why = skill("ticker", "--instrument", INSTRUMENT, timeout=60)
+    try:
+        mark, index = float(body["mark"]), float(body["index"])
+    except (KeyError, TypeError, ValueError):
+        say("could not read %s's prices: %s" % (INSTRUMENT, why or code))
+        return None
+    as_of = float(body.get("asOf") or 0) / 1000.0
+    return {"mark": mark, "index": index,
+            "bid": float(body["bid"]) if body.get("bid") else None,
+            "ask": float(body["ask"]) if body.get("ask") else None,
+            "fresh": time.time() - as_of <= STALE_SECONDS}
 
 
 def read_account(again=True):
-  """Its own wallet's Derive account, or None when it cannot be read. A wallet whose account
+    """Its own wallet's Derive account, or None when it cannot be read. A wallet whose account
     exists needs its trading key to read it, set up here hands-free the first time."""
-  code, body, why = skill("account", "--full", "--wallet", S["wallet"], timeout=120)
-  if body.get("action") == "setup" and again:
-    fate, said = derive(None, "setup")
-    if fate == "done":
-      S.pop("login_refusals", None)
-      return read_account(again=False)
-    if fate == "refused":
-      S["login_refusals"] = int(S.get("login_refusals") or 0) + 1
-      if S["login_refusals"] >= MAX_LOGIN_REFUSALS:
-        stop_fatal("key", said)
-    say("setting up its Derive trading key: %s" % said)
-    return None
-  account = body.get("account")
-  if not isinstance(account, dict):
-    say("could not read the options account: %s" % (body.get("error") or why or code))
-    return None
-  return account
+    code, body, why = skill("account", "--full", "--wallet", S["wallet"], timeout=120)
+    if body.get("action") == "setup" and again:
+        fate, said = derive(None, "setup")
+        if fate == "done":
+            S.pop("login_refusals", None)
+            return read_account(again=False)
+        if fate == "refused":
+            S["login_refusals"] = int(S.get("login_refusals") or 0) + 1
+            if S["login_refusals"] >= MAX_LOGIN_REFUSALS:
+                stop_fatal("key", said)
+        say("setting up its Derive trading key: %s" % said)
+        return None
+    account = body.get("account")
+    if not isinstance(account, dict):
+        say("could not read the options account: %s" % (body.get("error") or why or code))
+        return None
+    return account
 
 
 def held(account):
-  return sum(float(row.get("size") or 0) for row in account.get("positions") or []
-             if str(row.get("instrument") or "").upper() == INSTRUMENT)
+    return sum(float(row.get("size") or 0) for row in account.get("positions") or []
+               if str(row.get("instrument") or "").upper() == INSTRUMENT)
 
 
 def open_orders(account):
-  """Every open order in the duty's account, or None when the read could not see orders."""
-  if account.get("ordersUnread"):
-    return None
-  return [o for o in account.get("openOrders") or []
-          if isinstance(o, dict) and o.get("status", "open") == "open"]
+    """Every open order in the duty's account, or None when the read could not see orders."""
+    if account.get("ordersUnread"):
+        return None
+    return [o for o in account.get("openOrders") or []
+            if isinstance(o, dict) and o.get("status", "open") == "open"]
 
 
 def filled(account):
-  sign = 1 if side() == "buy" else -1
-  moved = sign * (held(account) - float(S["start_pos"]))
-  return min(moved, SIZE) if moved > 0 else 0.0
+    sign = 1 if side() == "buy" else -1
+    moved = sign * (held(account) - float(S["start_pos"]))
+    return min(moved, SIZE) if moved > 0 else 0.0
 
 
 def need_usd():
-  """The USDC the whole order needs free on Derive before it starts."""
-  if ACTION == "open":
-    return strike() * SIZE
-  if ACTION == "buy":
-    return WORST * SIZE + fee(SIZE)
-  return 0.0
+    """The USDC the whole order needs free on Derive before it starts."""
+    if ACTION == "open":
+        return strike() * SIZE
+    if ACTION == "buy":
+        return WORST * SIZE + fee(SIZE)
+    return 0.0
 
 
 def target(market, now):
-  """This step's price per contract: the mark, moved toward the book by the share of
+    """This step's price per contract: the mark, moved toward the book by the share of
     the time spent squared, and never past WORST_PRICE."""
-  mark = market["mark"]
-  total = max(1, math.ceil((S["deadline"] - S["started"]) / STEP_SECONDS))
-  step = min(int((now - S["started"]) // STEP_SECONDS), total)
-  share = (step / float(total)) ** 2
-  if side() == "sell":
-    book = market["bid"] if market["bid"] is not None else WORST
-    price = mark - max(mark - book, 0.0) * share
-    return max(price, WORST), step
-  book = market["ask"] if market["ask"] is not None else WORST
-  price = mark + max(book - mark, 0.0) * share
-  return min(price, WORST), step
+    mark = market["mark"]
+    total = max(1, math.ceil((S["deadline"] - S["started"]) / STEP_SECONDS))
+    step = min(int((now - S["started"]) // STEP_SECONDS), total)
+    share = (step / float(total)) ** 2
+    if side() == "sell":
+        book = market["bid"] if market["bid"] is not None else WORST
+        price = mark - max(mark - book, 0.0) * share
+        return max(price, WORST), step
+    book = market["ask"] if market["ask"] is not None else WORST
+    price = mark + max(book - mark, 0.0) * share
+    return min(price, WORST), step
 
 
 def book_price(market):
-  return market["bid"] if side() == "sell" else market["ask"]
+    return market["bid"] if side() == "sell" else market["ask"]
 
 
 def fee_edge(market, size):
-  """What taking costs over resting, per contract: the taker fee less the maker fee. 0 for
+    """What taking costs over resting, per contract: the taker fee less the maker fee. 0 for
     a close, which cannot rest, so taking is all it has."""
-  if ACTION == "close":
-    return 0.0
-  return max(fee(size) / size - MAKER_FEE_RATE * market["index"], 0.0)
+    if ACTION == "close":
+        return 0.0
+    return max(fee(size) / size - MAKER_FEE_RATE * market["index"], 0.0)
 
 
 def maker_price(market, price, size):
-  """The worst price per contract a maker is taken at now, before fees: as good, after
+    """The worst price per contract a maker is taken at now, before fees: as good, after
     fees, as resting at the target, or saving TAKE_SAVING of the after-fee gap between
     taking the book and resting at the mark when that is easier to meet; never past
     WORST_PRICE, and never worse than the book, which can be had without asking."""
-  book, mark, edge = book_price(market), market["mark"], fee_edge(market, size)
-  if side() == "sell":
-    line = price + edge
-    if book is not None and mark + edge > book:
-      line = min(line, book + TAKE_SAVING * (mark + edge - book))
-    return max(line, WORST, book or 0.0)
-  line = price - edge
-  if book is not None and book > mark - edge:
-    line = max(line, book - TAKE_SAVING * (book - mark + edge))
-  return min(line, WORST, book if book is not None else WORST)
+    book, mark, edge = book_price(market), market["mark"], fee_edge(market, size)
+    if side() == "sell":
+        line = price + edge
+        if book is not None and mark + edge > book:
+            line = min(line, book + TAKE_SAVING * (mark + edge - book))
+        return max(line, WORST, book or 0.0)
+    line = price - edge
+    if book is not None and book > mark - edge:
+        line = max(line, book - TAKE_SAVING * (book - mark + edge))
+    return min(line, WORST, book if book is not None else WORST)
 
 
 def learn_quote(said, fly):
-  """Remember the best quote a refused RFQ named, per contract before fees, with the mark
+    """Remember the best quote a refused RFQ named, per contract before fees, with the mark
     it was made at. A refusal that names none means no maker answered."""
-  found = QUOTE_RE.search(said)
-  size = float(fly.get("size") or 0)
-  if not found or size <= 0 or not fly.get("mark"):
-    S.pop("quote", None)
-    return
-  usd = float(found.group(1).replace(",", ""))
-  each = (usd - fee(size)) / size if side() == "buy" else (usd + fee(size)) / size
-  S["quote"] = {"price": each, "mark": fly["mark"], "at": time.time()}
+    found = QUOTE_RE.search(said)
+    size = float(fly.get("size") or 0)
+    if not found or size <= 0 or not fly.get("mark"):
+        S.pop("quote", None)
+        return
+    usd = float(found.group(1).replace(",", ""))
+    each = (usd - fee(size)) / size if side() == "buy" else (usd + fee(size)) / size
+    S["quote"] = {"price": each, "mark": fly["mark"], "at": time.time()}
 
 
 def quote_fits(market, line, left, now):
-  """True when the makers' last quote, moved by as much as the mark has since, is inside
+    """True when the makers' last quote, moved by as much as the mark has since, is inside
     `line`: asking again should fill."""
-  quote = S.get("quote")
-  if not quote or now - float(quote["at"]) > QUOTE_TTL:
-    return False
-  guess = float(quote["price"]) + market["mark"] - float(quote["mark"])
-  slack = 0.01 / left  # the refusal rounds the quote to the cent, for the whole size
-  return guess <= line - slack if side() == "buy" else guess >= line + slack
+    quote = S.get("quote")
+    if not quote or now - float(quote["at"]) > QUOTE_TTL:
+        return False
+    guess = float(quote["price"]) + market["mark"] - float(quote["mark"])
+    slack = 0.01 / left  # the refusal rounds the quote to the cent, for the whole size
+    return guess <= line - slack if side() == "buy" else guess >= line + slack
 
 
 def taker_argv(price, size):
-  """The immediate-or-cancel command for `size` at `price` per contract, net of fees as
+    """The immediate-or-cancel command for `size` at `price` per contract, net of fees as
     the rail bounds it; None when the fees eat the whole premium."""
-  gross, cost = price * size, fee(size)
-  size_arg = ["--instrument", INSTRUMENT, "--size", units(size)]
-  if side() == "sell":
-    floor = math.ceil((gross - cost) * 100 - 1e-6) / 100.0
-    if floor <= 0:
-      return None
-    if ACTION == "open":
-      collateral = math.ceil(strike() * size * 100) / 100.0
-      return ["open", *size_arg, "--min-premium", "%.2f" % floor, "--max-collateral", "%.2f" % collateral]
-    return ["close", *size_arg, "--min-proceeds", "%.2f" % floor]
-  ceiling = math.floor((gross + cost) * 100 + 1e-6) / 100.0
-  return ["buy" if ACTION == "buy" else "close", *size_arg, "--max-cost", "%.2f" % ceiling]
+    gross, cost = price * size, fee(size)
+    size_arg = ["--instrument", INSTRUMENT, "--size", units(size)]
+    if side() == "sell":
+        floor = math.ceil((gross - cost) * 100 - 1e-6) / 100.0
+        if floor <= 0:
+            return None
+        if ACTION == "open":
+            collateral = math.ceil(strike() * size * 100) / 100.0
+            return ["open", *size_arg, "--min-premium", "%.2f" % floor, "--max-collateral", "%.2f" % collateral]
+        return ["close", *size_arg, "--min-proceeds", "%.2f" % floor]
+    ceiling = math.floor((gross + cost) * 100 + 1e-6) / 100.0
+    return ["buy" if ACTION == "buy" else "close", *size_arg, "--max-cost", "%.2f" % ceiling]
 
 
 def on_tick(price):
-  """The price a resting order actually rests at: Derive's tick, rounded up for a sale and
+    """The price a resting order actually rests at: Derive's tick, rounded up for a sale and
     down for a buy, as the rail rounds it."""
-  steps = price / TICK
-  steps = math.ceil(steps - 1e-9) if side() == "sell" else math.floor(steps + 1e-9)
-  return round(steps * TICK, 8)
+    steps = price / TICK
+    steps = math.ceil(steps - 1e-9) if side() == "sell" else math.floor(steps + 1e-9)
+    return round(steps * TICK, 8)
 
 
 def resting_argv(price, size):
-  size_arg = ["--instrument", INSTRUMENT, "--size", units(size), "--order", "post-only"]
-  if ACTION == "open":
-    collateral = math.ceil(strike() * size * 100) / 100.0
-    return ["open", *size_arg, "--max-collateral", "%.2f" % collateral, "--min-price", "%.4f" % price]
-  return ["buy", *size_arg, "--max-price", "%.4f" % price]
+    size_arg = ["--instrument", INSTRUMENT, "--size", units(size), "--order", "post-only"]
+    if ACTION == "open":
+        collateral = math.ceil(strike() * size * 100) / 100.0
+        return ["open", *size_arg, "--max-collateral", "%.2f" % collateral, "--min-price", "%.4f" % price]
+    return ["buy", *size_arg, "--max-price", "%.4f" % price]
 
 
 def send(op, argv, price=None, size=None, mark=None):
-  """Send one command under the next key and settle it in this run when it can."""
-  key = bevo.key("om", bevo.SERVICE_ID, ORDER_TAG, int(S.get("n") or 0), op)
-  S["fly"] = {"key": key, "op": op, "argv": argv, "price": price, "size": size, "mark": mark,
-              "since": time.time()}
-  settle()
+    """Send one command under the next key and settle it in this run when it can."""
+    key = bevo.key("om", bevo.SERVICE_ID, ORDER_TAG, int(S.get("n") or 0), op)
+    S["fly"] = {"key": key, "op": op, "argv": argv, "price": price, "size": size, "mark": mark,
+                "since": time.time()}
+    settle()
 
 
 def settle():
-  """Run the command in flight to its end, under its own key: a rerun of one that already ran
+    """Run the command in flight to its end, under its own key: a rerun of one that already ran
     answers what it did, and one that may have traded is never sent again. True while it waits."""
-  fly = S.get("fly")
-  if not fly:
+    fly = S.get("fly")
+    if not fly:
+        return False
+    fate, answer = derive(fly["key"], *fly["argv"])
+    if fate in ("waiting", "unread"):
+        if fate == "waiting" and time.time() - float(fly.get("since") or time.time()) > SIGN_WAIT:
+            stop_fatal("unsigned")
+        say("%s: %s; the same command goes again next run" % (fly["op"], answer))
+        return True
+    if fly["op"] == "rest" and fate == "done":
+        resting = answer.get("resting") if isinstance(answer.get("resting"), dict) else {}
+        if resting.get("order_id"):
+            S["rest_id"], S["rest_price"] = str(resting["order_id"]), fly["price"]
+            S["last_rest_price"] = fly["price"]
+    elif fly["op"] in ("rfq", "take") and fate == "done":
+        size = float(answer.get("filled_size") or 0)
+        if answer.get("premium_usd") is not None and size:
+            S["taken_usd"] = float(S.get("taken_usd") or 0) + float(answer["premium_usd"])
+            S["taken_size"] = float(S.get("taken_size") or 0) + size
+            S["fees_usd"] = float(S.get("fees_usd") or 0) + float(answer.get("fee_usd") or fee(size))
+            if fly["op"] == "rfq":
+                S["maker_size"] = float(S.get("maker_size") or 0) + size
+        S.pop("quote", None)
+    elif fly["op"] == "rfq" and fate == "refused":
+        learn_quote(answer, fly)
+    elif fly["op"] == "cancel" and (fate == "done" or (fate == "refused" and "nothing to cancel" in answer)):
+        S.pop("rest_id", None)
+        S.pop("rest_price", None)
+    if fate == "unknown":
+        say("%s: no clear answer came back for %s (%s); the account says what happened"
+            % (fly["op"], fly["key"], answer))
+    elif fate == "refused":
+        say("%s: nothing traded (%s)" % (fly["op"], answer[:200] or "refused"))
+    S["n"] = int(S.get("n") or 0) + 1
+    S.pop("fly", None)
     return False
-  fate, answer = derive(fly["key"], *fly["argv"])
-  if fate in ("waiting", "unread"):
-    if fate == "waiting" and time.time() - float(fly.get("since") or time.time()) > SIGN_WAIT:
-      stop_fatal("unsigned")
-    say("%s: %s; the same command goes again next run" % (fly["op"], answer))
-    return True
-  if fly["op"] == "rest" and fate == "done":
-    resting = answer.get("resting") if isinstance(answer.get("resting"), dict) else {}
-    if resting.get("order_id"):
-      S["rest_id"], S["rest_price"] = str(resting["order_id"]), fly["price"]
-      S["last_rest_price"] = fly["price"]
-  elif fly["op"] in ("rfq", "take") and fate == "done":
-    size = float(answer.get("filled_size") or 0)
-    if answer.get("premium_usd") is not None and size:
-      S["taken_usd"] = float(S.get("taken_usd") or 0) + float(answer["premium_usd"])
-      S["taken_size"] = float(S.get("taken_size") or 0) + size
-      S["fees_usd"] = float(S.get("fees_usd") or 0) + float(answer.get("fee_usd") or fee(size))
-      if fly["op"] == "rfq":
-        S["maker_size"] = float(S.get("maker_size") or 0) + size
-    S.pop("quote", None)
-  elif fly["op"] == "rfq" and fate == "refused":
-    learn_quote(answer, fly)
-  elif fly["op"] == "cancel" and (fate == "done" or (fate == "refused" and "nothing to cancel" in answer)):
-    S.pop("rest_id", None)
-    S.pop("rest_price", None)
-  if fate == "unknown":
-    say("%s: no clear answer came back for %s (%s); the account says what happened"
-        % (fly["op"], fly["key"], answer))
-  elif fate == "refused":
-    say("%s: nothing traded (%s)" % (fly["op"], answer[:200] or "refused"))
-  S["n"] = int(S.get("n") or 0) + 1
-  S.pop("fly", None)
-  return False
 
 
 def stop_fatal(reason, detail=None):
-  """Stop for good on something that will not change by itself: "key", "unsigned" or "no_wallet"."""
-  say("stopped: %s%s" % (reason, " (%s)" % detail if detail else ""))
-  resting = INSTRUMENT if S.get("rest_id") else None
-  bevo.status("stopped")
-  if reason == "key":
-    tell_done("stopped_key", duty=NAME, option=INSTRUMENT, detail=detail, resting=resting)
-  elif reason == "unsigned":
-    tell_done("stopped_unsigned", duty=NAME, option=INSTRUMENT, resting=resting)
-  else:
-    tell_done("stopped_no_wallet", duty=NAME, option=INSTRUMENT, resting=resting)
+    """Stop for good on something that will not change by itself: "key", "unsigned" or "no_wallet"."""
+    say("stopped: %s%s" % (reason, " (%s)" % detail if detail else ""))
+    resting = INSTRUMENT if S.get("rest_id") else None
+    bevo.status("stopped")
+    if reason == "key":
+        tell_done("stopped_key", duty=NAME, option=INSTRUMENT, detail=detail, resting=resting)
+    elif reason == "unsigned":
+        tell_done("stopped_unsigned", duty=NAME, option=INSTRUMENT, resting=resting)
+    else:
+        tell_done("stopped_no_wallet", duty=NAME, option=INSTRUMENT, resting=resting)
 
 
 def track_orders(account):
-  """Line the state up with the orders the account shows. True when it cancelled a stray:
+    """Line the state up with the orders the account shows. True when it cancelled a stray:
     the wallet is this duty's alone, so any order that is not the one it works is one an
     earlier order left behind, on this option or another."""
-  orders = open_orders(account)
-  if orders is None:
+    orders = open_orders(account)
+    if orders is None:
+        return False
+    ids = [str(o.get("orderId")) for o in orders]
+    if S.get("rest_id") and S["rest_id"] not in ids:
+        S.pop("rest_id", None)
+        S.pop("rest_price", None)
+    mine = [o for o in orders if str(o.get("instrument") or "").upper() == INSTRUMENT]
+    if not S.get("rest_id") and mine and "started" in S and not STOP:
+        S["rest_id"] = str(mine[0].get("orderId"))
+        S["rest_price"] = float(mine[0].get("limitPricePerUnitUsd") or 0)
+        S["last_rest_price"] = S["rest_price"]
+    strays = [i for i in ids if STOP or i != S.get("rest_id")]
+    if strays:
+        send("cancel", ["cancel", "--order", strays[0]])
+        return True
     return False
-  ids = [str(o.get("orderId")) for o in orders]
-  if S.get("rest_id") and S["rest_id"] not in ids:
-    S.pop("rest_id", None)
-    S.pop("rest_price", None)
-  mine = [o for o in orders if str(o.get("instrument") or "").upper() == INSTRUMENT]
-  if not S.get("rest_id") and mine and "started" in S and not STOP:
-    S["rest_id"] = str(mine[0].get("orderId"))
-    S["rest_price"] = float(mine[0].get("limitPricePerUnitUsd") or 0)
-    S["last_rest_price"] = S["rest_price"]
-  strays = [i for i in ids if STOP or i != S.get("rest_id")]
-  if strays:
-    send("cancel", ["cancel", "--order", strays[0]])
-    return True
-  return False
 
 
 def cancel_resting():
-  send("cancel", ["cancel", "--order", S["rest_id"]])
+    send("cancel", ["cancel", "--order", S["rest_id"]])
 
 
 def calm(market, now):
-  """False while the index has just moved fast against the order: it then rests nothing."""
-  seen = [p for p in S.get("index") or [] if now - p[0] <= MOVE_WINDOW] + [[now, market["index"]]]
-  S["index"] = seen
-  against = 1 if is_call() == (side() == "sell") else -1
-  ref = min(p[1] for p in seen) if against > 0 else max(p[1] for p in seen)
-  if ref > 0 and against * (market["index"] - ref) / ref >= MOVE_PCT:
-    S["calm_from"] = now + CALM_SECONDS
-    S["index"] = [[now, market["index"]]]
-    say("the index moved %.2f%% against the order; pausing" % (100 * abs(market["index"] - ref) / ref))
-  return now >= float(S.get("calm_from") or 0)
+    """False while the index has just moved fast against the order: it then rests nothing."""
+    seen = [p for p in S.get("index") or [] if now - p[0] <= MOVE_WINDOW] + [[now, market["index"]]]
+    S["index"] = seen
+    against = 1 if is_call() == (side() == "sell") else -1
+    ref = min(p[1] for p in seen) if against > 0 else max(p[1] for p in seen)
+    if ref > 0 and against * (market["index"] - ref) / ref >= MOVE_PCT:
+        S["calm_from"] = now + CALM_SECONDS
+        S["index"] = [[now, market["index"]]]
+        say("the index moved %.2f%% against the order; pausing" % (100 * abs(market["index"] - ref) / ref))
+    return now >= float(S.get("calm_from") or 0)
 
 
 def deposit_plan(amount, key):
-  """Where its own wallet's USDC must land on Derive (`derive.py deposit --plan`): PRIME's own
+    """Where its own wallet's USDC must land on Derive (`derive.py deposit --plan`): PRIME's own
     deposit address once the wallet has it, else the address whose first deposit opens it, never
     a second. The plan, or None when it could not be worked out."""
-  code, found, why = skill("deposit", "--amount", ("%.2f" % amount).rstrip("0").rstrip("."),
-                           "--idempotency-key", key, "--plan", "--auto-execute", "--wallet", S["wallet"])
-  plan = found.get("plan")
-  if not isinstance(plan, dict) or not ADDRESS.match(str(plan.get("recipient") or "")):
-    say("could not work out its Derive deposit: %s" % (why or found.get("card_line") or code))
-    return None
-  return plan
+    code, found, why = skill("deposit", "--amount", ("%.2f" % amount).rstrip("0").rstrip("."),
+                             "--idempotency-key", key, "--plan", "--auto-execute", "--wallet", S["wallet"])
+    plan = found.get("plan")
+    if not isinstance(plan, dict) or not ADDRESS.match(str(plan.get("recipient") or "")):
+        say("could not work out its Derive deposit: %s" % (why or found.get("card_line") or code))
+        return None
+    return plan
 
 
 def set_up(account, now):
-  """Its wallet's USDC onto Derive, then the start. True once it is working."""
-  if "born" not in S:
-    S["born"] = now
-  free = float(account.get("freeForNewPutsUsd") or 0) if account.get("exists") else 0.0
-  if free + 0.01 >= need_usd():
-    start(account, now)
-    return True
-  if now - float(S.get("deposit_at") or 0) >= DEPOSIT_WAIT:
-    try:
-      cash = bevo.balance().cash_usd
-    except bevo.BevoError:
-      cash = None
-    amount = math.floor(cash * 100) / 100 if cash is not None else 0
-    n = int(S.get("deposits") or 0)
-    key = bevo.key("om", bevo.SERVICE_ID, ORDER_TAG, "deposit", n)
-    plan = deposit_plan(amount, key) if amount >= MIN_DEPOSIT_USD else None
-    if plan:
-      # Its own wallet's USDC to its own Derive account's address: hands-free, as its sends are.
-      subprocess.run(["acp", "trade", "--token-in", "usdc", "--chain-in", "8453", "--amount-in",
-                      plan["amount_in"], "--token-out", "usdc", "--chain-out", str(plan["chain_out"]),
-                      "--recipient", plan["recipient"], "--slippage", plan["slippage"],
-                      "--idempotency-key", key, "--json"],
-                     capture_output=True, text=True, timeout=170, check=False)
-      S["deposits"], S["deposit_at"] = n + 1, now
-      bevo.status("moving", amount=amount)
-      return False
-    if amount >= MIN_DEPOSIT_USD:
-      S["deposit_at"] = now  # tried: the next try is DEPOSIT_WAIT on
-  if not S.get("deposits") and now - S["born"] >= UNFUNDED_AFTER and not S.get("unfunded_told"):
-    S["unfunded_told"] = True
-    tell("unfunded", duty=NAME, option=INSTRUMENT, need=cents(need_usd()))
-  bevo.status("setting_up", free=round(free, 2), need=round(need_usd(), 2))
-  return False
+    """Its wallet's USDC onto Derive, then the start. True once it is working."""
+    if "born" not in S:
+        S["born"] = now
+    free = float(account.get("freeForNewPutsUsd") or 0) if account.get("exists") else 0.0
+    if free + 0.01 >= need_usd():
+        start(account, now)
+        return True
+    if now - float(S.get("deposit_at") or 0) >= DEPOSIT_WAIT:
+        try:
+            cash = bevo.balance().cash_usd
+        except bevo.BevoError:
+            cash = None
+        amount = math.floor(cash * 100) / 100 if cash is not None else 0
+        n = int(S.get("deposits") or 0)
+        key = bevo.key("om", bevo.SERVICE_ID, ORDER_TAG, "deposit", n)
+        plan = deposit_plan(amount, key) if amount >= MIN_DEPOSIT_USD else None
+        if plan:
+            # Its own wallet's USDC to its own Derive account's address: hands-free, as its sends are.
+            subprocess.run(["acp", "trade", "--token-in", "usdc", "--chain-in", "8453", "--amount-in",
+                            plan["amount_in"], "--token-out", "usdc", "--chain-out", str(plan["chain_out"]),
+                            "--recipient", plan["recipient"], "--slippage", plan["slippage"],
+                            "--idempotency-key", key, "--json"],
+                           capture_output=True, text=True, timeout=170, check=False)
+            S["deposits"], S["deposit_at"] = n + 1, now
+            bevo.status("moving", amount=amount)
+            return False
+        if amount >= MIN_DEPOSIT_USD:
+            S["deposit_at"] = now  # tried: the next try is DEPOSIT_WAIT on
+    if not S.get("deposits") and now - S["born"] >= UNFUNDED_AFTER and not S.get("unfunded_told"):
+        S["unfunded_told"] = True
+        tell("unfunded", duty=NAME, option=INSTRUMENT, need=cents(need_usd()))
+    bevo.status("setting_up", free=round(free, 2), need=round(need_usd(), 2))
+    return False
 
 
 def start(account, now):
-  S["started"] = now
-  S["deadline"] = min(now + WORK_SECONDS, expiry() - EXPIRY_MARGIN)
-  S["start_pos"] = held(account)
-  S["told_filled"] = 0.0
-  if ACTION == "close" and not S["start_pos"]:
-    finish(account, absent=INSTRUMENT)
-  until = datetime.datetime.fromtimestamp(S["deadline"], datetime.timezone.utc).strftime("%H:%M UTC")
-  if side() == "sell":
-    tell("started_sell", duty=NAME, option=INSTRUMENT, size=units(SIZE), worst=cents(WORST), until=until)
-  else:
-    tell("started_buy", duty=NAME, option=INSTRUMENT, size=units(SIZE), worst=cents(WORST), until=until)
+    S["started"] = now
+    S["deadline"] = min(now + WORK_SECONDS, expiry() - EXPIRY_MARGIN)
+    S["start_pos"] = held(account)
+    S["told_filled"] = 0.0
+    if ACTION == "close" and not S["start_pos"]:
+        finish(account, absent=INSTRUMENT)
+    until = datetime.datetime.fromtimestamp(S["deadline"], datetime.timezone.utc).strftime("%H:%M UTC")
+    if side() == "sell":
+        tell("started_sell", duty=NAME, option=INSTRUMENT, size=units(SIZE), worst=cents(WORST), until=until)
+    else:
+        tell("started_buy", duty=NAME, option=INSTRUMENT, size=units(SIZE), worst=cents(WORST), until=until)
 
 
 def remaining(account):
-  return floor_to(SIZE - filled(account), SIZE_STEP)
+    return floor_to(SIZE - filled(account), SIZE_STEP)
 
 
 def report_fill(account):
-  done = filled(account)
-  if done > float(S.get("told_filled") or 0) + 1e-9 and done < SIZE - 1e-9:
-    S["told_filled"] = done
-    tell("progress", quiet=True, duty=NAME, option=INSTRUMENT, done=units(done), size=units(SIZE))
+    done = filled(account)
+    if done > float(S.get("told_filled") or 0) + 1e-9 and done < SIZE - 1e-9:
+        S["told_filled"] = done
+        tell("progress", quiet=True, duty=NAME, option=INSTRUMENT, done=units(done), size=units(SIZE))
 
 
 def price_fills(account):
-  """Price what filled. A maker's quote or the book reports its own gross; whatever else
+    """Price what filled. A maker's quote or the book reports its own gross; whatever else
     the position shows filled on a resting order, at that order's own limit. Derive's
     entry price is no use here: it has the fee in it."""
-  if "start_pos" not in S:
-    return
-  known = float(S.get("taken_size") or 0) + float(S.get("rested_size") or 0)
-  extra = filled(account) - known
-  if extra > 1e-9 and S.get("last_rest_price"):
-    S["rested_usd"] = float(S.get("rested_usd") or 0) + extra * float(S["last_rest_price"])
-    S["rested_size"] = float(S.get("rested_size") or 0) + extra
-    S["fees_usd"] = float(S.get("fees_usd") or 0) + extra * MAKER_FEE_RATE * float(S.get("index_now") or 0)
+    if "start_pos" not in S:
+        return
+    known = float(S.get("taken_size") or 0) + float(S.get("rested_size") or 0)
+    extra = filled(account) - known
+    if extra > 1e-9 and S.get("last_rest_price"):
+        S["rested_usd"] = float(S.get("rested_usd") or 0) + extra * float(S["last_rest_price"])
+        S["rested_size"] = float(S.get("rested_size") or 0) + extra
+        S["fees_usd"] = float(S.get("fees_usd") or 0) + extra * MAKER_FEE_RATE * float(S.get("index_now") or 0)
 
 
 def average(done):
-  """The average price per contract before fees, or None when a fill cannot be priced."""
-  size = float(S.get("taken_size") or 0) + float(S.get("rested_size") or 0)
-  if done <= 0 or abs(size - done) > 1e-6:
-    return None
-  return (float(S.get("taken_usd") or 0) + float(S.get("rested_usd") or 0)) / size
+    """The average price per contract before fees, or None when a fill cannot be priced."""
+    size = float(S.get("taken_size") or 0) + float(S.get("rested_size") or 0)
+    if done <= 0 or abs(size - done) > 1e-6:
+        return None
+    return (float(S.get("taken_usd") or 0) + float(S.get("rested_usd") or 0)) / size
 
 
 def finish(account, absent=None, unmatched=None, stopped_at=None):
-  """The receipt. Why it ended early, if it did: `absent` names the option it had nothing of
+    """The receipt. Why it ended early, if it did: `absent` names the option it had nothing of
     to close, `unmatched` the worst price nobody met by the deadline, `stopped_at` when the
     owner stopped it."""
-  price_fills(account)
-  done = filled(account) if "start_pos" in S else 0.0
-  bevo.status("done", filled=units(done), size=units(SIZE))
-  if done <= 0:
-    tell_done("nothing_filled", duty=NAME, option=INSTRUMENT, absent=absent, unmatched=unmatched,
-              stopped_at=stopped_at)
-  avg = better = net = fill_now = None
-  price = average(done)
-  if price:
-    # The rail reports a fill's gross to the cent, which on a small order is not exact.
-    rough = float(S.get("taken_size") or 0) > 0 and 0.005 / done >= 0.01
-    avg = ("~$" if rough else "$") + cents(price)
-    if FILL_NOW:
-      each = (price - FILL_NOW) if side() == "sell" else (FILL_NOW - price)
-      # Filling at once is one taker order for all of it; count the fees each way.
-      better, fill_now = signed(each), cents(FILL_NOW)
-      net = signed(each * done + fee(done) - float(S.get("fees_usd") or 0))
-  maker, rested = float(S.get("maker_size") or 0), float(S.get("rested_size") or 0)
-  book = float(S.get("taken_size") or 0) - maker
-  maker, rested, book = (units(n) if n > 1e-9 else None for n in (maker, rested, book))
-  if side() == "sell":
-    tell_done("sold", duty=NAME, option=INSTRUMENT, done=units(done), size=units(SIZE), avg=avg, better=better,
+    price_fills(account)
+    done = filled(account) if "start_pos" in S else 0.0
+    bevo.status("done", filled=units(done), size=units(SIZE))
+    if done <= 0:
+        tell_done("nothing_filled", duty=NAME, option=INSTRUMENT, absent=absent, unmatched=unmatched,
+                  stopped_at=stopped_at)
+    avg = better = net = fill_now = None
+    price = average(done)
+    if price:
+        # The rail reports a fill's gross to the cent, which on a small order is not exact.
+        rough = float(S.get("taken_size") or 0) > 0 and 0.005 / done >= 0.01
+        avg = ("~$" if rough else "$") + cents(price)
+        if FILL_NOW:
+            each = (price - FILL_NOW) if side() == "sell" else (FILL_NOW - price)
+            # Filling at once is one taker order for all of it; count the fees each way.
+            better, fill_now = signed(each), cents(FILL_NOW)
+            net = signed(each * done + fee(done) - float(S.get("fees_usd") or 0))
+    maker, rested = float(S.get("maker_size") or 0), float(S.get("rested_size") or 0)
+    book = float(S.get("taken_size") or 0) - maker
+    maker, rested, book = (units(n) if n > 1e-9 else None for n in (maker, rested, book))
+    if side() == "sell":
+        tell_done("sold", duty=NAME, option=INSTRUMENT, done=units(done), size=units(SIZE), avg=avg, better=better,
+                  fill_now=fill_now, net=net, maker=maker, rested=rested, book=book, unmatched=unmatched,
+                  stopped_at=stopped_at)
+    tell_done("bought", duty=NAME, option=INSTRUMENT, done=units(done), size=units(SIZE), avg=avg, better=better,
               fill_now=fill_now, net=net, maker=maker, rested=rested, book=book, unmatched=unmatched,
               stopped_at=stopped_at)
-  tell_done("bought", duty=NAME, option=INSTRUMENT, done=units(done), size=units(SIZE), avg=avg, better=better,
-            fill_now=fill_now, net=net, maker=maker, rested=rested, book=book, unmatched=unmatched,
-            stopped_at=stopped_at)
 
 
 def sweep(account, market):
-  """At the deadline: pull what rests, ask the makers at WORST_PRICE, try the book, finish."""
-  left = remaining(account)
-  if S.get("rest_id"):
-    cancel_resting()
-    return
-  if left < MIN_SIZE:
-    finish(account)
-  stage = int(S.get("sweep") or 0)
-  S["sweep"] = stage + 1
-  bevo.status("sweeping", filled=units(filled(account)), size=units(SIZE))
-  # Nothing rests now, so a maker has only to beat the book; the book is taken right after.
-  book = book_price(market)
-  if stage == 0 and book is not None:
-    price = max(WORST, book) if side() == "sell" else min(WORST, book)
-  else:
-    price = WORST
-  argv = taker_argv(price, left)
-  if stage >= 2 or not argv:
-    finish(account, unmatched=cents(WORST))
-  send("rfq" if stage == 0 else "take", argv + (["--order", "rfq"] if stage == 0 else []), price, left,
-       market["mark"])
+    """At the deadline: pull what rests, ask the makers at WORST_PRICE, try the book, finish."""
+    left = remaining(account)
+    if S.get("rest_id"):
+        cancel_resting()
+        return
+    if left < MIN_SIZE:
+        finish(account)
+    stage = int(S.get("sweep") or 0)
+    S["sweep"] = stage + 1
+    bevo.status("sweeping", filled=units(filled(account)), size=units(SIZE))
+    # Nothing rests now, so a maker has only to beat the book; the book is taken right after.
+    book = book_price(market)
+    if stage == 0 and book is not None:
+        price = max(WORST, book) if side() == "sell" else min(WORST, book)
+    else:
+        price = WORST
+    argv = taker_argv(price, left)
+    if stage >= 2 or not argv:
+        finish(account, unmatched=cents(WORST))
+    send("rfq" if stage == 0 else "take", argv + (["--order", "rfq"] if stage == 0 else []), price, left,
+         market["mark"])
 
 
 def work(account, market, now):
-  price_fills(account)
-  left = remaining(account)
-  if left < MIN_SIZE:
-    if S.get("rest_id"):
-      cancel_resting()  # what is left of it is under the venue's minimum
-      return
-    finish(account)
-  report_fill(account)
-  if now >= S["deadline"]:
-    sweep(account, market)
-    return
-  resting = bool(S.get("rest_id"))
-  if not market["fresh"]:
-    if resting:
-      cancel_resting()
-    bevo.status("paused", filled=units(filled(account)), size=units(SIZE))
-    return
-  # A fast move only stops resting: a maker's quote and the book are priced at this moment.
-  still = calm(market, now)
-  if not still and resting:
-    cancel_resting()
-    bevo.status("paused", filled=units(filled(account)), size=units(SIZE))
-    return
-  price, step = target(market, now)
-  if still:
-    bevo.status("working", filled=units(filled(account)), size=units(SIZE), price=round(price, 2))
-  else:
-    bevo.status("paused", filled=units(filled(account)), size=units(SIZE))
-  book = book_price(market)
-  edge = fee_edge(market, left)
-  # The book is taken only when it nets more than resting at the target would.
-  crosses = book is not None and (book >= price + edge if side() == "sell" else book <= price - edge)
-  line = maker_price(market, price, left)
-  due = step > int(S.get("rfq_step", -1))
-  again = now - float(S.get("rfq_at") or 0) >= RFQ_GAP and (crosses or quote_fits(market, line, left, now))
-  if (due or again) and int(S.get("rfqs") or 0) < MAX_RFQS:
-    if resting:
-      cancel_resting()
-      return
-    S["rfq_step"], S["rfqs"], S["rfq_at"] = step, int(S.get("rfqs") or 0) + 1, now
-    argv = taker_argv(line, left) if line > 0 else None
-    if argv:
-      send("rfq", argv + ["--order", "rfq"], line, left, market["mark"])
-    return
-  if crosses:
-    if resting:
-      cancel_resting()
-      return
-    argv = taker_argv(price, left)
-    if argv:
-      send("take", argv, price, left)
-    return
-  if ACTION == "close" or not still:
-    return
-  rest_at = on_tick(price)
-  # A book inside the target, but not by enough to take: rest one tick off it instead,
-  # where a post-only order is allowed.
-  if book is not None and side() == "sell" and rest_at <= book:
-    rest_at = round(book + TICK, 8)
-  elif book is not None and side() == "buy" and rest_at >= book:
-    rest_at = round(book - TICK, 8)
-  if rest_at <= 0:
-    return
-  if not resting:
-    send("rest", resting_argv(rest_at, left), rest_at, left)
-  elif abs(float(S.get("rest_price") or 0) - rest_at) > max(REPRICE_PCT * price, 1.5 * TICK):
-    cancel_resting()
+    price_fills(account)
+    left = remaining(account)
+    if left < MIN_SIZE:
+        if S.get("rest_id"):
+            cancel_resting()  # what is left of it is under the venue's minimum
+            return
+        finish(account)
+    report_fill(account)
+    if now >= S["deadline"]:
+        sweep(account, market)
+        return
+    resting = bool(S.get("rest_id"))
+    if not market["fresh"]:
+        if resting:
+            cancel_resting()
+        bevo.status("paused", filled=units(filled(account)), size=units(SIZE))
+        return
+    # A fast move only stops resting: a maker's quote and the book are priced at this moment.
+    still = calm(market, now)
+    if not still and resting:
+        cancel_resting()
+        bevo.status("paused", filled=units(filled(account)), size=units(SIZE))
+        return
+    price, step = target(market, now)
+    if still:
+        bevo.status("working", filled=units(filled(account)), size=units(SIZE), price=round(price, 2))
+    else:
+        bevo.status("paused", filled=units(filled(account)), size=units(SIZE))
+    book = book_price(market)
+    edge = fee_edge(market, left)
+    # The book is taken only when it nets more than resting at the target would.
+    crosses = book is not None and (book >= price + edge if side() == "sell" else book <= price - edge)
+    line = maker_price(market, price, left)
+    due = step > int(S.get("rfq_step", -1))
+    again = now - float(S.get("rfq_at") or 0) >= RFQ_GAP and (crosses or quote_fits(market, line, left, now))
+    if (due or again) and int(S.get("rfqs") or 0) < MAX_RFQS:
+        if resting:
+            cancel_resting()
+            return
+        S["rfq_step"], S["rfqs"], S["rfq_at"] = step, int(S.get("rfqs") or 0) + 1, now
+        argv = taker_argv(line, left) if line > 0 else None
+        if argv:
+            send("rfq", argv + ["--order", "rfq"], line, left, market["mark"])
+        return
+    if crosses:
+        if resting:
+            cancel_resting()
+            return
+        argv = taker_argv(price, left)
+        if argv:
+            send("take", argv, price, left)
+        return
+    if ACTION == "close" or not still:
+        return
+    rest_at = on_tick(price)
+    # A book inside the target, but not by enough to take: rest one tick off it instead,
+    # where a post-only order is allowed.
+    if book is not None and side() == "sell" and rest_at <= book:
+        rest_at = round(book + TICK, 8)
+    elif book is not None and side() == "buy" and rest_at >= book:
+        rest_at = round(book - TICK, 8)
+    if rest_at <= 0:
+        return
+    if not resting:
+        send("rest", resting_argv(rest_at, left), rest_at, left)
+    elif abs(float(S.get("rest_price") or 0) - rest_at) > max(REPRICE_PCT * price, 1.5 * TICK):
+        cancel_resting()
 
 
 def run():
-  """One minute: act, and act again on what that changed while there is time."""
-  began = time.monotonic()
-  for _ in range(MAX_CHAIN):
-    n = int(S.get("n") or 0)
-    act()
-    if S.get("fly") or int(S.get("n") or 0) == n or time.monotonic() - began > CHAIN_SECONDS:
-      return
+    """One minute: act, and act again on what that changed while there is time."""
+    began = time.monotonic()
+    for _ in range(MAX_CHAIN):
+        n = int(S.get("n") or 0)
+        act()
+        if S.get("fly") or int(S.get("n") or 0) == n or time.monotonic() - began > CHAIN_SECONDS:
+            return
 
 
 def act():
-  wallet = own_wallet()
-  if wallet == "":
-    stop_fatal("no_wallet")
-  if not wallet:
-    bevo.status("unreadable")
-    return
-  if S.get("fly") and settle():
-    bevo.status("busy")
-    return
-  account = read_account()
-  if account is None:
-    bevo.status("unreadable")
-    return
-  now = time.time()
-  # Before anything else: an order nobody is working cannot be left on the book.
-  if track_orders(account):
-    return
-  if STOP:
-    if open_orders(account) is None:
-      bevo.status("unreadable")
-      return
-    finish(account, stopped_at=datetime.datetime.fromtimestamp(now, datetime.timezone.utc).strftime("%H:%M UTC"))
-  if "started" not in S and not set_up(account, now):
-    return
-  market = read_market()
-  if market is None:
-    if S.get("rest_id") and now - float(S.get("market_at") or now) > STALE_SECONDS:
-      cancel_resting()
-    bevo.status("unreadable")
-    return
-  S["market_at"] = now
-  S["index_now"] = market["index"]
-  work(account, market, now)
+    wallet = own_wallet()
+    if wallet == "":
+        stop_fatal("no_wallet")
+    if not wallet:
+        bevo.status("unreadable")
+        return
+    if S.get("fly") and settle():
+        bevo.status("busy")
+        return
+    account = read_account()
+    if account is None:
+        bevo.status("unreadable")
+        return
+    now = time.time()
+    # Before anything else: an order nobody is working cannot be left on the book.
+    if track_orders(account):
+        return
+    if STOP:
+        if open_orders(account) is None:
+            bevo.status("unreadable")
+            return
+        finish(account, stopped_at=datetime.datetime.fromtimestamp(now, datetime.timezone.utc).strftime("%H:%M UTC"))
+    if "started" not in S and not set_up(account, now):
+        return
+    market = read_market()
+    if market is None:
+        if S.get("rest_id") and now - float(S.get("market_at") or now) > STALE_SECONDS:
+            cancel_resting()
+        bevo.status("unreadable")
+        return
+    S["market_at"] = now
+    S["index_now"] = market["index"]
+    work(account, market, now)
 
 
 if S.get("order") != ORDER_TAG:
-  for name in list(S):
-    S.pop(name)
-  S["order"] = ORDER_TAG
+    for name in list(S):
+        S.pop(name)
+    S["order"] = ORDER_TAG
 
 PROBLEM = problem()
 if PROBLEM and "started" not in S:
-  tell("bad_settings", duty=NAME, problem=PROBLEM)
-  bevo.status("paused_settings")
+    tell("bad_settings", duty=NAME, problem=PROBLEM)
+    bevo.status("paused_settings")
 
 for tick in bevo.ticks():
-  if PROBLEM and "started" not in S:
-    bevo.status("paused_settings")
-    bevo.fail("settings: %s" % PROBLEM)
-    continue
-  try:
-    run()
-  except Exception as exc:
-    say("run skipped: %s" % exc)
+    if PROBLEM and "started" not in S:
+        bevo.status("paused_settings")
+        bevo.fail("settings: %s" % PROBLEM)
+        continue
+    try:
+        run()
+    except Exception as exc:
+        say("run skipped: %s" % exc)
