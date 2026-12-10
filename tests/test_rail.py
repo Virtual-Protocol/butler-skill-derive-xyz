@@ -208,6 +208,26 @@ class Plan(unittest.TestCase):
         self.assertEqual(out["plan"], {"amount_in": "25", "chain_out": 1, "recipient": DERIVE_DEPOSIT,
                                        "slippage": "0.5"})
 
+    def test_a_plan_starts_the_balance_watch_and_notes_the_deposit_for_the_duty_s_own_trade(self):
+        import transit
+        world, watched, noted = World(), [], []
+        with mock.patch.object(rail, "watch_balance", lambda wallet, **kw: watched.append((wallet, kw))), \
+                mock.patch.object(transit, "note_deposit", lambda wallet: noted.append(wallet)):
+            code, out, _ = run(world, "--amount", "25", "--plan", *KEY)
+        self.assertEqual((code, out["filed"]), (0, False))
+        self.assertEqual(noted, [WALLET])
+        self.assertEqual(len(watched), 1)
+        self.assertEqual(watched[0][0], WALLET)
+        self.assertEqual((watched[0][1]["deposit"], watched[0][1]["deposit_key"]), (True, "ot:eth:1:deposit"))
+
+    def test_a_dry_run_starts_no_watch(self):
+        import transit
+        world, watched = World(), []
+        with mock.patch.object(rail, "watch_balance", lambda wallet, **kw: watched.append(wallet)), \
+                mock.patch.object(transit, "note_deposit", lambda wallet: 1 / 0):
+            code, _, _ = run(world, "--amount", "25", "--dry-run", *KEY)
+        self.assertEqual((code, watched), (0, []))
+
 
 class TradingKeyInTheVault(unittest.TestCase):
     """The key lives in Butler's vault, which signs; options-trading's old key file is only deleted."""

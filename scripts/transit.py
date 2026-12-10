@@ -42,6 +42,14 @@ CLEAR_BUDGET_SEC = 110
 HTTP_SEC = 20
 RECORD_BLOCK_SEC = 6
 FEE_SLACK = 0.01
+DEPOSIT_RECENT_SEC = 2 * 3600
+DEPOSIT_USDC = "0x57b03e14d409adc7fab6cfc44b5886cad2d5f02b"
+DEPOSIT_DECIMALS = 6
+DEPOSIT_WAITING = ("detected", "pending", "confirmed")
+DEPOSIT_APPLIED = ("applied", "applied_with_fallback")
+ACTION_PAGE = 1000
+ACTION_PAGES = 5
+ACTION_MARGIN_MS = 3600 * 1000
 
 
 class Failed(Exception):
@@ -65,7 +73,8 @@ def _read():
         data = {}
     data = data if isinstance(data, dict) else {}
     return {"records": data.get("records") if isinstance(data.get("records"), dict) else {},
-            "consumed": data.get("consumed") if isinstance(data.get("consumed"), dict) else {}}
+            "consumed": data.get("consumed") if isinstance(data.get("consumed"), dict) else {},
+            "deposits": data.get("deposits") if isinstance(data.get("deposits"), dict) else {}}
 
 
 def _write(data):
@@ -351,7 +360,113 @@ def _apply(key, confirmed, used, progress, settled_ids, now):
         sys.stderr.write("transit: could not update the withdrawal ledger: %s\n" % exc)
 
 
+def note_deposit(wallet, now=time.time):
+    def change(d):
+        d["deposits"] = {w: at for w, at in d["deposits"].items() if now() - at < DEPOSIT_RECENT_SEC}
+        d["deposits"][wallet.lower()] = int(now())
+    try:
+        _update(change)
+    except OSError as exc:
+        sys.stderr.write("transit: could not note a deposit: %s\n" % exc)
+        return False
+    return True
+
+
+def deposit_recent(address, now=time.time):
+    at = (_read().get("deposits") or {}).get(address.lower())
+    return isinstance(at, (int, float)) and now() - at < DEPOSIT_RECENT_SEC
+
+
+def _derive_public(method, params, deadline, now):
+    left = deadline - now()
+    if left < 1:
+        raise Failed("no time left to read Derive")
+    try:
+        body = rail.http_json("%s/public/%s" % (rail.DERIVE_API, method), params, timeout=min(HTTP_SEC, left))
+    except rail.Unreadable as exc:
+        raise Failed(str(exc))
+    if not isinstance(body, dict) or body.get("error") or not isinstance(body.get("result"), dict):
+        raise Failed("Derive answered %s without a result" % method)
+    return body["result"]
+
+
+def _pending_deposits(address, deadline, now):
+    rows = _derive_public("get_pending_deposits", {"wallet": address}, deadline, now).get("pending_deposits")
+    if not isinstance(rows, list):
+        raise Failed("Derive's pending deposits came without a list")
+    return [r for r in rows if isinstance(r, dict)]
+
+
+def _applied_actions(since_ms, deadline, now):
+    statuses = {}
+    for page in range(1, ACTION_PAGES + 1):
+        got = _derive_public("get_onchain_action_history",
+                             {"start_timestamp": int(since_ms), "page_size": ACTION_PAGE, "page": page}, deadline, now)
+        actions = got.get("actions")
+        if not isinstance(actions, list):
+            raise Failed("Derive's action history came without a list")
+        for a in actions:
+            if isinstance(a, dict) and a.get("action_id") is not None:
+                statuses[int(a["action_id"])] = str(a.get("status") or "")
+        pages = int((got.get("pagination") or {}).get("num_pages") or 0)
+        if page >= pages:
+            return statuses
+    raise Failed("Derive's action history is too long to check")
+
+
+def deposits_in_transit(address, now=time.time, deadline=None):
+    deadline = deadline or now() + BUDGET_SEC
+    out = {"usd": 0.0, "items": [], "unreadable": None, "belowMinUsd": 0.0}
+    try:
+        rows = _pending_deposits(address, deadline, now)
+        waiting = [r for r in rows if r.get("status") in DEPOSIT_WAITING and not r.get("below_min_deposit")]
+        confirmed = [r for r in waiting if r.get("status") == "confirmed" and r.get("action_id") is not None]
+        applied = {}
+        if confirmed:
+            since = min(int(r.get("timestamp") or 0) for r in confirmed) - ACTION_MARGIN_MS
+            applied = _applied_actions(max(since, 0), deadline, now)
+    except (Failed, ValueError, TypeError) as exc:
+        out["unreadable"] = "can't check Derive deposits (%s)" % exc
+        return out
+    for r in rows:
+        asset = str(r.get("asset") or "").lower()
+        try:
+            usd = int(r.get("amount") or 0) / 10 ** DEPOSIT_DECIMALS if asset == DEPOSIT_USDC else None
+        except (TypeError, ValueError):
+            usd = None
+        if r.get("status") == "below_min" and not r.get("below_min_deposit"):
+            out["belowMinUsd"] += usd or 0.0
+            continue
+        if r not in waiting:
+            continue
+        if r.get("status") == "confirmed" and applied.get(int(r.get("action_id") or -1)) in DEPOSIT_APPLIED:
+            continue
+        at = int(r.get("timestamp") or 0) / 1000
+        if usd is None:
+            out["unreadable"] = out["unreadable"] or "a Derive deposit of an asset this skill cannot price is on its way"
+            continue
+        out["usd"] += usd
+        out["items"].append({"kind": "deposit", "amountUsd": round(usd, 2), "at": int(at),
+                             "status": r.get("status"), "txHash": r.get("tx_hash")})
+    out["usd"] = round(out["usd"], 6)
+    out["belowMinUsd"] = round(out["belowMinUsd"], 2)
+    return out
+
+
 def in_transit(address, now=time.time, account=True):
+    out = withdrawals_in_transit(address, now, account)
+    if not (account or deposit_recent(address, now)):
+        return out
+    got = deposits_in_transit(address, now)
+    out["usd"] += got["usd"]
+    out["items"] += got["items"]
+    out["unreadable"] = out["unreadable"] or got["unreadable"]
+    if got["belowMinUsd"] > 0:
+        out["belowMinUsd"] = got["belowMinUsd"]
+    return out
+
+
+def withdrawals_in_transit(address, now=time.time, account=True):
     deadline = now() + BUDGET_SEC
     out = {"usd": 0.0, "items": [], "unreadable": None}
     key = address.lower()

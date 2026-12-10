@@ -370,7 +370,7 @@ def known_account(address):
         cred = rail.load_cred(address)
         if cred.get("session_key") or cred.get("keys") or cred.get("pending"):
             return True
-        return bool(transit._read()["records"].get(address.lower()))
+        return bool(transit._read()["records"].get(address.lower())) or transit.deposit_recent(address)
     except Exception:  # noqa: BLE001 - the flag only ever adds a fact
         return False
 
@@ -381,9 +381,9 @@ def read(address):
 
 
 def _without_account(address, started):
-    """`not_used`, unless a withdrawal of this wallet is still on its way: then it is the close-out of an
-    empty account, so that money keeps the wallet from being deleted."""
-    if not transit._read()["records"].get(address.lower()):
+    """`not_used`, unless a withdrawal of this wallet is still on its way or a deposit was sent in the last
+    two hours: then it is the close-out of an empty account, so that money keeps the wallet from being deleted."""
+    if not transit._read()["records"].get(address.lower()) and not transit.deposit_recent(address):
         return {"ok": True, "status": "not_used"}
     import venue
     empty = {"exists": False, "accounts": [], "positions": [], "openOrders": []}

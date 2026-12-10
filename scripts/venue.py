@@ -53,6 +53,7 @@ DUST_USD = 1.0
 CASH_TITLE = "USDC to this wallet on Ethereum"
 CASH_ONCE_TITLE = "cash comes out once every position is closed"
 DUST_TITLE = "Derive balance no larger than its withdrawal fee"
+BELOW_MIN_TITLE = "Deposit under Derive's minimum, not credited until a later deposit tops it up"
 OPTION_KEPT = "this run closes no option; it settles to cash at expiry"
 EXPIRED_KEPT = "expired %s; settles to cash, next run withdraws"
 
@@ -101,15 +102,16 @@ def _per_unit(value):
     return n if n > 0 else None
 
 
-def _unpriced(p):
+def _unpriced(p, reason="no_counterparty"):
     mark = p.get("markPerUnitUsd")
-    return {"fairPrice": mark if mark and mark > 0 else None, "closePrice": None, "closable": False}
+    return {"fairPrice": mark if mark and mark > 0 else None, "closePrice": None, "closable": False,
+            "reason": reason}
 
 
 def _priced(p, now):
-    row = _unpriced(p)
     if (p.get("expirySec") or 0) <= now():
-        return row
+        return _unpriced(p, "position_kept")
+    row = _unpriced(p)
     prepared, bad = _book(p["instrument"], abs(p["size"]))
     if bad:
         return row
@@ -118,6 +120,7 @@ def _priced(p, now):
     row["closePrice"] = _per_unit(ticker.get("a" if p["size"] < 0 else "b"))
     fair = fair_close(p["size"], ticker, inst.get("tick_size"), ceiling, derive.platform_fee_rate())
     row["closable"] = fair[0] is not None
+    row["reason"] = None if row["closable"] else fair[1]
     return row
 
 
@@ -135,6 +138,44 @@ def _prices(positions, now, seconds):
     return out
 
 
+STEP_LABELS = {"cancel_orders": "Cancel open orders", "close_positions": "Close positions",
+               "withdraw": "Withdraw USDC to this wallet on Ethereum"}
+HELD_REASONS = ("price_too_far", "no_counterparty", "position_kept")
+
+
+def steps(out, moving, reasons):
+    orders, positions = out["orders"], out["positions"]
+    rows = []
+
+    def add(key, state, **extra):
+        rows.append({"key": key, "label": STEP_LABELS[key], "state": state, **extra})
+
+    add("cancel_orders", "current" if orders else "skipped", count=len(orders))
+    if positions:
+        held = [p for p in positions if not p["closable"]]
+        extra = {"count": len(positions)}
+        if held:
+            extra["reason"] = next((r for r in HELD_REASONS if r in reasons), "no_counterparty")
+            extra["holdUntil"] = out["holdUntil"]
+        add("close_positions", "pending" if orders else "current", **extra)
+    else:
+        add("close_positions", "skipped", count=0)
+    items = moving.get("items") or []
+    leaving = [i for i in items if i.get("kind") != "deposit"]
+    arriving = sum(i.get("amountUsd") or 0 for i in items if i.get("kind") == "deposit")
+    if leaving:
+        add("withdraw", "current", usd=round(sum(i.get("amountUsd") or 0 for i in leaving), 2),
+            since=_iso(min(i["at"] for i in leaving)))
+    elif out["freeUsd"] > 0 or arriving > 0:
+        add("withdraw", "pending" if orders or positions or arriving > 0 else "current",
+            usd=round(out["freeUsd"] + arriving, 2))
+    elif any(h["key"] == "dust" for h in out["held"]):
+        add("withdraw", "skipped", usd=0, reason="below_minimum")
+    else:
+        add("withdraw", "skipped", usd=0)
+    return rows
+
+
 def close_out(address, view, now=time.time, deadline=None):
     """What closing the wallet out of Derive faces now, from one account `view` (None: no account).
     Raises rail.Unreadable when it cannot be told: withdrawals in flight that cannot be checked, or too
@@ -144,7 +185,11 @@ def close_out(address, view, now=time.time, deadline=None):
         raise rail.Unreadable(moving["unreadable"])
     out = {"freeUsd": 0, "inTransitUsd": round(moving["usd"], 2), "positions": [], "orders": [], "held": [],
            "holdUntil": None}
+    if moving.get("belowMinUsd"):
+        out["held"].append({"key": "deposit_below_minimum", "title": BELOW_MIN_TITLE,
+                            "valueUsd": round(moving["belowMinUsd"], 2)})
     if view is None:
+        out["steps"] = steps(out, moving, set())
         return out
     positions, orders = view.get("positions") or [], view.get("openOrders") or []
     if len(positions) > ROWS_MAX or len(orders) > ROWS_MAX:
@@ -152,8 +197,10 @@ def close_out(address, view, now=time.time, deadline=None):
     free = float(view.get("freeForNewPutsUsd") or 0)
     out["freeUsd"] = free if free > DUST_USD else 0
     seconds = PRICE_SECONDS if deadline is None else min(PRICE_SECONDS, deadline - now())
-    later = []
+    later, reasons = [], set()
     for p, row in zip(positions, _prices(positions, now, seconds)):
+        if not row["closable"]:
+            reasons.add(row.get("reason") or "no_counterparty")
         expiry = p.get("expirySec") or 0
         out["positions"].append({
             "key": str(p["instrument"])[:120], "title": _title(p)[:ROW_TITLE_MAX], "valueUsd": None if p["valueUsd"] is None else abs(p["valueUsd"]),
@@ -169,7 +216,8 @@ def close_out(address, view, now=time.time, deadline=None):
             o["side"], account.js_str(o["size"] - o["filledSize"]), o["instrument"],
             account.usd2(o["limitPricePerUnitUsd"])))[:ROW_TITLE_MAX], "reservedUsd": round(held, 2) if held > 0 and not calls else None})
     if 0.01 <= free <= DUST_USD:
-        out["held"] = [{"key": "dust", "title": DUST_TITLE, "valueUsd": round(free, 2)}]
+        out["held"].append({"key": "dust", "title": DUST_TITLE, "valueUsd": round(free, 2)})
+    out["steps"] = steps(out, moving, reasons)
     return out
 
 
@@ -188,7 +236,7 @@ def precheck(address, now=time.time):
     out = {"venue": VENUE, "readable": True, "reason": None, "freeUsd": got["freeUsd"],
            "inTransitUsd": got["inTransitUsd"],
            "positions": [{k: p[k] for k in ("key", "title", "valueUsd", "closable")} for p in got["positions"]],
-           "orders": got["orders"]}
+           "orders": got["orders"], "steps": got["steps"]}
     if got["held"]:
         out["held"] = got["held"]
     return out

@@ -573,6 +573,9 @@ class InTransit(unittest.TestCase):
         self.addCleanup(patch.stop)
         self.logs, self.history, self.chain_down, self.blocks, self.history_calls = [], [], False, {}, []
         self.receipts = {}
+        quiet = mock.patch.object(transit, "_pending_deposits", lambda a, d, n: [])
+        quiet.start()
+        self.addCleanup(quiet.stop)
 
     def chain(self, method, params, deadline, now):
         if self.chain_down:
@@ -795,6 +798,143 @@ class InTransit(unittest.TestCase):
         self.assertEqual((out["readable"], out["reason"]), (False, "stuck"))
 
 
+class DepositsInTransit(unittest.TestCase):
+    NOW = 1_800_000_000
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        patch = mock.patch.object(rail, "STATE_DIR", self.tmp.name)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.pending, self.actions, self.reads = [], {}, []
+
+    def entry(self, status, usd, action_id=None, at=None, **extra):
+        return {"action_id": action_id, "action_type": "Deposit", "asset": "0x57B03E14d409ADC7fAb6CFc44b5886CAD2D5f02b",
+                "amount": str(int(usd * 1e6)), "status": status, "below_min_deposit": False, "deposit_type": "standard",
+                "manager_id": 0, "subaccount_id": 7, "timestamp": (at or self.NOW - 300) * 1000,
+                "updated_at_ms": (at or self.NOW - 300) * 1000, "tx_hash": "0x" + "ee" * 32, **extra}
+
+    def pending_of(self, address, deadline, now):
+        self.reads.append(address)
+        if isinstance(self.pending, Exception):
+            raise self.pending
+        return self.pending
+
+    def run_it(self, account=True):
+        with mock.patch.object(transit, "_pending_deposits", self.pending_of), \
+                mock.patch.object(transit, "_applied_actions", lambda since, d, n: self.actions), \
+                mock.patch.object(transit, "_history", lambda a: []):
+            return transit.in_transit(WALLET, lambda: self.NOW, account=account)
+
+    def test_a_deposit_at_the_deposit_address_not_yet_credited_is_in_transit(self):
+        self.pending = [self.entry("detected", 25.0), self.entry("confirmed", 40.0, action_id=9)]
+        self.actions = {9: "instant_fallback"}
+        got = self.run_it()
+        self.assertEqual((got["usd"], got["unreadable"]), (65.0, None))
+        self.assertEqual([i["kind"] for i in got["items"]], ["deposit", "deposit"])
+
+    def test_a_credited_deposit_derive_still_lists_counts_nothing(self):
+        self.pending = [self.entry("confirmed", 151.896772, action_id=14289), self.entry("reverted", 9.0),
+                        self.entry("pending", 12.0, below_min_deposit=True)]
+        self.actions = {14289: "applied"}
+        self.assertEqual(self.run_it()["usd"], 0.0)
+
+    def test_a_deposit_under_the_minimum_is_held_not_in_transit(self):
+        self.pending = [self.entry("below_min", 3.0)]
+        got = self.run_it()
+        self.assertEqual((got["usd"], got["belowMinUsd"]), (0.0, 3.0))
+        with mock.patch.object(venue.transit, "in_transit", lambda a, n, account=True: got):
+            out = venue.close_out(WALLET, None, now=lambda: self.NOW)
+        self.assertEqual([h["key"] for h in out["held"]], ["deposit_below_minimum"])
+
+    def test_a_failed_read_is_unreadable_never_zero(self):
+        self.pending = transit.Failed("Derive down")
+        got = self.run_it()
+        self.assertIn("can't check Derive deposits", got["unreadable"])
+        with mock.patch.object(venue, "_read", lambda address: view(0)), mock.patch.object(
+                venue.transit, "in_transit", lambda a, n, account=True: got):
+            self.assertFalse(venue.precheck(WALLET)["readable"])
+
+    def test_an_unpriced_asset_still_on_its_way_is_unreadable(self):
+        self.pending = [self.entry("pending", 1.0, asset="0x" + "12" * 20)]
+        self.assertIn("cannot price", self.run_it()["unreadable"])
+
+    def test_read_only_for_a_wallet_with_an_account_or_a_recent_deposit(self):
+        self.assertEqual(self.run_it(account=False)["usd"], 0.0)
+        self.assertEqual(self.reads, [])
+        transit.note_deposit(WALLET, lambda: self.NOW - 60)
+        self.pending = [self.entry("detected", 25.0)]
+        self.assertEqual(self.run_it(account=False)["usd"], 25.0)
+        transit.note_deposit(WALLET, lambda: self.NOW - transit.DEPOSIT_RECENT_SEC - 1)
+        self.reads.clear()
+        self.run_it(account=False)
+        self.assertEqual(self.reads, [])
+
+    def test_the_wire_shapes_derive_answers(self):
+        calls = []
+
+        def http_json(url, body=None, headers=None, not_found=None, timeout=20):
+            calls.append((url, body))
+            if url.endswith("get_pending_deposits"):
+                return {"result": {"wallet": WALLET, "pending_deposits": [self.entry("confirmed", 5.0, action_id=3)]}}
+            return {"result": {"actions": [{"action_id": 3, "status": "applied"}],
+                               "pagination": {"num_pages": 1, "count": 1}}}
+
+        with mock.patch.object(transit.rail, "http_json", http_json):
+            got = transit.deposits_in_transit(WALLET, lambda: self.NOW)
+        self.assertEqual(got["usd"], 0.0)
+        self.assertEqual(calls[0], ("https://api.derive.xyz/v3/public/get_pending_deposits", {"wallet": WALLET}))
+        self.assertEqual(calls[1][1]["page"], 1)
+
+
+class CloseOutSteps(unittest.TestCase):
+    NOW = 1_800_000_000
+    QUIET = {"usd": 0.0, "items": [], "unreadable": None}
+
+    def steps(self, view_, moving=None, book=None):
+        with mock.patch.object(venue.transit, "in_transit", lambda a, n, account=True: moving or self.QUIET), \
+                mock.patch.object(venue, "_book", book or (lambda n, s: (None, ("not_closable", "no book")))):
+            return {s["key"]: s for s in venue.close_out(WALLET, view_, now=lambda: self.NOW)["steps"]}
+
+    def test_nothing_to_do_reports_every_step_skipped_in_withdraw_all_order(self):
+        with mock.patch.object(venue.transit, "in_transit", lambda a, n, account=True: self.QUIET):
+            out = venue.close_out(WALLET, None, now=lambda: self.NOW)
+        self.assertEqual([(s["key"], s["state"]) for s in out["steps"]],
+                         [("cancel_orders", "skipped"), ("close_positions", "skipped"), ("withdraw", "skipped")])
+
+    def test_orders_come_first_and_the_rest_waits(self):
+        order = {"orderId": "o-1", "accountId": 7, "side": "buy", "size": 1, "filledSize": 0, "status": "open",
+                 "reduceOnly": False, "instrument": "ETH-20271225-3000-C", "limitPricePerUnitUsd": 2}
+        got = self.steps(view(50, orders=[order, dict(order, orderId="o-2")]))
+        self.assertEqual((got["cancel_orders"]["state"], got["cancel_orders"]["count"]), ("current", 2))
+        self.assertEqual((got["withdraw"]["state"], got["withdraw"]["usd"]), ("pending", 50.0))
+
+    def test_a_held_position_carries_its_reason_and_hold(self):
+        far = {"instrument": "ETH-20271225-3000-C", "size": -1, "valueUsd": -20.0, "markPerUnitUsd": 20.0,
+               "expirySec": self.NOW + 86400}
+        book = lambda n, s: ((CloseOut.INST, {"M": "20", "a": "40", "A": "5", "b": "1", "B": "5"}, 2800.0, 0.5), None)
+        got = self.steps(view(10, positions=[far]), book=book)
+        close = got["close_positions"]
+        self.assertEqual((close["state"], close["count"], close["reason"]), ("current", 1, "price_too_far"))
+        self.assertEqual(close["holdUntil"], "2027-01-16T08:00:00+00:00")
+        self.assertEqual(got["withdraw"]["state"], "pending")
+        thin = self.steps(view(10, positions=[far]))
+        self.assertEqual(thin["close_positions"]["reason"], "no_counterparty")
+
+    def test_an_open_withdrawal_is_the_current_step_since_its_record(self):
+        moving = {"usd": 25.0, "unreadable": None,
+                  "items": [{"amountUsd": 25.0, "at": self.NOW - 600, "operationId": "op", "id": "r"},
+                            {"kind": "deposit", "amountUsd": 5.0, "at": self.NOW - 60}]}
+        got = self.steps(view(0), moving)
+        self.assertEqual((got["withdraw"]["state"], got["withdraw"]["usd"]), ("current", 25.0))
+        self.assertEqual(got["withdraw"]["since"], "2027-01-15T07:50:00+00:00")
+
+    def test_dust_skips_the_withdrawal_with_its_reason(self):
+        got = self.steps(view(0.5))
+        self.assertEqual((got["withdraw"]["state"], got["withdraw"]["reason"]), ("skipped", "below_minimum"))
+
+
 class CloseOut(unittest.TestCase):
     NOW = 1_800_000_000
     NAME = "ETH-20261225-3000-C"
@@ -864,7 +1004,8 @@ class CloseOut(unittest.TestCase):
                          (full["freeUsd"], full["inTransitUsd"], full["orders"]))
         self.assertEqual(pre["positions"], [{k: p[k] for k in ("key", "title", "valueUsd", "closable")}
                                             for p in full["positions"]])
-        self.assertEqual(set(pre), {"venue", "readable", "reason", "freeUsd", "inTransitUsd", "positions", "orders"})
+        self.assertEqual(set(pre), {"venue", "readable", "reason", "freeUsd", "inTransitUsd", "positions", "orders", "steps"})
+        self.assertEqual(pre["steps"], full["steps"])
 
     def portfolio_read(self, view):
         with self.patched(None), mock.patch.object(portfolio, "read_only", lambda: None), \
@@ -1101,7 +1242,8 @@ class Notices(unittest.TestCase):
                 mock.patch.object(portfolio.time, "time", lambda: now), \
                 mock.patch.object(portfolio.market, "ticker", lambda i: {"index": "2900"}), \
                 mock.patch.object(portfolio.account, "derive_settlements",
-                                  mock.Mock(side_effect=portfolio.rail.Unreadable("down"))):
+                                  mock.Mock(side_effect=portfolio.rail.Unreadable("down"))), \
+                mock.patch.object(transit, "_pending_deposits", lambda a, d, n: []):
             out = portfolio.read(WALLET)
         self.assertEqual((out["ok"], out["status"]), (True, "done"))
         self.assertEqual([n["key"] for n in out["notices"]], ["expiring:7:" + self.INSTRUMENT])
@@ -1135,7 +1277,8 @@ class RateLimited(unittest.TestCase):
                 mock.patch.object(account, "ethereum_usdc", lambda w: {"usdc": None}), \
                 mock.patch.object(account, "derive_read_cred", lambda w: cred), \
                 mock.patch.object(account.rail, "login_headers", lambda c: {"X-DeriveSignature": "0xs"}), \
-                mock.patch("time.sleep", sleep), mock.patch("time.monotonic", lambda: clock[0]):
+                mock.patch("time.sleep", sleep), mock.patch("time.monotonic", lambda: clock[0]), \
+                mock.patch.object(transit, "_pending_deposits", lambda a, d, n: []):
             try:
                 return portfolio.read(WALLET), calls, waits
             except portfolio.Failure as exc:

@@ -2,6 +2,12 @@
 
 ## 0.2.0
 
+- **The close-out says what is left to do.** `closeOut` and `venue.py precheck` carry `steps`, in the order `withdraw --all` runs them: `cancel_orders` (count), `close_positions` (count; a kept option gives `price_too_far` or `no_counterparty` and `holdUntil`), `withdraw` (USD; `current` with `since` while a withdrawal is on its way). They are worked out from the current reading, so the two always agree, and a venue with nothing to do reports every step `skipped`.
+
+- **A deposit Derive has not credited counts as in transit.** Money already at the account's deposit address is read from Derive's pending deposits, checked against its applied actions, and counted in `inTransitUsd` until Derive credits it; a failed read is unreadable, never 0. A deposit under Derive's minimum is shown in `held`. A wallet with no account yet but a deposit sent in the last 2 h is no longer `not_used`. The bridge leg before the deposit address is bevo-server's to hold.
+
+- **A duty's own deposit refreshes Platforms.** `deposit --plan` now starts the same balance watch as a filed deposit, so the duty's own `acp trade` refreshes the row once Derive credits it; a trade that is refused ends the watch.
+
 - **The portfolio read carries the close-out view.** A `done` envelope adds a top-level `closeOut` (free cash, in transit, each position with its mark, the closing side of the book, entry price, expiry and whether the fair-close rule can close it now, resting orders, `held`, `holdUntil`), and an error envelope adds `knownAccount: true` when this butler holds a trading key or a withdrawal record for the wallet. `venue.py precheck` is now a thin wrapper over the same function (`venue.close_out`), so the two always agree. A wallet that never used Derive stays `not_used` and reads no price.
 
 - **The fees safeguard is back at 30% and can be tuned.** The temporary 90% L4 setting is reverted. `DERIVE_FEE_GUARD_SHARE` (a fraction above 0 and at most 1; anything else means 30%) overrides it, fleet-wide through bevo-server's `BUTLER_EXTRA_ENV` or per Butler through `hosted_agents.extra_env`.

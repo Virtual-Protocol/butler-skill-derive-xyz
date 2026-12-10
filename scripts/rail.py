@@ -238,7 +238,12 @@ def deposit_derive(amount, text, key, mode):
                         "deposit address on Ethereum, which Derive gave for your wallet. Derive credits "
                         "what lands there a few minutes after the bridge." % (text, address)}
     out = finish(out, argv, mode)
-    if out["filed"]:
+    if out["filed"] or mode == "plan":
+        here = os.path.dirname(os.path.abspath(__file__))
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import transit
+        transit.note_deposit(wallet)
         watch_balance(wallet, deposit=True, usdc=(account or {}).get("usdc"), deposit_key=key)
     return out
 
