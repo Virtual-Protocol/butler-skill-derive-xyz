@@ -999,3 +999,24 @@ class InstalledTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LinkInstall(unittest.TestCase):
+    NAMED = re.compile(r"(references/[\w./-]+\.md|scripts/[\w./-]+\.(?:md|py|mjs))")
+
+    def test_every_script_is_named_where_a_link_install_finds_it(self):
+        root = pathlib.Path(__file__).resolve().parent.parent
+        seen, queue = set(), ["SKILL.md"]
+        while queue:
+            path = queue.pop()
+            if path in seen or not (root / path).is_file():
+                continue
+            seen.add(path)
+            if path.endswith(".md"):
+                queue.extend(self.NAMED.findall((root / path).read_text()))
+        scripts = {
+            "scripts/" + p.name
+            for p in (root / "scripts").iterdir()
+            if p.suffix in (".py", ".mjs") and not p.name.startswith("_")
+        }
+        self.assertEqual(sorted(scripts - seen), [])

@@ -267,4 +267,7 @@ does it. A link install fetches the scripts named here.
 - `scripts/portfolio.py`: the Platforms row, run by Butler's sync, never in chat.
 - `scripts/venue.py`: `precheck` and `withdraw` for a duty wallet's teardown, run by
   Butler, never in chat.
+- `scripts/transit.py`: money on its way out of Derive. `derive.py withdraw` records each
+  withdrawal before sending it, and `venue.py precheck` counts it in transit until its USDC
+  lands on Ethereum or Derive marks it settled.
 - `scripts/make_duty.py`, `scripts/duty_program.py`: building a custom duty (`duty.md`).
