@@ -118,7 +118,10 @@ and `CLOSE_MAX_COST`.
 - `withdraw` cancels every resting order, then with `--all` closes each option at market, sold
   notes first, one at a time (IOC, reduce-only, signed by the duty's wallet), then withdraws
   the free USDC to the duty's own wallet on Ethereum with `derive.py withdraw --all` (USDC's 6
-  decimals, no sub-cent dust), reported `pending`. An option is closed when the top of the
+  decimals, no sub-cent dust), reported `pending`. The cash leaves once, after every position is
+  closed, so Derive's withdrawal fee is paid once: while any option is still open (kept, expired
+  and awaiting settlement, or not yet closed), the cash is `pending` ("cash comes out once every
+  position is closed") and the next pass withdraws everything in one go. An option is closed when the top of the
   book is within 10% of Derive's mark, or costs no more than $1 over it (under it, for a bought
   option) for the whole position, and never past that limit. Otherwise it is `kept` with the
   reason (`price_too_far`, `no_counterparty`, `not_closable`, `close_failed`, `unreadable`) and its

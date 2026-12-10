@@ -326,7 +326,9 @@ class Closing(unittest.TestCase):
 
     def test_over_both_limits_it_is_kept_with_the_reason_and_the_expiry(self):
         out, calls, _ = self.run_all([self.position(-1.9)], {self.NAME: self.ticker(ask="23.0")})
-        self.assertEqual([c[0][0] for c in calls], ["withdraw"])
+        self.assertEqual(calls, [])
+        self.assertEqual((out["pending"][0]["key"], out["pending"][0]["valueUsd"]), ("cash", 12.34))
+        self.assertIn("once every position is closed", out["pending"][0]["title"])
         [row] = out["kept"]
         self.assertEqual(row["reason"], "price_too_far")
         self.assertIn("ask 23.0 vs mark 19.8: +16%", row["title"])
@@ -352,7 +354,8 @@ class Closing(unittest.TestCase):
         self.assertEqual(argv[argv.index("--min-proceeds") + 1], repr(floor * n - 0.5))
         self.assertEqual(out["moved"][0]["key"], name)
         out, calls, _ = self.run_all([self.position(1, name)], {name: self.ticker(mark=0.4, bid="0.3", bid_size="3")})
-        self.assertEqual((out["kept"][0]["reason"], [c[0][0] for c in calls]), ("no_counterparty", ["withdraw"]))
+        self.assertEqual((out["kept"][0]["reason"], [c[0][0] for c in calls]), ("no_counterparty", []))
+        self.assertEqual(out["pending"][0]["key"], "cash")
         out, calls, _ = self.run_all([self.position(1, name)], {name: self.ticker(mark=10, bid="6.0", bid_size="3")})
         self.assertEqual(out["kept"][0]["reason"], "price_too_far")
 
@@ -361,6 +364,11 @@ class Closing(unittest.TestCase):
         self.assertEqual(booked, [])
         self.assertEqual(out["kept"][0]["reason"], "not_closable")
         self.assertIn("settles to cash, next run withdraws", out["kept"][0]["title"])
+
+    def test_cash_is_withdrawn_once_when_every_position_closed(self):
+        out, calls, _ = self.run_all([self.position(-0.19)], {self.NAME: self.ticker()})
+        self.assertEqual([c[0][0] for c in calls], ["close", "withdraw"])
+        self.assertEqual(out["pending"][0]["title"], venue.CASH_TITLE)
 
     def test_cash_closes_nothing_and_reads_no_book(self):
         reads = iter([view(12.34, positions=[self.position(-0.19)]), view(12.34)])
@@ -371,7 +379,7 @@ class Closing(unittest.TestCase):
         self.assertEqual(out["kept"][0]["reason"], "position_kept")
         self.assertEqual(out["moved"], [])
 
-    def test_a_refused_close_is_kept_and_the_withdrawal_still_runs(self):
+    def test_a_refused_close_is_kept_and_the_cash_waits_for_the_next_pass(self):
         calls = []
 
         def helper(address, *argv, **kw):
@@ -383,9 +391,9 @@ class Closing(unittest.TestCase):
                 mock.patch.object(venue, "_book", lambda n, size: ((self.INST, self.ticker(), 2800.0, 0.5), None)), \
                 mock.patch.object(venue, "_helper", helper):
             out = venue.withdraw(WALLET, True, now=lambda: self.NOW)
-        self.assertEqual(calls, ["close", "withdraw"])
+        self.assertEqual(calls, ["close"])
         self.assertEqual(out["kept"][0]["reason"], "close_failed")
-        self.assertEqual(out["pending"][0]["key"], "cash")
+        self.assertEqual(out["pending"][0]["title"], venue.CASH_ONCE_TITLE)
 
     def test_a_partial_fill_is_moved_and_the_remainder_kept(self):
         out, _, _ = self.run_all([self.position(-0.2)], {self.NAME: self.ticker()},
@@ -462,7 +470,7 @@ class Closing(unittest.TestCase):
         with mock.patch.object(venue, "_read", lambda address: next(reads)), mock.patch.object(venue, "_helper", helper), \
                 mock.patch.object(venue, "_book", side_effect=AssertionError):
             out = venue.withdraw(WALLET, True, now=lambda: self.NOW)
-        self.assertEqual(calls, ["cancel", "withdraw"])
+        self.assertEqual(calls, ["cancel"])
         self.assertIn("an order on it could not be cancelled", [k["title"] for k in out["kept"]][-1])
 
     def test_a_failed_re_read_after_a_close_keeps_the_rows_and_reports_the_cash_pending(self):

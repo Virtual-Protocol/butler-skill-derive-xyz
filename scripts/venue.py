@@ -47,6 +47,7 @@ CLOSE_EXTRA_USD = 1.0
 #: Derive's withdrawal fee is capped at $1 (derive.py WITHDRAW_MAX_FEE_USD): no more is never worth it.
 DUST_USD = 1.0
 CASH_TITLE = "USDC to this wallet on Ethereum"
+CASH_ONCE_TITLE = "cash comes out once every position is closed"
 DUST_TITLE = "Derive balance no larger than its withdrawal fee"
 OPTION_KEPT = "this run closes no option; it settles to cash at expiry"
 EXPIRED_KEPT = "expired %s; settles to cash, next run withdraws"
@@ -238,14 +239,17 @@ def withdraw(address, everything, now=time.time):
         return out
 
     blocked = set()
+    left = False
     for o in view.get("openOrders") or []:
         if now() - started > BUDGET:
             out["pending"].append({"key": o["orderId"], "title": "order still resting", "valueUsd": 0, "approvalId": None})
+            left = True
             continue
         got, why = _helper(address, "cancel", "--order-id", o["orderId"], "--subaccount", str(o["accountId"]),
                            "--idempotency-key", "teardown:%d:cancel:%s" % (stamp, o["orderId"][:40]), deadline=stop, now=now)
         if why:
             blocked.add(o["instrument"])
+            left = True
             out["kept"].append({"key": o["orderId"], "title": ("order not cancelled (%s)" % why)[:200], "valueUsd": 0,
                                 "reason": "close_failed"})
 
@@ -254,6 +258,7 @@ def withdraw(address, everything, now=time.time):
         for p in sorted(positions, key=lambda r: r["size"] >= 0):
             for bucket, row in _position(address, p, stamp, started, now, blocked):
                 out[bucket].append(row)
+                left = left or bucket != "moved"
     else:
         for p in positions:
             bucket, row = _kept(p, "position_kept", OPTION_KEPT)
@@ -275,6 +280,9 @@ def withdraw(address, everything, now=time.time):
         return out
     if free <= DUST_USD:
         out["kept"].append({"key": "dust", "title": DUST_TITLE, "valueUsd": round(free, 2), "reason": "below_minimum"})
+        return out
+    if everything and left:
+        out["pending"].append({"key": "cash", "title": CASH_ONCE_TITLE, "valueUsd": round(free, 2), "approvalId": None})
         return out
     cash = {"key": "cash", "title": CASH_TITLE, "valueUsd": round(free - DUST_USD, 2)}
     if now() - started > BUDGET:
