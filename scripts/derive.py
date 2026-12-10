@@ -1491,6 +1491,11 @@ def withdraw(args):
         raise Refused(why)
     account = read_account(trader)
     fund(account, p["target"], p.get("need", float(p["amount"])), real_move(trader, p["target"]), cap=p["gather"])
+    try:
+        record_id = transit.begin(wallet, p["amount"], WITHDRAW_MAX_FEE_USD)
+    except Refused as exc:
+        rail.end_approval(key, str(exc))
+        raise
     rail.mark_approval(state, "executing")
     try:
         res = rpc("private/withdraw", {
@@ -1502,13 +1507,16 @@ def withdraw(args):
     except DeriveError as exc:
         if exc.answered:
             why = "Derive refused the withdrawal (%s); nothing was withdrawn" % exc
+            transit.discard(wallet, record_id)
             rail.end_approval(key, why)
             raise Refused(why)
         raise Anomaly("Derive may have taken the withdrawal (%s); it was not sent again. Check the account." % exc)
-    transit.record(wallet, p["amount"], WITHDRAW_MAX_FEE_USD, time.time(), transit.operation_id_of(res))
+    noted = transit.attach(wallet, record_id, transit.operation_id_of(res))
     out = {"venue": "derive", "withdrawn_usdc": p["amount"], "subaccount_id": p["subaccount_id"], "to": wallet,
            "gathered_first_usd": p["gather"], "max_fee_usd": 1.0, "arrives": "about 20 minutes, on Ethereum",
            "derive": res}
+    if not noted:
+        out["transit_record_updated"] = False
     rail.mark_approval(state, "done", outcome=out)
     return out
 

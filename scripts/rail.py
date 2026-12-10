@@ -131,7 +131,7 @@ def run_json(argv, what):
         raise Unreadable("%s did not answer JSON" % what)
 
 
-def http_json(url, body=None, headers=None, not_found=None):
+def http_json(url, body=None, headers=None, not_found=None, timeout=20):
     """One keyless call: GET, or POST `body` as JSON."""
     sent = {"User-Agent": USER_AGENT, "Accept": "application/json", **(headers or {})}
     if body is not None:
@@ -139,7 +139,7 @@ def http_json(url, body=None, headers=None, not_found=None):
     request = urllib.request.Request(url, headers=sent, data=None if body is None else json.dumps(body).encode())
     host = urllib.parse.urlsplit(url).netloc
     try:
-        with urlopen(request, timeout=20) as response:
+        with urlopen(request, timeout=timeout) as response:
             text = response.read().decode()
             return json.loads(text) if text.strip() else {}
     except urllib.error.HTTPError as exc:

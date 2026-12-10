@@ -87,7 +87,7 @@ def precheck(address, now=time.time):
         view = _read(address)
     except (rail.Refused, rail.Unreadable) as exc:
         return _unreadable("Derive could not be read for this wallet: %s" % exc)
-    moving = transit.in_transit(address, now)
+    moving = transit.in_transit(address, now, account=view is not None)
     if moving["unreadable"]:
         return _unreadable(moving["unreadable"])
     if view is None:

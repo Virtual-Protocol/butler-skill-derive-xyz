@@ -379,6 +379,7 @@ class Harness(unittest.TestCase):
         self.vault = fake_vault.install(self)
         patches = [mock.patch.object(venue, "STATE_DIR", self.tmp.name), mock.patch("time.sleep", lambda s: None),
                    mock.patch.object(venue, "watch", lambda out, key: out),
+                   mock.patch.object(derive.transit, "_chain", lambda *a, **k: "0x1312d00"),
                    mock.patch.object(venue, "AUTO_EXECUTE", False), mock.patch.object(venue, "IN_DUTY", False),
                    mock.patch.dict(venue.WALLET, {"override": None})]
         for p in patches:

@@ -131,6 +131,37 @@ and `CLOSE_MAX_COST`.
   on each sync. `--cash` closes nothing. It runs only for the wallet the Butler pinned
   (`BEVO_SIGNER_ADDRESS`).
 
+## Money in transit
+
+Two Derive flows leave money on its way, where neither account holds it:
+
+- **A withdrawal to Ethereum** (`derive.py withdraw`, also the teardown's). Observed 2026-12-10: sent at
+  10:41:16 UTC, USDC in the wallet at 10:51:58 UTC, about 10 minutes (Derive says up to 20).
+- **A deposit by bridge into Derive.** The skill sends none by itself (a chat's deposit card is the main
+  wallet's); a duty wallet's deposits come from the owner's other Derive subaccounts, which settle at once.
+
+A withdrawal is written to the ledger **before** it is sent (`withdrawals.json` under
+`$BEVO_SKILL_DATA_DIR/derive-xyz`, the one directory a chat command, a duty run and the portfolio sync
+share whatever their HOME is) and removed only if Derive answers that it refused. While a record is
+open, `precheck` reports its amount as `inTransitUsd`, which keeps the duty from being deleted and its
+wallet from being swept before the money lands.
+
+A record is over when either source shows it:
+
+1. an Ethereum USDC transfer to the wallet from Derive's payout address
+   (`0x2e7df4faf35a1599979c7e764444e112d936ec42`) for the amount asked less up to the fee, in a block at or
+   after the block the withdrawal was recorded in (one transfer closes one record, and a used transfer is
+   remembered for a week);
+2. Derive's withdrawal history showing its operation `Settled`.
+
+If neither shows it an hour after it was sent, or Derive reports a failed batch (`*Error`), or both
+sources cannot be read, `precheck` says the wallet is unreadable and names it ("Derive withdrawal of $25.00
+sent at 10:41 UTC not seen on Ethereum after 1 h"), so the owner sees the delete refused with that line and
+nothing is swept. With no record at all, a wallet that has a Derive account is still checked against the
+last 24 hours of Derive's history. Someone who has checked Derive and Etherscan clears a stuck record with
+`python3 scripts/transit.py clear --address <wallet> --id <record id>`, which removes it only when it finds
+the proof itself.
+
 ## The platforms row
 
 `scripts/portfolio.py` answers Butler's hourly sync (`portfolio/v1`): the wallet's Derive
