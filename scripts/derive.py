@@ -44,6 +44,7 @@ investigate (JSON on stdout when there is a fill, the reason on stderr).
 
 import argparse
 import calendar
+import contextlib
 import decimal
 import hashlib
 import json
@@ -250,17 +251,38 @@ def action_nonce():
 #: Reads Derive asks to slow down ("Retry after 2316 ms", -32000) are retried this often after the wait it names.
 RATE_RETRIES = 3
 RATE_LIMITED = -32000
+RATE_WAIT_MS = 1000
+_RATE_UNTIL = [None]
+
+
+@contextlib.contextmanager
+def rate_budget(seconds):
+    _RATE_UNTIL[0] = time.monotonic() + seconds
+    try:
+        yield
+    finally:
+        _RATE_UNTIL[0] = None
+
+
+def throttled(exc):
+    return exc.code == RATE_LIMITED or bool(re.search(r"HTTP 429|rate.?limit|too many", str(exc), re.I))
 
 
 def rpc(method, params, headers=None):
-    for attempt in range(RATE_RETRIES + 1):
+    attempt = 0
+    while True:
         try:
             return _rpc(method, params, headers)
         except DeriveError as exc:
-            wait = re.search(r"Retry after (\d+) ms", str(exc))
-            if exc.code != RATE_LIMITED or not wait or "/get_" not in method or attempt == RATE_RETRIES:
+            named = re.search(r"Retry after (\d+) ms", str(exc))
+            if "/get_" not in method or not throttled(exc) or not (named or _RATE_UNTIL[0]):
                 raise
-            time.sleep(min(int(wait.group(1)), 5000) / 1000 + 0.05)
+            wait = min(int(named.group(1)) if named else RATE_WAIT_MS * 2 ** attempt, 5000) / 1000 + 0.05
+            until = _RATE_UNTIL[0]
+            if (time.monotonic() + wait > until) if until else attempt == RATE_RETRIES:
+                raise
+            time.sleep(wait)
+            attempt += 1
 
 
 def _rpc(method, params, headers=None):

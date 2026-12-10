@@ -370,8 +370,14 @@ def derive_account_of(views, names):
     }
 
 
-def derive_subaccount_ids(wallet):
+def derive_subaccount_ids(wallet, headers=None):
     """Keyless: a wallet Derive does not know yet has no account, and needs no login to say so."""
+    if headers:
+        try:
+            return (derive.rpc("private/get_subaccounts", {"wallet": wallet}, headers) or {}).get("subaccount_ids") or []
+        except derive.DeriveError as exc:
+            if derive.throttled(exc):
+                raise
     try:
         body = derive.rpc("public/get_subaccounts", {"wallet": wallet}) or {}
     except derive.DeriveError as exc:
@@ -381,15 +387,15 @@ def derive_subaccount_ids(wallet):
     return body.get("subaccount_ids") or []
 
 
-def read_derive(wallet):
+def read_derive(wallet, ids=None, universes=True):
     body = {"wallet": wallet}
     try:
         body["ethereum"] = ethereum_usdc(wallet)
     except Unreadable as exc:
         body["ethereum"] = {"usdc": None, "error": str(exc)}
     names = {int(num(u.get("risk_universe_id"))): str(u.get("name") or u.get("risk_universe_id"))
-             for u in derive.risk_universes()}
-    ids = derive_subaccount_ids(wallet)
+             for u in (derive.risk_universes() if universes else [])}
+    ids = derive_subaccount_ids(wallet) if ids is None else ids
     if not ids:
         body["account"] = derive_account_of([], names)
         return body

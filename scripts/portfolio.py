@@ -36,6 +36,7 @@ MAX_NOTICES = 10
 HEADS_UP_SECONDS = 24 * 3600
 SETTLED_SPAN_SECONDS = 72 * 3600
 AWAKE_SLACK_SECONDS = 7 * 3600
+RATE_BUDGET_SECONDS = 20
 SEPARATOR = " · "
 PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 FIGURE = re.compile(r"[0-9$\u20ac\u00a3\u00a5%]")
@@ -352,15 +353,29 @@ def venue_inputs(address, view, now, preview=False):
     return settlements, spots
 
 
+def _login(address):
+    try:
+        cred = account.derive_read_cred(address)
+        return None if cred is account.NEEDS_SETUP else rail.login_headers(cred)
+    except (rail.Refused, rail.Unreadable):
+        return None
+
+
 def read(address):
+    with derive.rate_budget(RATE_BUDGET_SECONDS):
+        return _read(address)
+
+
+def _read(address):
     read_only()
     try:
-        if not account.derive_subaccount_ids(address):
+        ids = account.derive_subaccount_ids(address, _login(address))
+        if not ids:
             return {"ok": True, "status": "not_used"}
-        body = account.read_derive(address)
+        body = account.read_derive(address, ids, universes=False)
     except derive.DeriveError as exc:
         text = str(exc)
-        if re.search(r"429|rate.?limit|too many", text, re.I):
+        if derive.throttled(exc):
             raise Failure("RATE_LIMITED", "Derive is rate limiting this butler; the next sync reads it again")
         if re.search(r"auth|signature|session key|unauthori", text, re.I):
             raise Failure("CREDENTIAL_INVALID", "Derive refused this butler's trading key for the wallet; "

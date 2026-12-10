@@ -431,8 +431,9 @@ class Notices(unittest.TestCase):
         body = {"account": {"exists": True, **view}}
         now = self.EXPIRY - 3600
         with mock.patch.object(portfolio, "read_only", lambda: None), \
-                mock.patch.object(portfolio.account, "derive_subaccount_ids", lambda a: [7]), \
-                mock.patch.object(portfolio.account, "read_derive", lambda a: body), \
+                mock.patch.object(portfolio.account, "derive_subaccount_ids", lambda a, h=None: [7]), \
+                mock.patch.object(portfolio.account, "derive_read_cred", lambda a: portfolio.account.NEEDS_SETUP), \
+                mock.patch.object(portfolio.account, "read_derive", lambda a, ids=None, universes=True: body), \
                 mock.patch.object(portfolio.time, "time", lambda: now), \
                 mock.patch.object(portfolio.market, "ticker", lambda i: {"index": "2900"}), \
                 mock.patch.object(portfolio.account, "derive_settlements",
@@ -442,6 +443,59 @@ class Notices(unittest.TestCase):
         self.assertEqual([n["key"] for n in out["notices"]], ["expiring:7:" + self.INSTRUMENT])
         self.assertEqual(out["awakeUntil"], "2026-12-25T15:00:00Z")
         self.assertIn("data", out)
+
+
+class RateLimited(unittest.TestCase):
+    SUB = {"subaccount_id": 7, "manager_id": 1, "collaterals": [{"asset_name": "USDC", "amount": "100"}],
+           "positions": [], "open_orders": [], "subaccount_value": "100"}
+
+    def read(self, throttles, keyed=True):
+        calls, waits, clock = [], [], [0.0]
+        answers = {"private/get_subaccounts": {"subaccount_ids": [7]}, "private/get_subaccount": self.SUB,
+                   "public/get_subaccounts": {"subaccount_ids": []},
+                   "private/get_option_settlement_history": {"settlements": []}}
+
+        def rpc(method, params, headers=None):
+            calls.append(method)
+            if method == "private/get_subaccounts" and calls.count(method) <= throttles:
+                raise derive.DeriveError(method, -32000, "Retry after 2316 ms", True)
+            return answers[method]
+
+        def sleep(seconds):
+            waits.append(seconds)
+            clock[0] += seconds
+        cred = {"wallet": WALLET, "session_key": "0x" + "ab" * 20, "expiry_sec": 9e12} if keyed else account.NEEDS_SETUP
+        with mock.patch.object(portfolio, "read_only", lambda: None), \
+                mock.patch.object(derive, "_rpc", rpc), \
+                mock.patch.object(account, "ethereum_usdc", lambda w: {"usdc": None}), \
+                mock.patch.object(account, "derive_read_cred", lambda w: cred), \
+                mock.patch.object(account.rail, "login_headers", lambda c: {"X-DeriveSignature": "0xs"}), \
+                mock.patch("time.sleep", sleep), mock.patch("time.monotonic", lambda: clock[0]):
+            try:
+                return portfolio.read(WALLET), calls, waits
+            except portfolio.Failure as exc:
+                return exc, calls, waits
+
+    def test_a_read_throttled_twice_waits_as_asked_and_returns_the_portfolio(self):
+        out, calls, waits = self.read(2)
+        self.assertEqual((out["ok"], out["status"], out["data"]["valueUsd"]), (True, "done", 100.0))
+        self.assertEqual([round(w, 3) for w in waits], [2.366, 2.366])
+        self.assertEqual(calls, ["private/get_subaccounts"] * 3 + ["private/get_subaccount",
+                                                                 "private/get_option_settlement_history"])
+        self.assertIsNone(derive._RATE_UNTIL[0])
+
+    def test_a_read_throttled_past_the_budget_is_rate_limited_within_it(self):
+        out, calls, waits = self.read(100)
+        self.assertIsInstance(out, portfolio.Failure)
+        self.assertEqual(out.code, "RATE_LIMITED")
+        self.assertGreater(len(waits), derive.RATE_RETRIES)
+        self.assertLessEqual(sum(waits), portfolio.RATE_BUDGET_SECONDS)
+        self.assertEqual(set(calls), {"private/get_subaccounts"})
+        self.assertIsNone(derive._RATE_UNTIL[0])
+
+    def test_a_wallet_without_a_key_asks_derive_keylessly(self):
+        out, calls, waits = self.read(0, keyed=False)
+        self.assertEqual((out["status"], calls, waits), ("not_used", ["public/get_subaccounts"], []))
 
 
 class ListingTest(unittest.TestCase):

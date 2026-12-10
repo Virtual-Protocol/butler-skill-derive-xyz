@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **The Platforms read rides out Derive's rate limit.** On staging the hourly sync failed most hours with
+  `RATE_LIMITED`, so the app showed no Derive row. A read now waits as often as Derive asks (up to 20 s in
+  all, inside the sync's 30 s), and only then reports `RATE_LIMITED`. It makes fewer calls: the subaccount
+  list is read once, under the wallet's trading key when it has one (Derive's per-wallet limit, not the
+  per-IP one staging Butlers share), and the risk universes, which the row never shows, are not read.
+
 - **Orders are priced from the book, and the owner's bound is only a check.** A sale used to be priced
   backwards from the least the owner would take (on staging, a floor of $0.20 became a limit of 7.5 while
   the best bid was 2.7, so nothing could fill). Now a sale goes just under the best bid and a buy just over
