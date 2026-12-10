@@ -33,93 +33,93 @@ DERIVE_UNKNOWN = (12001, 12002)
 
 
 class Unknown(ValueError):
-    """The venue lists no such option or underlying."""
+  """The venue lists no such option or underlying."""
 
 
 def positive(value):
-    try:
-        n = float(value)
-    except (TypeError, ValueError):
-        return None
-    return n if n > 0 else None
+  try:
+    n = float(value)
+  except (TypeError, ValueError):
+    return None
+  return n if n > 0 else None
 
 
 def parse(name):
-    """(underlying, expiry at 08:00 UTC) from Derive's own name, or Unknown."""
-    found = NAME.match(name)
-    if not found:
-        raise Unknown("%s is not a Derive option name" % name)
-    g = found.groups()
-    try:
-        expiry = calendar.timegm((int(g[1]), int(g[2]), int(g[3]), 8, 0, 0))
-        time.gmtime(expiry)
-    except (ValueError, OverflowError):
-        raise Unknown("%s names no real day" % name)
-    return g[0], expiry
+  """(underlying, expiry at 08:00 UTC) from Derive's own name, or Unknown."""
+  found = NAME.match(name)
+  if not found:
+    raise Unknown("%s is not a Derive option name" % name)
+  g = found.groups()
+  try:
+    expiry = calendar.timegm((int(g[1]), int(g[2]), int(g[3]), 8, 0, 0))
+    time.gmtime(expiry)
+  except (ValueError, OverflowError):
+    raise Unknown("%s names no real day" % name)
+  return g[0], expiry
 
 
 def derive(method, params):
-    body = rail.http_json(DERIVE_PUBLIC + method, params)
-    error = body.get("error") if isinstance(body, dict) else None
-    if error:
-        why = str(error.get("data") or error.get("message") or "error")
-        if error.get("code") in DERIVE_UNKNOWN or (error.get("code") == -32602 and "not found" in why.lower()):
-            raise Unknown("Derive: %s" % why)
-        raise Unreadable("Derive %s: %s" % (method, why))
-    return (body or {}).get("result") or {}
+  body = rail.http_json(DERIVE_PUBLIC + method, params)
+  error = body.get("error") if isinstance(body, dict) else None
+  if error:
+    why = str(error.get("data") or error.get("message") or "error")
+    if error.get("code") in DERIVE_UNKNOWN or (error.get("code") == -32602 and "not found" in why.lower()):
+      raise Unknown("Derive: %s" % why)
+    raise Unreadable("Derive %s: %s" % (method, why))
+  return (body or {}).get("result") or {}
 
 
 def ticker(instrument):
-    name = instrument.strip().upper()
-    parse(name)
-    t = derive("get_ticker", {"instrument_name": name})
-    index, mark = positive(t.get("I")), positive(t.get("M"))
-    if not index or not mark:
-        raise Unreadable("Derive published no index or mark for %s" % name)
-    return {"instrument": name, "index": str(t["I"]), "mark": str(t["M"]),
-            "bid": str(t["b"]) if positive(t.get("b")) else None,
-            "ask": str(t["a"]) if positive(t.get("a")) else None,
-            "asOf": int(positive(t.get("t")) or time.time() * 1000)}
+  name = instrument.strip().upper()
+  parse(name)
+  t = derive("get_ticker", {"instrument_name": name})
+  index, mark = positive(t.get("I")), positive(t.get("M"))
+  if not index or not mark:
+    raise Unreadable("Derive published no index or mark for %s" % name)
+  return {"instrument": name, "index": str(t["I"]), "mark": str(t["M"]),
+          "bid": str(t["b"]) if positive(t.get("b")) else None,
+          "ask": str(t["a"]) if positive(t.get("a")) else None,
+          "asOf": int(positive(t.get("t")) or time.time() * 1000)}
 
 
 def settlement(instrument=None, underlying=None, expiry=None):
-    if instrument:
-        underlying, expiry = parse(instrument.strip().upper())
-    if not underlying or not expiry:
-        raise Unknown("settlement takes --instrument, or --underlying and --expiry")
-    underlying = underlying.strip().upper()
-    # `expiry` is required but does not filter: Derive answers every expiry of the currency.
-    rows = derive("get_option_settlement_prices", {"currency": underlying, "expiry": 0}).get("expiries") or []
-    row = next((r for r in rows if int(r.get("utc_expiry_sec") or 0) == int(expiry)), {})
-    return {"price": str(row["price"]) if positive(row.get("price")) else None}
+  if instrument:
+    underlying, expiry = parse(instrument.strip().upper())
+  if not underlying or not expiry:
+    raise Unknown("settlement takes --instrument, or --underlying and --expiry")
+  underlying = underlying.strip().upper()
+  # `expiry` is required but does not filter: Derive answers every expiry of the currency.
+  rows = derive("get_option_settlement_prices", {"currency": underlying, "expiry": 0}).get("expiries") or []
+  row = next((r for r in rows if int(r.get("utc_expiry_sec") or 0) == int(expiry)), {})
+  return {"price": str(row["price"]) if positive(row.get("price")) else None}
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="derive.py", description=__doc__.split("\n")[0])
-    sub = parser.add_subparsers(dest="command", required=True)
-    t = sub.add_parser("ticker", help="the option's index, mark, bid and ask now")
-    t.add_argument("--instrument", required=True)
-    s = sub.add_parser("settlement", help="the price an expiry settled at, or null")
-    s.add_argument("--instrument")
-    s.add_argument("--underlying")
-    s.add_argument("--expiry", type=int, help="unix seconds")
-    for p in (t, s):
-        p.add_argument("--venue", choices=["derive"], default="derive", help=argparse.SUPPRESS)
-    args = parser.parse_args(argv)
-    try:
-        if args.command == "ticker":
-            out = ticker(args.instrument)
-        else:
-            out = settlement(args.instrument, args.underlying, args.expiry)
-    except Unknown as exc:
-        print("unknown: %s" % exc, file=sys.stderr)
-        return 2
-    except Unreadable as exc:
-        print("error: %s" % exc, file=sys.stderr)
-        return 1
-    print(json.dumps(out))
-    return 0
+  parser = argparse.ArgumentParser(prog="derive.py", description=__doc__.split("\n")[0])
+  sub = parser.add_subparsers(dest="command", required=True)
+  t = sub.add_parser("ticker", help="the option's index, mark, bid and ask now")
+  t.add_argument("--instrument", required=True)
+  s = sub.add_parser("settlement", help="the price an expiry settled at, or null")
+  s.add_argument("--instrument")
+  s.add_argument("--underlying")
+  s.add_argument("--expiry", type=int, help="unix seconds")
+  for p in (t, s):
+    p.add_argument("--venue", choices=["derive"], default="derive", help=argparse.SUPPRESS)
+  args = parser.parse_args(argv)
+  try:
+    if args.command == "ticker":
+      out = ticker(args.instrument)
+    else:
+      out = settlement(args.instrument, args.underlying, args.expiry)
+  except Unknown as exc:
+    print("unknown: %s" % exc, file=sys.stderr)
+    return 2
+  except Unreadable as exc:
+    print("error: %s" % exc, file=sys.stderr)
+    return 1
+  print(json.dumps(out))
+  return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+  sys.exit(main())

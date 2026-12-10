@@ -97,3 +97,39 @@ fills or when the 4 hours are up."
 
 Stopped: "I've told it to stop. It takes its order off the book within a minute and
 sends you what filled."
+
+## How the duty works
+
+It finds its wallet in `/wallets` (the one bound to it), then deposits its USDC on Derive: `derive.py deposit --plan` names its own Derive account's deposit address (PRIME's, or the one that opens it), and it files one `acp trade` of all its wallet's USDC there, to the cent,, hands-free from its own wallet. Once its account exists it sets up its trading key the same way (`derive.py setup`, two cards its wallet signs), when `derive.py account --full --wallet` answers `action: setup`. Prices are Derive's public ticker (`derive.py ticker`). The scripts are `DERIVE_SCRIPTS`. The target is the mark moved toward the book by `(step / steps)²`
+of the gap, never past `WORST_PRICE`. A resting order is pulled on prices older than 2
+minutes, and for 15 minutes after a 0.3% index move against it within 5. Then the first
+of these that applies, and the next while the minute lasts (3 commands at most):
+
+| When | It sends |
+| --- | --- |
+| a new step, and at the start | `--order rfq` for all that is left (a resting order is cancelled first) |
+| the book reaches the target | an RFQ the makers must beat it on, then immediate-or-cancel |
+| nothing rests (not a close) | `--order post-only` at the target |
+| the target moved over 1% and 1.5 ticks | a cancel, then the order again |
+
+**Every choice is made after fees.** A resting fill pays Derive's maker fee and no base
+fee; a maker or the book pays the taker fee (`FEE_USD`), so is taken only when it beats
+resting at the target by more. A maker is taken at once when it saves `TAKE_SAVING` of the
+after-fee gap to resting at the mark, never worse than the book. A refused RFQ names the
+best quote; the duty asks again once the mark makes it fit.
+
+At the deadline (`WORK_MINUTES` from the start, never later than an hour before expiry)
+it cancels, asks the makers to beat the book, takes the book at `WORST_PRICE`, and
+sends a receipt: the average, the saving, and where each fill came from.
+
+It finishes there. What it holds is reported at expiry by the skill's portfolio sync.
+
+
+### What to know
+
+- **Stop it with `STOP`, never by pausing.** Only the running duty can cancel its
+  wallet's resting order: the chat cannot. Paused while one rests, the order stays on
+  Derive until it expires or the duty runs again.
+- **The position stays in the duty wallet's Derive account.** Closing it is a chat
+  command with `--wallet`, or this duty, `ACTION: close`.
+

@@ -49,14 +49,14 @@ MIN_VENUE_DEPOSIT = 11
 
 
 def swap(code, old, new):
-    if code.count(old + "  #") + code.count(old + "\n") != 1:
-        raise Refused("duty_program.py has lost the line %r; reinstall the skill" % old)
-    return re.sub(re.escape(old) + r"(  #.*)?\n", lambda _: new + "\n", code, count=1)
+  if code.count(old + "  #") + code.count(old + "\n") != 1:
+    raise Refused("duty_program.py has lost the line %r; reinstall the skill" % old)
+  return re.sub(re.escape(old) + r"(  #.*)?\n", lambda _: new + "\n", code, count=1)
 
 
 def with_bridge(usd):
-    """What to send for `usd` to arrive: 2% for the bridge, at most $2, rounded up."""
-    return math.ceil(usd + min(usd * 0.02, 2))
+  """What to send for `usd` to arrive: 2% for the bridge, at most $2, rounded up."""
+  return math.ceil(usd + min(usd * 0.02, 2))
 
 
 OWN_SETTINGS = ("NAME", "ALLOCATION_USD", "NEED_USD", "TIMES", "WEEKS", "ROLL", "ROLLS", "DERIVE_PY",
@@ -435,282 +435,282 @@ PRESETS = {"put-income": PUT_INCOME}
 
 
 class Refused(Exception):
-    pass
+  pass
 
 
 def read(path):
-    with open(path, encoding="utf-8") as f:
-        return f.read()
+  with open(path, encoding="utf-8") as f:
+    return f.read()
 
 
 def check_rule(source):
-    """The rule file is Python that defines trigger() and order(), and quotes with quote()."""
-    try:
-        tree = ast.parse(source)
-    except SyntaxError as exc:
-        raise Refused("the rule file is not valid Python: line %s: %s" % (exc.lineno, exc.msg))
-    defined = {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}
-    for name in ("trigger", "order"):
-        if name not in defined:
-            raise Refused("the rule file defines no %s()" % name)
-    fixed = defined & PROGRAM_PARTS
-    if fixed:
-        raise Refused("the rule file redefines %s; write only trigger() and order() (and helpers of "
-                      "your own)" % ", ".join(sorted(fixed)))
-    calls = {n.func.id for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
-    if "quote" not in calls:
-        raise Refused("order() must price the trade now with quote(...), the helper's own figures")
-    for verb, bounds in (("open", ("--min-premium", "--max-collateral")), ("buy", ("--max-cost",))):
-        if '"%s"' % verb in source or "'%s'" % verb in source:
-            for flag in bounds:
-                if flag not in source:
-                    raise Refused("order() files `%s` without %s: every order carries the bound "
-                                  "from its quote" % (verb, flag))
-    if not any('"%s"' % v in source or "'%s'" % v in source for v in ("open", "buy", "close")):
-        raise Refused("order() returns no `open`, `buy` or `close` argv")
-    for clock in ("tm_hour", "tm_wday", "tm_mday", ".hour", ".weekday(", "strftime("):
-        if clock in source:
-            raise Refused("the rule reads the clock with `%s`, which the agent refuses under this "
-                          "timer: compare timestamps (time.time() against an epoch, or an anchor "
-                          "plus whole periods), as duty.md's schedule does" % clock)
-    for banned, why in (("--limit", "a duty takes the order book or an RFQ at the quote's bound"),
-                        ("--min-price", "a resting order is filed from chat (resting.md)"),
-                        ("--max-price", "a resting order is filed from chat (resting.md)"),
-                        ("derive.py", "call quote(...), never the helper by a path"),
-                        ("quote.py", "call quote(...), never the helper by a path"),
-                        ("python3", "call quote(...), never python3"),
-                        ("bevo.notify", "the program sends the notes; return the line to say"),
-                        ("bevo.status", "the program writes the status; return what trigger() saw"),
-                        ("bevo.done", "the program stops itself"),
-                        ("bevo-wallet", "the program sends the money home itself (--withdraw-on-finish)"),
-                        ("idempotency", "the program adds the key; order() returns the argv without one")):
-        if banned in source:
-            raise Refused("the rule file has `%s`: %s" % (banned, why))
+  """The rule file is Python that defines trigger() and order(), and quotes with quote()."""
+  try:
+    tree = ast.parse(source)
+  except SyntaxError as exc:
+    raise Refused("the rule file is not valid Python: line %s: %s" % (exc.lineno, exc.msg))
+  defined = {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}
+  for name in ("trigger", "order"):
+    if name not in defined:
+      raise Refused("the rule file defines no %s()" % name)
+  fixed = defined & PROGRAM_PARTS
+  if fixed:
+    raise Refused("the rule file redefines %s; write only trigger() and order() (and helpers of "
+                  "your own)" % ", ".join(sorted(fixed)))
+  calls = {n.func.id for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+  if "quote" not in calls:
+    raise Refused("order() must price the trade now with quote(...), the helper's own figures")
+  for verb, bounds in (("open", ("--min-premium", "--max-collateral")), ("buy", ("--max-cost",))):
+    if '"%s"' % verb in source or "'%s'" % verb in source:
+      for flag in bounds:
+        if flag not in source:
+          raise Refused("order() files `%s` without %s: every order carries the bound "
+                        "from its quote" % (verb, flag))
+  if not any('"%s"' % v in source or "'%s'" % v in source for v in ("open", "buy", "close")):
+    raise Refused("order() returns no `open`, `buy` or `close` argv")
+  for clock in ("tm_hour", "tm_wday", "tm_mday", ".hour", ".weekday(", "strftime("):
+    if clock in source:
+      raise Refused("the rule reads the clock with `%s`, which the agent refuses under this "
+                    "timer: compare timestamps (time.time() against an epoch, or an anchor "
+                    "plus whole periods), as duty.md's schedule does" % clock)
+  for banned, why in (("--limit", "a duty takes the order book or an RFQ at the quote's bound"),
+                      ("--min-price", "a resting order is filed from chat (resting.md)"),
+                      ("--max-price", "a resting order is filed from chat (resting.md)"),
+                      ("derive.py", "call quote(...), never the helper by a path"),
+                      ("quote.py", "call quote(...), never the helper by a path"),
+                      ("python3", "call quote(...), never python3"),
+                      ("bevo.notify", "the program sends the notes; return the line to say"),
+                      ("bevo.status", "the program writes the status; return what trigger() saw"),
+                      ("bevo.done", "the program stops itself"),
+                      ("bevo-wallet", "the program sends the money home itself (--withdraw-on-finish)"),
+                      ("idempotency", "the program adds the key; order() returns the argv without one")):
+    if banned in source:
+      raise Refused("the rule file has `%s`: %s" % (banned, why))
 
 
 def try_trigger(rule, params):
-    """Runs trigger() once against stand-ins: it must answer (True or False, a line to say).
+  """Runs trigger() once against stand-ins: it must answer (True or False, a line to say).
     A rule that cannot run on stand-in figures is left to its first real run."""
-    stand_in = types.SimpleNamespace(read=lambda *a, **k: {}, BevoError=Exception,
-                                     balance=lambda: types.SimpleNamespace(cash_usd=0.0))
-    scope = {"P": dict(params), "S": {}, "time": time, "math": math, "json": json, "bevo": stand_in,
-             "quote": lambda *a: {"spot": 1.0, "error": "a stand-in"}}
-    try:
-        exec(compile(rule, "rule.py", "exec"), scope)
-        answer = scope["trigger"]()
-    except Exception:
-        return
-    if not (isinstance(answer, tuple) and len(answer) == 2 and isinstance(answer[0], bool)
-            and isinstance(answer[1], str) and answer[1].strip()):
-        raise Refused("trigger() answered %r: it returns (True or False, \"what it saw\"), "
-                      "True only at the moment to trade" % (answer,))
+  stand_in = types.SimpleNamespace(read=lambda *a, **k: {}, BevoError=Exception,
+                                   balance=lambda: types.SimpleNamespace(cash_usd=0.0))
+  scope = {"P": dict(params), "S": {}, "time": time, "math": math, "json": json, "bevo": stand_in,
+           "quote": lambda *a: {"spot": 1.0, "error": "a stand-in"}}
+  try:
+    exec(compile(rule, "rule.py", "exec"), scope)
+    answer = scope["trigger"]()
+  except Exception:
+    return
+  if not (isinstance(answer, tuple) and len(answer) == 2 and isinstance(answer[0], bool)
+          and isinstance(answer[1], str) and answer[1].strip()):
+    raise Refused("trigger() answered %r: it returns (True or False, \"what it saw\"), "
+                  "True only at the moment to trade" % (answer,))
 
 
 def setting(text):
-    key, sep, raw = text.partition("=")
-    if not sep or not re.fullmatch(r"[A-Z][A-Z0-9_]*", key):
-        raise Refused("--param takes KEY=VALUE with an UPPER_CASE key, got %r" % text)
-    if key in OWN_SETTINGS:
-        raise Refused("--param %s is set by this script's own flags" % key)
-    try:
-        return key, json.loads(raw)
-    except ValueError:
-        return key, raw
+  key, sep, raw = text.partition("=")
+  if not sep or not re.fullmatch(r"[A-Z][A-Z0-9_]*", key):
+    raise Refused("--param takes KEY=VALUE with an UPPER_CASE key, got %r" % text)
+  if key in OWN_SETTINGS:
+    raise Refused("--param %s is set by this script's own flags" % key)
+  try:
+    return key, json.loads(raw)
+  except ValueError:
+    return key, raw
 
 
 def skill_version():
-    try:
-        head = read(SKILL_MD).split("---")[1]
-    except (OSError, IndexError):
-        raise Refused("SKILL.md could not be read for its version; reinstall the skill")
-    found = re.search(r"^version:\s*(\S+)", head, re.M)
-    if not found:
-        raise Refused("SKILL.md has no version line; reinstall the skill")
-    return found.group(1)
+  try:
+    head = read(SKILL_MD).split("---")[1]
+  except (OSError, IndexError):
+    raise Refused("SKILL.md could not be read for its version; reinstall the skill")
+  found = re.search(r"^version:\s*(\S+)", head, re.M)
+  if not found:
+    raise Refused("SKILL.md has no version line; reinstall the skill")
+  return found.group(1)
 
 
 def build(a):
-    name = a.name.strip()
-    if not name or len(name) > NAME_MAX:
-        raise Refused("--name is the duty's title: 1 to %d characters, what it does and when "
-                      "(got %d)" % (NAME_MAX, len(name)))
-    for flag, text in (("--name", name), ("--spec", a.spec)):
-        if re.search(r"(^|\s),\d{3}\b", text):
-            raise Refused("%s reads %r: the shell ate a $ figure. Put --name and --spec in "
-                          "single quotes" % (flag, text))
-    rolls = None
-    if a.preset == "put-income":
-        a.times = 1
-        rolls = 1
-    elif a.times is None:
-        a.times = 1
-    if a.need <= 0 or a.set_aside <= 0 or a.times < 1:
-        raise Refused("--need and --set-aside are dollars above 0, --times at least 1")
-    if a.need > a.set_aside:
-        raise Refused("one trade needs $%g, more than the $%g set aside: ask the owner for a "
-                      "bigger total or a smaller trade" % (a.need, a.set_aside))
-    if not (a.wallet_label or "").strip():
-        raise Refused("--wallet-label is needed: the label `bevo-wallet create` gave its own wallet")
-    if a.set_aside < MIN_VENUE_DEPOSIT:
-        raise Refused("a duty that trades needs at least $%d set aside, Derive's minimum deposit; "
-                      "for less, trade it in chat instead" % MIN_VENUE_DEPOSIT)
-    if (a.risk or a.roll or a.min_below_pct is not None or a.max_delta is not None
-            or a.min_apr_pct is not None) and a.preset != "put-income":
-        raise Refused("--risk, --roll, --min-below-pct, --max-delta and --min-apr-pct go with "
-                      "--preset put-income only")
-    if a.preset == "put-income" and a.risk not in STRATEGIES:
-        raise Refused("--preset put-income needs --risk conservative or aggressive: the version the owner "
-                      "chose, which their own numbers change")
-    if a.preset:
-        if a.every != 300:
-            raise Refused("--preset %s runs every 300 seconds: leave out --every" % a.preset)
-        rule, a.withdraw_on_finish = PRESETS[a.preset], True
-    else:
-        try:
-            rule = read(os.path.expanduser(a.rule))
-        except OSError as exc:
-            raise Refused("the rule file could not be read: %s" % exc)
-    check_rule(rule)
-    if a.max_loss is not None and not 0 < a.max_loss <= a.set_aside:
-        raise Refused("--max-loss is dollars above 0 and at most the $%g set aside" % a.set_aside)
-    end_at = None
-    if a.end_at:
-        try:
-            end_at = int(datetime.datetime.strptime(a.end_at, "%Y-%m-%d").replace(
-                tzinfo=datetime.timezone.utc).timestamp())
-        except ValueError:
-            raise Refused("--end-at is a date, YYYY-MM-DD, got %r" % a.end_at)
-        if end_at <= time.time():
-            raise Refused("--end-at %s has already passed" % a.end_at)
+  name = a.name.strip()
+  if not name or len(name) > NAME_MAX:
+    raise Refused("--name is the duty's title: 1 to %d characters, what it does and when "
+                  "(got %d)" % (NAME_MAX, len(name)))
+  for flag, text in (("--name", name), ("--spec", a.spec)):
+    if re.search(r"(^|\s),\d{3}\b", text):
+      raise Refused("%s reads %r: the shell ate a $ figure. Put --name and --spec in "
+                    "single quotes" % (flag, text))
+  rolls = None
+  if a.preset == "put-income":
+    a.times = 1
+    rolls = 1
+  elif a.times is None:
+    a.times = 1
+  if a.need <= 0 or a.set_aside <= 0 or a.times < 1:
+    raise Refused("--need and --set-aside are dollars above 0, --times at least 1")
+  if a.need > a.set_aside:
+    raise Refused("one trade needs $%g, more than the $%g set aside: ask the owner for a "
+                  "bigger total or a smaller trade" % (a.need, a.set_aside))
+  if not (a.wallet_label or "").strip():
+    raise Refused("--wallet-label is needed: the label `bevo-wallet create` gave its own wallet")
+  if a.set_aside < MIN_VENUE_DEPOSIT:
+    raise Refused("a duty that trades needs at least $%d set aside, Derive's minimum deposit; "
+                  "for less, trade it in chat instead" % MIN_VENUE_DEPOSIT)
+  if (a.risk or a.roll or a.min_below_pct is not None or a.max_delta is not None
+          or a.min_apr_pct is not None) and a.preset != "put-income":
+    raise Refused("--risk, --roll, --min-below-pct, --max-delta and --min-apr-pct go with "
+                  "--preset put-income only")
+  if a.preset == "put-income" and a.risk not in STRATEGIES:
+    raise Refused("--preset put-income needs --risk conservative or aggressive: the version the owner "
+                  "chose, which their own numbers change")
+  if a.preset:
+    if a.every != 300:
+      raise Refused("--preset %s runs every 300 seconds: leave out --every" % a.preset)
+    rule, a.withdraw_on_finish = PRESETS[a.preset], True
+  else:
+    try:
+      rule = read(os.path.expanduser(a.rule))
+    except OSError as exc:
+      raise Refused("the rule file could not be read: %s" % exc)
+  check_rule(rule)
+  if a.max_loss is not None and not 0 < a.max_loss <= a.set_aside:
+    raise Refused("--max-loss is dollars above 0 and at most the $%g set aside" % a.set_aside)
+  end_at = None
+  if a.end_at:
+    try:
+      end_at = int(datetime.datetime.strptime(a.end_at, "%Y-%m-%d").replace(
+          tzinfo=datetime.timezone.utc).timestamp())
+    except ValueError:
+      raise Refused("--end-at is a date, YYYY-MM-DD, got %r" % a.end_at)
+    if end_at <= time.time():
+      raise Refused("--end-at %s has already passed" % a.end_at)
 
-    extra = dict(setting(p) for p in a.param)
-    pinned = {}
-    if a.preset == "put-income":
-        if not a.end_at or a.max_loss is None:
-            raise Refused("--preset put-income needs --end-at and --max-loss: the owner's end date and "
-                          "loss limit (duty.md offers 13 weeks and the version's share of the amount set aside)")
-        if str(extra.get("UNDERLYING") or "").strip().upper() not in ("ETH", "BTC"):
-            raise Refused("--preset put-income needs --param UNDERLYING=ETH (or BTC): the asset it "
-                          "sells puts on")
-        extra["UNDERLYING"] = str(extra["UNDERLYING"]).strip().upper()
-        try:
-            chosen = put_income_rule(a.risk, a.min_below_pct, a.max_delta, a.min_apr_pct, a.roll)
-        except ValueError as exc:
-            raise Refused(str(exc))
-        period = ROLL_PERIODS[chosen["roll"]]["period_days"] * 86400
-        rolls = max(1, math.ceil((end_at - time.time()) / period))
-        pinned = {"STRATEGY": "put-income", "RISK": chosen["risk"], "ROLL": chosen["roll"], "MIN_BELOW_PCT": chosen["min_below_pct"],
-                  "MAX_DELTA": chosen["max_delta"], "MIN_APR_PCT": chosen["min_apr_pct"],
-                  "REPORTS_OWN_POSITIONS": True, "SKILL_VERSION": skill_version()}
-    try_trigger(rule, {**pinned, **extra})
+  extra = dict(setting(p) for p in a.param)
+  pinned = {}
+  if a.preset == "put-income":
+    if not a.end_at or a.max_loss is None:
+      raise Refused("--preset put-income needs --end-at and --max-loss: the owner's end date and "
+                    "loss limit (duty.md offers 13 weeks and the version's share of the amount set aside)")
+    if str(extra.get("UNDERLYING") or "").strip().upper() not in ("ETH", "BTC"):
+      raise Refused("--preset put-income needs --param UNDERLYING=ETH (or BTC): the asset it "
+                    "sells puts on")
+    extra["UNDERLYING"] = str(extra["UNDERLYING"]).strip().upper()
+    try:
+      chosen = put_income_rule(a.risk, a.min_below_pct, a.max_delta, a.min_apr_pct, a.roll)
+    except ValueError as exc:
+      raise Refused(str(exc))
+    period = ROLL_PERIODS[chosen["roll"]]["period_days"] * 86400
+    rolls = max(1, math.ceil((end_at - time.time()) / period))
+    pinned = {"STRATEGY": "put-income", "RISK": chosen["risk"], "ROLL": chosen["roll"], "MIN_BELOW_PCT": chosen["min_below_pct"],
+              "MAX_DELTA": chosen["max_delta"], "MIN_APR_PCT": chosen["min_apr_pct"],
+              "REPORTS_OWN_POSITIONS": True, "SKILL_VERSION": skill_version()}
+  try_trigger(rule, {**pinned, **extra})
 
-    program = read(PROGRAM)
-    if len(RULE.findall(program)) != 1:
-        raise Refused("duty_program.py has lost its rule marks; reinstall the skill")
-    code = RULE.sub(lambda _: "# the rule\n" + rule.strip("\n") + "\n", program)
-    if a.preset == "put-income":
-        code = swap(code, 'TIMES = int(P.get("TIMES", 1))', "TIMES = 0")
-        code = swap(code, 'ROLLS = int(P.get("ROLLS") or 0)', 'ROLLS = int(P["ROLLS"])')
-    else:
-        code = swap(code, 'ROLLS = int(P.get("ROLLS") or 0)', "ROLLS = 0")
-    compile(code, "duty.py", "exec")
+  program = read(PROGRAM)
+  if len(RULE.findall(program)) != 1:
+    raise Refused("duty_program.py has lost its rule marks; reinstall the skill")
+  code = RULE.sub(lambda _: "# the rule\n" + rule.strip("\n") + "\n", program)
+  if a.preset == "put-income":
+    code = swap(code, 'TIMES = int(P.get("TIMES", 1))', "TIMES = 0")
+    code = swap(code, 'ROLLS = int(P.get("ROLLS") or 0)', 'ROLLS = int(P["ROLLS"])')
+  else:
+    code = swap(code, 'ROLLS = int(P.get("ROLLS") or 0)', "ROLLS = 0")
+  compile(code, "duty.py", "exec")
 
-    # Letters only: the agent refuses a name carrying a figure that is one of its settings.
-    slug = a.slug or re.sub(r"[^a-z]+", "-", name.lower()).strip("-")[:60] or "derive-duty"
-    if not re.fullmatch(r"[a-z][a-z-]{1,63}", slug):
-        raise Refused("--slug is lower-case letters and dashes, no figures")
-    out_dir = os.path.expanduser(a.out or os.path.join("~", "duties", slug))
-    os.makedirs(out_dir, exist_ok=True)
-    path = os.path.join(out_dir, "duty.py")
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(code)
+  # Letters only: the agent refuses a name carrying a figure that is one of its settings.
+  slug = a.slug or re.sub(r"[^a-z]+", "-", name.lower()).strip("-")[:60] or "derive-duty"
+  if not re.fullmatch(r"[a-z][a-z-]{1,63}", slug):
+    raise Refused("--slug is lower-case letters and dashes, no figures")
+  out_dir = os.path.expanduser(a.out or os.path.join("~", "duties", slug))
+  os.makedirs(out_dir, exist_ok=True)
+  path = os.path.join(out_dir, "duty.py")
+  with open(path, "w", encoding="utf-8") as f:
+    f.write(code)
 
-    params = {"NAME": name, "ALLOCATION_USD": a.set_aside,
-              "NEED_USD": a.need, "DERIVE_PY": DERIVE_PY,
-              "WALLET_LABEL": a.wallet_label}
-    params["ROLLS" if rolls else "TIMES"] = rolls or a.times
-    if end_at:
-        params["END_AT"] = end_at
-    if a.max_loss is not None:
-        params["MAX_LOSS_USD"] = a.max_loss
-    if a.withdraw_on_finish:
-        params["WITHDRAW_ON_FINISH"] = True
-    params.update(pinned)
-    params.update(extra)
-    timer = {"kind": "timer", "intervalSeconds": a.every}
-    if a.times == 1 and not rolls:
-        timer["untilDone"] = True
-    payload = {
-        "name": slug,
-        "spec": a.spec,
-        "title": "{NAME}",
-        "movesFunds": True,
-        "triggers": [timer],
-        "spendBasis": {"perTrade": "NEED_USD", "times": "ROLLS" if rolls else "TIMES"},
+  params = {"NAME": name, "ALLOCATION_USD": a.set_aside,
+            "NEED_USD": a.need, "DERIVE_PY": DERIVE_PY,
+            "WALLET_LABEL": a.wallet_label}
+  params["ROLLS" if rolls else "TIMES"] = rolls or a.times
+  if end_at:
+    params["END_AT"] = end_at
+  if a.max_loss is not None:
+    params["MAX_LOSS_USD"] = a.max_loss
+  if a.withdraw_on_finish:
+    params["WITHDRAW_ON_FINISH"] = True
+  params.update(pinned)
+  params.update(extra)
+  timer = {"kind": "timer", "intervalSeconds": a.every}
+  if a.times == 1 and not rolls:
+    timer["untilDone"] = True
+  payload = {
+      "name": slug,
+      "spec": a.spec,
+      "title": "{NAME}",
+      "movesFunds": True,
+      "triggers": [timer],
+      "spendBasis": {"perTrade": "NEED_USD", "times": "ROLLS" if rolls else "TIMES"},
         # Both as JSON text: that is the type the duty_create tool declares for them.
-        "statusTemplate": json.dumps(STATUS, ensure_ascii=False),
-        "params": json.dumps(params, ensure_ascii=False),
-        "codePath": os.path.relpath(os.path.realpath(path), os.path.realpath(os.path.expanduser("~"))),
-        "walletId": a.wallet_label,
-        "fundUsdc": with_bridge(a.set_aside),
-    }
-    then = ("one funding card for $%d moves it to the duty's wallet; the duty deposits it on "
-            "Derive itself and says when it is ready" % payload["fundUsdc"])
-    return {"duty_create": payload, "saved": path, "say": then,
-            "next": "pass `duty_create` to the duty_create tool exactly as printed, in one call: every "
-                    "field as it is, codePath and params included. The program is written and tested: "
-                    "never send `brief` (that asks the agent's coder for a different one), never send "
-                    "`code`, never retype or leave out a field"}
+      "statusTemplate": json.dumps(STATUS, ensure_ascii=False),
+      "params": json.dumps(params, ensure_ascii=False),
+      "codePath": os.path.relpath(os.path.realpath(path), os.path.realpath(os.path.expanduser("~"))),
+      "walletId": a.wallet_label,
+      "fundUsdc": with_bridge(a.set_aside),
+  }
+  then = ("one funding card for $%d moves it to the duty's wallet; the duty deposits it on "
+          "Derive itself and says when it is ready" % payload["fundUsdc"])
+  return {"duty_create": payload, "saved": path, "say": then,
+          "next": "pass `duty_create` to the duty_create tool exactly as printed, in one call: every "
+                  "field as it is, codePath and params included. The program is written and tested: "
+                  "never send `brief` (that asks the agent's coder for a different one), never send "
+                  "`code`, never retype or leave out a field"}
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--name", required=True, help="its title, at most %d characters" % NAME_MAX)
-    p.add_argument("--spec", required=True, help="the owner's ask, in their words")
-    p.add_argument("--wallet", default="own", choices=("own",),
-                   help="always its own wallet; accepted for older callers")
-    p.add_argument("--wallet-label", required=True,
-                   help="the label given to `bevo-wallet create` for its own wallet")
-    p.add_argument("--set-aside", required=True, type=float, help="dollars the owner set aside in total")
-    p.add_argument("--need", required=True, type=float, help="dollars one trade needs")
-    p.add_argument("--times", type=int, default=None,
-                   help="how many trades, then it stops (1); ignored by put-income, which stops on --end-at")
-    p.add_argument("--venue", default="derive", choices=("derive",), help=argparse.SUPPRESS)
-    p.add_argument("--every", type=int, default=300, choices=(60, 300),
-                   help="seconds between runs: 60 for a set time, 300 for a price or a schedule")
-    how = p.add_mutually_exclusive_group(required=True)
-    how.add_argument("--rule", help="the .py file with this duty's trigger() and order()")
-    how.add_argument("--preset", choices=sorted(PRESETS),
-                     help="a rule this script holds: put-income (duty.md)")
-    p.add_argument("--risk", choices=sorted(STRATEGIES),
-                   help="put-income: the version, conservative or aggressive")
-    p.add_argument("--roll", choices=sorted(ROLL_PERIODS), default=None,
-                   help="put-income: the owner's own roll, daily, weekly or monthly (weekly when left out)")
-    p.add_argument("--min-below-pct", type=float, default=None,
-                   help="put-income: the owner's own least distance below the price, in %% (%g to %g)"
-                        % OWN_LIMITS["min_below_pct"][:2])
-    p.add_argument("--max-delta", type=float, default=None,
-                   help="put-income: the owner's own delta cap (%g to %g)" % OWN_LIMITS["max_delta"][:2])
-    p.add_argument("--min-apr-pct", type=float, default=None,
-                   help="put-income: the owner's own yearly floor, in %% (%g to %g)" % OWN_LIMITS["min_apr_pct"][:2])
-    p.add_argument("--param", action="append", default=[], metavar="KEY=VALUE",
-                   help="one of the rule's figures, read from P in the rule; repeat it")
-    p.add_argument("--end-at", help="YYYY-MM-DD: no new trade from that day (00:00 UTC) on")
-    p.add_argument("--max-loss", type=float,
-                   help="dollars: no new trade once this much of the amount set aside is gone")
-    p.add_argument("--withdraw-on-finish", action="store_true",
-                   help="at the end, let what it holds settle, then send everything back to "
-                        "the AI Wallet (always on with --preset put-income)")
-    p.add_argument("--slug", help="its name; made from --name when left out")
-    p.add_argument("--out", help="where to save duty.py; ~/duties/<slug> when left out")
-    a = p.parse_args(argv)
-    try:
-        print(json.dumps(build(a), indent=2, ensure_ascii=False))
-    except Refused as exc:
-        print("error: %s" % exc, file=sys.stderr)
-        return 2
-    return 0
+  p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+  p.add_argument("--name", required=True, help="its title, at most %d characters" % NAME_MAX)
+  p.add_argument("--spec", required=True, help="the owner's ask, in their words")
+  p.add_argument("--wallet", default="own", choices=("own",),
+                 help="always its own wallet; accepted for older callers")
+  p.add_argument("--wallet-label", required=True,
+                 help="the label given to `bevo-wallet create` for its own wallet")
+  p.add_argument("--set-aside", required=True, type=float, help="dollars the owner set aside in total")
+  p.add_argument("--need", required=True, type=float, help="dollars one trade needs")
+  p.add_argument("--times", type=int, default=None,
+                 help="how many trades, then it stops (1); ignored by put-income, which stops on --end-at")
+  p.add_argument("--venue", default="derive", choices=("derive",), help=argparse.SUPPRESS)
+  p.add_argument("--every", type=int, default=300, choices=(60, 300),
+                 help="seconds between runs: 60 for a set time, 300 for a price or a schedule")
+  how = p.add_mutually_exclusive_group(required=True)
+  how.add_argument("--rule", help="the .py file with this duty's trigger() and order()")
+  how.add_argument("--preset", choices=sorted(PRESETS),
+                   help="a rule this script holds: put-income (duty.md)")
+  p.add_argument("--risk", choices=sorted(STRATEGIES),
+                 help="put-income: the version, conservative or aggressive")
+  p.add_argument("--roll", choices=sorted(ROLL_PERIODS), default=None,
+                 help="put-income: the owner's own roll, daily, weekly or monthly (weekly when left out)")
+  p.add_argument("--min-below-pct", type=float, default=None,
+                 help="put-income: the owner's own least distance below the price, in %% (%g to %g)"
+                      % OWN_LIMITS["min_below_pct"][:2])
+  p.add_argument("--max-delta", type=float, default=None,
+                 help="put-income: the owner's own delta cap (%g to %g)" % OWN_LIMITS["max_delta"][:2])
+  p.add_argument("--min-apr-pct", type=float, default=None,
+                 help="put-income: the owner's own yearly floor, in %% (%g to %g)" % OWN_LIMITS["min_apr_pct"][:2])
+  p.add_argument("--param", action="append", default=[], metavar="KEY=VALUE",
+                 help="one of the rule's figures, read from P in the rule; repeat it")
+  p.add_argument("--end-at", help="YYYY-MM-DD: no new trade from that day (00:00 UTC) on")
+  p.add_argument("--max-loss", type=float,
+                 help="dollars: no new trade once this much of the amount set aside is gone")
+  p.add_argument("--withdraw-on-finish", action="store_true",
+                 help="at the end, let what it holds settle, then send everything back to "
+                      "the AI Wallet (always on with --preset put-income)")
+  p.add_argument("--slug", help="its name; made from --name when left out")
+  p.add_argument("--out", help="where to save duty.py; ~/duties/<slug> when left out")
+  a = p.parse_args(argv)
+  try:
+    print(json.dumps(build(a), indent=2, ensure_ascii=False))
+  except Refused as exc:
+    print("error: %s" % exc, file=sys.stderr)
+    return 2
+  return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+  sys.exit(main())

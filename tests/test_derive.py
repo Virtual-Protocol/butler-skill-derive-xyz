@@ -67,164 +67,164 @@ APPROVAL_VECTOR = ("0xf88201abf4d0ce2648ce36c736dc9c08e57dffeea1ec187426d98643d0
 
 
 class Vectors(unittest.TestCase):
-    def test_action_data_digest_and_signature_match_viem(self):
-        A = "0x4bb4c3cdc7562f08e9910a0c7d8bb7e108861eb4"
-        legs = lambda d: [{"instrument_name": PUT, "asset": A, "sub_id": "123", "price": "12.3", "amount": "0.1",
-                           "direction": d}]
-        signer = fake_vault.address_of(VECTOR_KEY)
-        built = {
-            "order": derive.encode_trade(A, "39614081257132168796771975168", "12.5", "0.1", "11.587", 12345, False),
-            "order_bid": derive.encode_trade(A, "7", "0.3", "2", "1.000001", 99, True),
-            "transfer_existing": derive.encode_transfer(222, 0, USDC, "12.34", "0.00"),
-            "transfer_new": derive.encode_transfer(0, 3, USDC, "5.01", "1.00"),
-            "withdraw": derive.encode_withdrawal(USDC, "1", VECTOR_OWNER, "25.5", 6),
-            "rfq": derive.encode_rfq_execute("sell", "1.234567", legs("buy")),
-            "rfq_buy": derive.encode_rfq_execute("buy", "2", legs("sell")),
-            "session_key": venue.abi_session_key_data(signer, 1771776000, [6, 10, 12, 13]),
-        }
-        for name, (module, data, digest, signature) in VECTORS.items():
-            self.assertEqual(built[name], data, name)
-            owner_signs = name in ("withdraw", "session_key")
-            typed = venue.derive_action(0 if name == "session_key" else 12345, "1764000000000123456",
-                                        venue.DERIVE_SET_SESSION_KEY_MODULE if module == "session"
-                                        else derive.MODULES[module], data, 1764000300, VECTOR_OWNER,
-                                        VECTOR_OWNER if owner_signs else signer)
-            got = venue.derive_action_digest(typed)
-            self.assertEqual("0x" + got.hex(), digest, name)
-            self.assertEqual(fake_vault.sign_digest(VECTOR_KEY, got), signature, name)
-            self.assertEqual(venue.recover_address(got, signature), signer, name)
+  def test_action_data_digest_and_signature_match_viem(self):
+    A = "0x4bb4c3cdc7562f08e9910a0c7d8bb7e108861eb4"
+    legs = lambda d: [{"instrument_name": PUT, "asset": A, "sub_id": "123", "price": "12.3", "amount": "0.1",
+                       "direction": d}]
+    signer = fake_vault.address_of(VECTOR_KEY)
+    built = {
+        "order": derive.encode_trade(A, "39614081257132168796771975168", "12.5", "0.1", "11.587", 12345, False),
+        "order_bid": derive.encode_trade(A, "7", "0.3", "2", "1.000001", 99, True),
+        "transfer_existing": derive.encode_transfer(222, 0, USDC, "12.34", "0.00"),
+        "transfer_new": derive.encode_transfer(0, 3, USDC, "5.01", "1.00"),
+        "withdraw": derive.encode_withdrawal(USDC, "1", VECTOR_OWNER, "25.5", 6),
+        "rfq": derive.encode_rfq_execute("sell", "1.234567", legs("buy")),
+        "rfq_buy": derive.encode_rfq_execute("buy", "2", legs("sell")),
+        "session_key": venue.abi_session_key_data(signer, 1771776000, [6, 10, 12, 13]),
+    }
+    for name, (module, data, digest, signature) in VECTORS.items():
+      self.assertEqual(built[name], data, name)
+      owner_signs = name in ("withdraw", "session_key")
+      typed = venue.derive_action(0 if name == "session_key" else 12345, "1764000000000123456",
+                                  venue.DERIVE_SET_SESSION_KEY_MODULE if module == "session"
+                                  else derive.MODULES[module], data, 1764000300, VECTOR_OWNER,
+                                  VECTOR_OWNER if owner_signs else signer)
+      got = venue.derive_action_digest(typed)
+      self.assertEqual("0x" + got.hex(), digest, name)
+      self.assertEqual(fake_vault.sign_digest(VECTOR_KEY, got), signature, name)
+      self.assertEqual(venue.recover_address(got, signature), signer, name)
 
-    def test_approval_digest_and_signature_match_viem_and_recover(self):
-        digest, signature = APPROVAL_VECTOR
-        typed = venue.approval_typed(APPROVAL_ROWS, "ot:derive:1:open", venue.details_hash(APPROVAL_ROWS, {"a": 1}),
-                                     1764000300)
-        got = venue.approval_digest(typed)
-        self.assertEqual("0x" + got.hex(), digest)
-        self.assertEqual(fake_vault.sign_digest(OWNER_KEY, got), signature)
-        self.assertEqual(venue.recover_address(got, signature), OWNER)
-        typed["message"]["summary"] = "Sell 1 ETH-20261225-3000-P (opens a put)"
-        self.assertNotEqual(venue.recover_address(venue.approval_digest(typed), signature), OWNER)
-        self.assertIsNone(venue.recover_address(got, "0x1234"))
+  def test_approval_digest_and_signature_match_viem_and_recover(self):
+    digest, signature = APPROVAL_VECTOR
+    typed = venue.approval_typed(APPROVAL_ROWS, "ot:derive:1:open", venue.details_hash(APPROVAL_ROWS, {"a": 1}),
+                                 1764000300)
+    got = venue.approval_digest(typed)
+    self.assertEqual("0x" + got.hex(), digest)
+    self.assertEqual(fake_vault.sign_digest(OWNER_KEY, got), signature)
+    self.assertEqual(venue.recover_address(got, signature), OWNER)
+    typed["message"]["summary"] = "Sell 1 ETH-20261225-3000-P (opens a put)"
+    self.assertNotEqual(venue.recover_address(venue.approval_digest(typed), signature), OWNER)
+    self.assertIsNone(venue.recover_address(got, "0x1234"))
 
-    def test_decimals_are_signed_exactly_or_refused(self):
-        self.assertEqual(derive.format_units(derive.to_e18("12.50", "x")), "12.5")
-        self.assertEqual(derive.format_units(derive.to_e18("100", "x")), "100")
-        self.assertEqual(derive.format_units(-derive.to_e18("0.1", "x")), "-0.1")
-        with self.assertRaises(ValueError):
-            derive.to_e18("0.0000000000001", "x")
-        with self.assertRaises(ValueError):
-            derive.encode_transfer(1, 3, USDC, "5", "0")
+  def test_decimals_are_signed_exactly_or_refused(self):
+    self.assertEqual(derive.format_units(derive.to_e18("12.50", "x")), "12.5")
+    self.assertEqual(derive.format_units(derive.to_e18("100", "x")), "100")
+    self.assertEqual(derive.format_units(-derive.to_e18("0.1", "x")), "-0.1")
+    with self.assertRaises(ValueError):
+      derive.to_e18("0.0000000000001", "x")
+    with self.assertRaises(ValueError):
+      derive.encode_transfer(1, 3, USDC, "5", "0")
 
 
 class Pricing(unittest.TestCase):
-    """Each figure is what bevo-server's optionsExecution.ts/deriveRfq.ts return for the same inputs."""
+  """Each figure is what bevo-server's optionsExecution.ts/deriveRfq.ts return for the same inputs."""
 
-    INST = {"base_fee": "0.5", "taker_fee_rate": "0.0003", "mark_price_fee_rate_cap": "0.125", "tick_size": "0.1"}
+  INST = {"base_fee": "0.5", "taker_fee_rate": "0.0003", "mark_price_fee_rate_cap": "0.125", "tick_size": "0.1"}
 
-    def tearDown(self):
-        derive.PLATFORM_FEE_RATE = 0.0
+  def tearDown(self):
+    derive.PLATFORM_FEE_RATE = 0.0
 
-    def test_fees_ticks_and_max_fee(self):
-        ceiling = derive.fee_ceiling_usd(self.INST, 3012.34, 41.27, 0.3)
-        self.assertAlmostEqual(derive.taker_fee_usd(self.INST, 3012.34, 0.3, 41.27), 0.7711106, places=9)
-        self.assertAlmostEqual(ceiling, 0.786532812, places=9)
-        sell = derive.ceil_to_tick((10 + ceiling) / 0.3, "0.1")
-        self.assertEqual(sell, "36.0")
-        self.assertEqual(derive.floor_to_tick((15 - ceiling) / 0.3, "0.1"), "47.3")
-        self.assertEqual(derive.signed_max_fee_per_unit(self.INST, 3012.34, 36.0, 0.3, ceiling / 0.3), "6.425922")
-        self.assertEqual(derive.signed_max_fee_per_unit(self.INST, 2500, 5, 0.1, 0.2), "14.375000")
-        self.assertEqual([derive.ceil_to_tick(12.3400001, "0.1"), derive.ceil_to_tick(12.3, "0.1"),
-                          derive.floor_to_tick(12.39, "0.1"), derive.floor_to_tick(12.4, "0.05"),
-                          derive.ceil_to_tick(0.00051, "0.0001")], ["12.4", "12.3", "12.3", "12.40", "0.0006"])
+  def test_fees_ticks_and_max_fee(self):
+    ceiling = derive.fee_ceiling_usd(self.INST, 3012.34, 41.27, 0.3)
+    self.assertAlmostEqual(derive.taker_fee_usd(self.INST, 3012.34, 0.3, 41.27), 0.7711106, places=9)
+    self.assertAlmostEqual(ceiling, 0.786532812, places=9)
+    sell = derive.ceil_to_tick((10 + ceiling) / 0.3, "0.1")
+    self.assertEqual(sell, "36.0")
+    self.assertEqual(derive.floor_to_tick((15 - ceiling) / 0.3, "0.1"), "47.3")
+    self.assertEqual(derive.signed_max_fee_per_unit(self.INST, 3012.34, 36.0, 0.3, ceiling / 0.3), "6.425922")
+    self.assertEqual(derive.signed_max_fee_per_unit(self.INST, 2500, 5, 0.1, 0.2), "14.375000")
+    self.assertEqual([derive.ceil_to_tick(12.3400001, "0.1"), derive.ceil_to_tick(12.3, "0.1"),
+                      derive.floor_to_tick(12.39, "0.1"), derive.floor_to_tick(12.4, "0.05"),
+                      derive.ceil_to_tick(0.00051, "0.0001")], ["12.4", "12.3", "12.3", "12.40", "0.0006"])
 
-    def test_platform_fee_is_off_by_default_and_matches_the_server_when_set(self):
-        ticker = {"a": "42.1", "b": "40.3"}
-        self.assertEqual(derive.order_platform_fee("buy", 45, 0.3, ticker), 0)
-        derive.PLATFORM_FEE_RATE = 0.005
-        self.assertEqual([derive.platform_fee_usd(77.6), derive.order_platform_fee("buy", 45, 0.3, ticker),
-                          derive.order_platform_fee("sell", 38, 0.3, ticker), derive.order_platform_fee("sell", 38, 0.3, {})],
-                         [0.388, 0.06315, 0.06045, 0.057])
-        derive.PLATFORM_FEE_RATE = 5
-        self.assertEqual(derive.platform_fee_usd(100), 0)
+  def test_platform_fee_is_off_by_default_and_matches_the_server_when_set(self):
+    ticker = {"a": "42.1", "b": "40.3"}
+    self.assertEqual(derive.order_platform_fee("buy", 45, 0.3, ticker), 0)
+    derive.PLATFORM_FEE_RATE = 0.005
+    self.assertEqual([derive.platform_fee_usd(77.6), derive.order_platform_fee("buy", 45, 0.3, ticker),
+                      derive.order_platform_fee("sell", 38, 0.3, ticker), derive.order_platform_fee("sell", 38, 0.3, {})],
+                     [0.388, 0.06315, 0.06045, 0.057])
+    derive.PLATFORM_FEE_RATE = 5
+    self.assertEqual(derive.platform_fee_usd(100), 0)
 
-    def test_an_rfq_quote_is_held_to_the_bound_fee_included(self):
-        answer = lambda price, fee, sugg: {"best_quote": {"status": "open", "direction": "buy", "quote_id": "q", "legs": [
-            {"instrument_name": "ETH-X", "price": price, "amount": "0.3", "direction": "buy"}]},
-            "estimated_fee": fee, "suggested_max_fee": sugg}
-        ok, _ = derive.quote_in_bound(answer("40", "1.1", "5"), "sell", 0.3, "ETH-X", 10, 2)
-        self.assertEqual(ok["max_fee"], "2.000000")
-        none, why = derive.quote_in_bound(answer("36", "1.1", "0"), "sell", 0.3, "ETH-X", 10, 2)
-        self.assertIsNone(none)
-        self.assertEqual(why, "the best quote pays $9.70 after fees, under the approved $10.00")
+  def test_an_rfq_quote_is_held_to_the_bound_fee_included(self):
+    answer = lambda price, fee, sugg: {"best_quote": {"status": "open", "direction": "buy", "quote_id": "q", "legs": [
+        {"instrument_name": "ETH-X", "price": price, "amount": "0.3", "direction": "buy"}]},
+        "estimated_fee": fee, "suggested_max_fee": sugg}
+    ok, _ = derive.quote_in_bound(answer("40", "1.1", "5"), "sell", 0.3, "ETH-X", 10, 2)
+    self.assertEqual(ok["max_fee"], "2.000000")
+    none, why = derive.quote_in_bound(answer("36", "1.1", "0"), "sell", 0.3, "ETH-X", 10, 2)
+    self.assertIsNone(none)
+    self.assertEqual(why, "the best quote pays $9.70 after fees, under the approved $10.00")
 
 
 class ApprovalCard(unittest.TestCase):
-    """What bevo-server files as a skill's own action (docs/butler-sign.md), and nothing else."""
+  """What bevo-server files as a skill's own action (docs/butler-sign.md), and nothing else."""
 
-    ROWS = [("Action", "Sell 0.1 ETH"), ("Venue", "Derive"), ("Platform fee", "$0.00 (Virtuals)")]
+  ROWS = [("Action", "Sell 0.1 ETH"), ("Venue", "Derive"), ("Platform fee", "$0.00 (Virtuals)")]
 
-    def typed(self, rows):
-        return venue.approval_typed(rows, "k:1", "0x" + "00" * 32, 1764000300)
+  def typed(self, rows):
+    return venue.approval_typed(rows, "k:1", "0x" + "00" * 32, 1764000300)
 
-    def test_a_good_card_is_the_servers_shape(self):
-        typed = self.typed(self.ROWS)
-        self.assertEqual(typed["domain"], {"name": "derive.xyz", "version": "1", "chainId": 8453,
-                                           "verifyingContract": "0x" + "0" * 32 + "64657269"})
-        self.assertEqual(typed["primaryType"], "VenueAction")
-        fields = typed["types"]["VenueAction"]
-        self.assertEqual([f["name"] for f in fields],
-                         ["summary", "venue", "platformFee", "key", "detailsHash", "deadline"])
-        self.assertEqual([f["type"] for f in fields][-3:], ["string", "bytes32", "uint64"])
-        self.assertEqual(typed["message"]["summary"], "Sell 0.1 ETH")
-        self.assertEqual((typed["message"]["platformFee"], typed["message"]["deadline"]), ("$0.00 (Virtuals)", "1764000300"))
-        self.assertNotRegex(typed["message"]["summary"].lower(), "butler|bevo|virtuals")
-        most = self.typed([("Action", "x")] + [("Row %s" % chr(65 + i), "x") for i in range(7)])
-        self.assertLessEqual(len(most["types"]["VenueAction"]), 12)
+  def test_a_good_card_is_the_servers_shape(self):
+    typed = self.typed(self.ROWS)
+    self.assertEqual(typed["domain"], {"name": "derive.xyz", "version": "1", "chainId": 8453,
+                                       "verifyingContract": "0x" + "0" * 32 + "64657269"})
+    self.assertEqual(typed["primaryType"], "VenueAction")
+    fields = typed["types"]["VenueAction"]
+    self.assertEqual([f["name"] for f in fields],
+                     ["summary", "venue", "platformFee", "key", "detailsHash", "deadline"])
+    self.assertEqual([f["type"] for f in fields][-3:], ["string", "bytes32", "uint64"])
+    self.assertEqual(typed["message"]["summary"], "Sell 0.1 ETH")
+    self.assertEqual((typed["message"]["platformFee"], typed["message"]["deadline"]), ("$0.00 (Virtuals)", "1764000300"))
+    self.assertNotRegex(typed["message"]["summary"].lower(), "butler|bevo|virtuals")
+    most = self.typed([("Action", "x")] + [("Row %s" % chr(65 + i), "x") for i in range(7)])
+    self.assertLessEqual(len(most["types"]["VenueAction"]), 12)
 
-    def test_what_the_server_refuses_is_never_filed(self):
-        bad = [
-            self.ROWS + [("lower", "x")],
-            self.ROWS + [("Venue", "again")],
-            self.ROWS + [("Platform Fee", "same field name")],
-            self.ROWS + [("Key", "a binding field's name")],
-            self.ROWS + [("Long", "x" * 81)],
-            self.ROWS + [("Empty", "")],
-            self.ROWS + [("Line", "a\nb")],
-            self.ROWS + [("L" + "x" * 40, "label too long")],
-            [("Action", "x")],
-            [("Venue", "Derive"), ("Action", "x")],
-            [("Action", "x")] + [("Row %s" % chr(65 + i), "x") for i in range(8)],
-        ]
-        for rows in bad:
-            with self.assertRaises(venue.Refused, msg=rows):
-                self.typed(rows)
+  def test_what_the_server_refuses_is_never_filed(self):
+    bad = [
+        self.ROWS + [("lower", "x")],
+        self.ROWS + [("Venue", "again")],
+        self.ROWS + [("Platform Fee", "same field name")],
+        self.ROWS + [("Key", "a binding field's name")],
+        self.ROWS + [("Long", "x" * 81)],
+        self.ROWS + [("Empty", "")],
+        self.ROWS + [("Line", "a\nb")],
+        self.ROWS + [("L" + "x" * 40, "label too long")],
+        [("Action", "x")],
+        [("Venue", "Derive"), ("Action", "x")],
+        [("Action", "x")] + [("Row %s" % chr(65 + i), "x") for i in range(8)],
+    ]
+    for rows in bad:
+      with self.assertRaises(venue.Refused, msg=rows):
+        self.typed(rows)
 
-    def test_only_the_wallets_signature_over_the_stored_action_in_time(self):
-        rows, payload = [list(r) for r in self.ROWS], {"op": "open", "size": "0.1"}
-        typed = venue.approval_typed(rows, "k:1", venue.details_hash(rows, payload), 2000)
-        state = {"rows": rows, "payload": payload, "typed": typed, "expires_sec": 2000}
-        good = {"signature": fake_vault.sign_digest(OWNER_KEY, venue.approval_digest(typed))}
-        venue.verify_approval(state, OWNER, good, now=1000)
-        cases = [
-            (state, {"signature": fake_vault.sign_digest(OTHER_KEY, venue.approval_digest(typed))}, 1000, "not signed by"),
-            ({**state, "payload": {**payload, "size": "1"}}, good, 1000, "not the one the card showed"),
-            ({**state, "rows": rows[:-1] + [["Platform fee", "$9.00 (Virtuals)"]]}, good, 1000, "not the one the card"),
-            (state, good, 2000, "expired"),
-        ]
-        for st, outcome, now, why in cases:
-            with self.assertRaises(venue.Refused) as raised:
-                venue.verify_approval(st, OWNER, outcome, now=now)
-            self.assertIn(why, str(raised.exception))
+  def test_only_the_wallets_signature_over_the_stored_action_in_time(self):
+    rows, payload = [list(r) for r in self.ROWS], {"op": "open", "size": "0.1"}
+    typed = venue.approval_typed(rows, "k:1", venue.details_hash(rows, payload), 2000)
+    state = {"rows": rows, "payload": payload, "typed": typed, "expires_sec": 2000}
+    good = {"signature": fake_vault.sign_digest(OWNER_KEY, venue.approval_digest(typed))}
+    venue.verify_approval(state, OWNER, good, now=1000)
+    cases = [
+        (state, {"signature": fake_vault.sign_digest(OTHER_KEY, venue.approval_digest(typed))}, 1000, "not signed by"),
+        ({**state, "payload": {**payload, "size": "1"}}, good, 1000, "not the one the card showed"),
+        ({**state, "rows": rows[:-1] + [["Platform fee", "$9.00 (Virtuals)"]]}, good, 1000, "not the one the card"),
+        (state, good, 2000, "expired"),
+    ]
+    for st, outcome, now, why in cases:
+      with self.assertRaises(venue.Refused) as raised:
+        venue.verify_approval(st, OWNER, outcome, now=now)
+      self.assertIn(why, str(raised.exception))
 
 
 # --- the world: acp/bevo-read and Derive, faked ------------------------------------------------
 
 def inst_for(name):
-    underlying = name.split("-")[0]
-    return {"instrument_name": name, "is_active": True, "minimum_amount": "0.01", "amount_step": "0.01",
-            "tick_size": "0.1", "base_fee": "0.5", "taker_fee_rate": "0.0003", "mark_price_fee_rate_cap": "0.125",
-            "base_asset_address": ASSET, "base_asset_sub_id": "123",
-            "risk_universe_id": 3 if underlying == "SOL" else 1}
+  underlying = name.split("-")[0]
+  return {"instrument_name": name, "is_active": True, "minimum_amount": "0.01", "amount_step": "0.01",
+          "tick_size": "0.1", "base_fee": "0.5", "taker_fee_rate": "0.0003", "mark_price_fee_rate_cap": "0.125",
+          "base_asset_address": ASSET, "base_asset_sub_id": "123",
+          "risk_universe_id": 3 if underlying == "SOL" else 1}
 
 
 UNIVERSES = [
@@ -237,174 +237,174 @@ UNIVERSES = [
 
 
 def sub(sid, manager, usdc, positions=(), orders=()):
-    return {"subaccount_id": sid, "manager_id": manager, "risk_universe_id": manager,
-            "collaterals": [{"asset_name": "USDC", "amount": str(usdc)}], "positions": list(positions),
-            "open_orders": list(orders)}
+  return {"subaccount_id": sid, "manager_id": manager, "risk_universe_id": manager,
+          "collaterals": [{"asset_name": "USDC", "amount": str(usdc)}], "positions": list(positions),
+          "open_orders": list(orders)}
 
 
 def kind_of(argv):
-    """sign-message (the login), approval (the owner's VenueAction card) or sign-typed-data (Derive's Action)."""
-    if argv[:3] == ["acp", "wallet", "sign-message"]:
-        return "sign-message"
-    typed = json.loads(argv[argv.index("--data") + 1])
-    return "approval" if typed.get("primaryType") == "VenueAction" else "sign-typed-data"
+  """sign-message (the login), approval (the owner's VenueAction card) or sign-typed-data (Derive's Action)."""
+  if argv[:3] == ["acp", "wallet", "sign-message"]:
+    return "sign-message"
+  typed = json.loads(argv[argv.index("--data") + 1])
+  return "approval" if typed.get("primaryType") == "VenueAction" else "sign-typed-data"
 
 
 class World:
-    def __init__(self, subs=None, ticker=None, order_answer=None, quotes=None):
-        self.subs = {s["subaccount_id"]: s for s in (subs if subs is not None else [sub(7, 1, 1000)])}
-        self.ticker = ticker or {"I": "3000", "M": "20", "a": "21", "b": "19", "maxp": "100", "minp": "0.1"}
-        self.order_answer = order_answer
-        self.quotes = list(quotes or [])
-        self.cards, self.filed, self.http = {}, [], []
-        self.next_sub = 50
+  def __init__(self, subs=None, ticker=None, order_answer=None, quotes=None):
+    self.subs = {s["subaccount_id"]: s for s in (subs if subs is not None else [sub(7, 1, 1000)])}
+    self.ticker = ticker or {"I": "3000", "M": "20", "a": "21", "b": "19", "maxp": "100", "minp": "0.1"}
+    self.order_answer = order_answer
+    self.quotes = list(quotes or [])
+    self.cards, self.filed, self.http = {}, [], []
+    self.next_sub = 50
 
-    # acp and bevo-read
-    def run(self, argv, **kw):
-        argv = list(argv)
-        if argv[:2] == ["bevo-read", "me"]:
-            body = {"user": {"agentWalletAddress": OWNER.lower(), "locale": getattr(self, "locale", "en")}}
-        elif argv[:3] == ["acp", "wallet", "sign-message"] or argv[:2] == ["bevo-wallet", "sign-typed-data"]:
-            self.filed.append(argv)
-            body = {"status": "manual_signing_required", "approvalId": len(self.filed)}
-        elif argv[:2] == ["bevo-read", "request"]:
-            body = self.cards.get(argv[2], {"state": "manual", "approvalStatus": "pending"})
-        else:
-            raise AssertionError(argv)
-        return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(body), stderr="")
+  # acp and bevo-read
+  def run(self, argv, **kw):
+    argv = list(argv)
+    if argv[:2] == ["bevo-read", "me"]:
+      body = {"user": {"agentWalletAddress": OWNER.lower(), "locale": getattr(self, "locale", "en")}}
+    elif argv[:3] == ["acp", "wallet", "sign-message"] or argv[:2] == ["bevo-wallet", "sign-typed-data"]:
+      self.filed.append(argv)
+      body = {"status": "manual_signing_required", "approvalId": len(self.filed)}
+    elif argv[:2] == ["bevo-read", "request"]:
+      body = self.cards.get(argv[2], {"state": "manual", "approvalStatus": "pending"})
+    else:
+      raise AssertionError(argv)
+    return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(body), stderr="")
 
-    def flag(self, argv, name):
-        return argv[argv.index(name) + 1]
+  def flag(self, argv, name):
+    return argv[argv.index(name) + 1]
 
-    def card(self, kind="approval"):
-        return [a for a in self.filed if kind_of(a) == kind][-1]
+  def card(self, kind="approval"):
+    return [a for a in self.filed if kind_of(a) == kind][-1]
 
-    def sign(self, argv=None, key=OWNER_KEY, edit=None, auto=False):
-        """The owner signs the last filed card (or `argv`): EIP-191 of its message, or EIP-712 of its
+  def sign(self, argv=None, key=OWNER_KEY, edit=None, auto=False):
+    """The owner signs the last filed card (or `argv`): EIP-191 of its message, or EIP-712 of its
         data (the approval card's own VenueAction, or Derive's Action). `edit` changes the typed data first."""
-        argv = argv or self.filed[-1]
-        if kind_of(argv) == "sign-message":
-            signature = fake_vault.sign_message(key, self.flag(argv, "--message"))
-        else:
-            typed = json.loads(self.flag(argv, "--data"))
-            if edit:
-                edit(typed)
-            digest = (venue.approval_digest if typed["primaryType"] == "VenueAction" else venue.derive_action_digest)
-            signature = fake_vault.sign_digest(key, digest(typed))
-        self.cards[self.flag(argv, "--idempotency-key")] = (
-            {"state": "executed", "approvalStatus": None, "response": {"signature": signature}} if auto else
-            {"state": "manual", "approvalStatus": "confirmed", "approvalOutcome": {"signature": signature}})
+    argv = argv or self.filed[-1]
+    if kind_of(argv) == "sign-message":
+      signature = fake_vault.sign_message(key, self.flag(argv, "--message"))
+    else:
+      typed = json.loads(self.flag(argv, "--data"))
+      if edit:
+        edit(typed)
+      digest = (venue.approval_digest if typed["primaryType"] == "VenueAction" else venue.derive_action_digest)
+      signature = fake_vault.sign_digest(key, digest(typed))
+    self.cards[self.flag(argv, "--idempotency-key")] = (
+        {"state": "executed", "approvalStatus": None, "response": {"signature": signature}} if auto else
+        {"state": "manual", "approvalStatus": "confirmed", "approvalOutcome": {"signature": signature}})
 
-    # Derive
-    def urlopen(self, request, timeout=None):
-        method = request.full_url.split("/v3/")[1]
-        params = json.loads(request.data) if request.data else {}
-        self.http.append((method, params, dict(request.header_items())))
-        handler = getattr(self, "d_" + method.replace("/", "_"), None)
-        if handler is None:
-            raise AssertionError(method)
-        result = handler(params)
-        if isinstance(result, Exception):
-            raise result
-        body = result if isinstance(result, dict) and "error" in result else {"result": result}
-        return io.BytesIO(json.dumps(body).encode())
+  # Derive
+  def urlopen(self, request, timeout=None):
+    method = request.full_url.split("/v3/")[1]
+    params = json.loads(request.data) if request.data else {}
+    self.http.append((method, params, dict(request.header_items())))
+    handler = getattr(self, "d_" + method.replace("/", "_"), None)
+    if handler is None:
+      raise AssertionError(method)
+    result = handler(params)
+    if isinstance(result, Exception):
+      raise result
+    body = result if isinstance(result, dict) and "error" in result else {"result": result}
+    return io.BytesIO(json.dumps(body).encode())
 
-    def d_public_get_instrument(self, p):
-        return inst_for(p["instrument_name"])
+  def d_public_get_instrument(self, p):
+    return inst_for(p["instrument_name"])
 
-    def d_public_get_ticker(self, p):
-        return self.ticker
+  def d_public_get_ticker(self, p):
+    return self.ticker
 
-    def d_public_get_risk_universes(self, p):
-        return UNIVERSES
+  def d_public_get_risk_universes(self, p):
+    return UNIVERSES
 
-    def d_private_get_subaccounts(self, p):
-        return {"wallet": p["wallet"], "subaccount_ids": sorted(self.subs)}
+  def d_private_get_subaccounts(self, p):
+    return {"wallet": p["wallet"], "subaccount_ids": sorted(self.subs)}
 
-    def d_private_get_subaccount(self, p):
-        return json.loads(json.dumps(self.subs[p["subaccount_id"]]))
+  def d_private_get_subaccount(self, p):
+    return json.loads(json.dumps(self.subs[p["subaccount_id"]]))
 
-    def d_private_transfer_spot(self, p):
-        amount = float(p["amount"])
-        src = self.subs[p["subaccount_id"]]
-        src["collaterals"][0]["amount"] = str(float(src["collaterals"][0]["amount"]) - amount)
-        if p["new_subaccount_manager"]:
-            self.next_sub += 1
-            self.subs[self.next_sub] = sub(self.next_sub, p["new_subaccount_manager"], amount)
-        else:
-            dst = self.subs[p["to_subaccount_id"]]
-            dst["collaterals"][0]["amount"] = str(float(dst["collaterals"][0]["amount"]) + amount)
-        return {"status": "ok"}
+  def d_private_transfer_spot(self, p):
+    amount = float(p["amount"])
+    src = self.subs[p["subaccount_id"]]
+    src["collaterals"][0]["amount"] = str(float(src["collaterals"][0]["amount"]) - amount)
+    if p["new_subaccount_manager"]:
+      self.next_sub += 1
+      self.subs[self.next_sub] = sub(self.next_sub, p["new_subaccount_manager"], amount)
+    else:
+      dst = self.subs[p["to_subaccount_id"]]
+      dst["collaterals"][0]["amount"] = str(float(dst["collaterals"][0]["amount"]) + amount)
+    return {"status": "ok"}
 
-    def d_private_order(self, p):
-        if self.order_answer is not None:
-            return self.order_answer(p) if callable(self.order_answer) else self.order_answer
-        return {"order": {"order_id": "o-1", "filled_amount": p["amount"], "order_fee": "0.6",
-                          "order_status": "filled", "limit_price": p["limit_price"]},
-                "trades": [{"trade_price": p["limit_price"], "trade_amount": p["amount"]}]}
+  def d_private_order(self, p):
+    if self.order_answer is not None:
+      return self.order_answer(p) if callable(self.order_answer) else self.order_answer
+    return {"order": {"order_id": "o-1", "filled_amount": p["amount"], "order_fee": "0.6",
+                      "order_status": "filled", "limit_price": p["limit_price"]},
+            "trades": [{"trade_price": p["limit_price"], "trade_amount": p["amount"]}]}
 
-    def d_private_get_order(self, p):
-        return {"order_id": p["order_id"], "instrument_name": PUT, "direction": "sell", "amount": "0.1",
-                "filled_amount": "0", "limit_price": "20", "order_status": "open"}
+  def d_private_get_order(self, p):
+    return {"order_id": p["order_id"], "instrument_name": PUT, "direction": "sell", "amount": "0.1",
+            "filled_amount": "0", "limit_price": "20", "order_status": "open"}
 
-    def d_private_cancel(self, p):
-        return {"order_id": p["order_id"], "order_status": "cancelled"}
+  def d_private_cancel(self, p):
+    return {"order_id": p["order_id"], "order_status": "cancelled"}
 
-    def d_private_withdraw(self, p):
-        return {"status": "requested"}
+  def d_private_withdraw(self, p):
+    return {"status": "requested"}
 
-    def d_private_send_rfq(self, p):
-        return {"rfq_id": "r-1"}
+  def d_private_send_rfq(self, p):
+    return {"rfq_id": "r-1"}
 
-    def d_private_rfq_get_best_quote(self, p):
-        return self.quotes.pop(0) if self.quotes else {}
+  def d_private_rfq_get_best_quote(self, p):
+    return self.quotes.pop(0) if self.quotes else {}
 
-    def d_private_execute_quote(self, p):
-        return {"quote_id": p["quote_id"], "status": "filled", "fill_pct": "1",
-                "legs": [{"price": p["legs"][0]["price"]}], "fee": "0.55"}
+  def d_private_execute_quote(self, p):
+    return {"quote_id": p["quote_id"], "status": "filled", "fill_pct": "1",
+            "legs": [{"price": p["legs"][0]["price"]}], "fee": "0.55"}
 
-    def d_private_cancel_batch_rfqs(self, p):
-        return {"cancelled_ids": ["r-1"]}
+  def d_private_cancel_batch_rfqs(self, p):
+    return {"cancelled_ids": ["r-1"]}
 
-    def d_private_set_session_key(self, p):
-        return {"public_session_key": p["public_session_key"]}
+  def d_private_set_session_key(self, p):
+    return {"public_session_key": p["public_session_key"]}
 
-    def calls(self, method):
-        return [p for m, p, _ in self.http if m == method]
+  def calls(self, method):
+    return [p for m, p, _ in self.http if m == method]
 
 
 class Harness(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.vault = fake_vault.install(self)
-        patches = [mock.patch.object(venue, "STATE_DIR", self.tmp.name), mock.patch("time.sleep", lambda s: None),
-                   mock.patch.object(venue, "watch", lambda out, key: out),
-                   mock.patch.object(derive.transit, "_chain", lambda *a, **k: "0x1312d00"),
-                   mock.patch.object(venue, "AUTO_EXECUTE", False), mock.patch.object(venue, "IN_DUTY", False),
-                   mock.patch.dict(venue.WALLET, {"override": None})]
-        for p in patches:
-            p.start()
-            self.addCleanup(p.stop)
-        self.addCleanup(self.tmp.cleanup)
-        derive._PUBLIC.clear()
-        self.trade_key()
+  def setUp(self):
+    self.tmp = tempfile.TemporaryDirectory()
+    self.vault = fake_vault.install(self)
+    patches = [mock.patch.object(venue, "STATE_DIR", self.tmp.name), mock.patch("time.sleep", lambda s: None),
+               mock.patch.object(venue, "watch", lambda out, key: out),
+               mock.patch.object(derive.transit, "_chain", lambda *a, **k: "0x1312d00"),
+               mock.patch.object(venue, "AUTO_EXECUTE", False), mock.patch.object(venue, "IN_DUTY", False),
+               mock.patch.dict(venue.WALLET, {"override": None})]
+    for p in patches:
+      p.start()
+      self.addCleanup(p.stop)
+    self.addCleanup(self.tmp.cleanup)
+    derive._PUBLIC.clear()
+    self.trade_key()
 
-    def trade_key(self):
-        self.vault.put(OWNER, {"wallet": OWNER, "session_key": TRADE_SIGNER, "key": hex(TRADE_KEY),
-                               "expiry_sec": 4102444800})
+  def trade_key(self):
+    self.vault.put(OWNER, {"wallet": OWNER, "session_key": TRADE_SIGNER, "key": hex(TRADE_KEY),
+                           "expiry_sec": 4102444800})
 
-    def run_cli(self, world, *argv):
-        derive._PUBLIC.clear()
-        out, err = io.StringIO(), io.StringIO()
-        fake = types.SimpleNamespace(run=world.run, TimeoutExpired=subprocess.TimeoutExpired)
-        with mock.patch.object(venue, "subprocess", fake), mock.patch("urllib.request.urlopen", world.urlopen), \
-                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            try:
-                code = derive.main(list(argv))
-            except SystemExit as exc:
-                code = exc.code
-        text = out.getvalue()
-        return code, (json.loads(text) if text.strip() else None), err.getvalue()
+  def run_cli(self, world, *argv):
+    derive._PUBLIC.clear()
+    out, err = io.StringIO(), io.StringIO()
+    fake = types.SimpleNamespace(run=world.run, TimeoutExpired=subprocess.TimeoutExpired)
+    with mock.patch.object(venue, "subprocess", fake), mock.patch("urllib.request.urlopen", world.urlopen), \
+            contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+      try:
+        code = derive.main(list(argv))
+      except SystemExit as exc:
+        code = exc.code
+    text = out.getvalue()
+    return code, (json.loads(text) if text.strip() else None), err.getvalue()
 
 
 OPEN = ["open", "--instrument", PUT, "--size", "0.1", "--min-premium", "1.2", "--max-collateral", "300",
@@ -412,692 +412,692 @@ OPEN = ["open", "--instrument", PUT, "--size", "0.1", "--min-premium", "1.2", "-
 
 
 def rows_of(argv):
-    """The card's rows as the owner reads them: the summary is the Action, the rest its reading."""
-    typed = json.loads(argv[argv.index("--data") + 1])
-    return {"Action": typed["message"]["summary"], **json.loads(argv[argv.index("--reading") + 1])}
+  """The card's rows as the owner reads them: the summary is the Action, the rest its reading."""
+  typed = json.loads(argv[argv.index("--data") + 1])
+  return {"Action": typed["message"]["summary"], **json.loads(argv[argv.index("--reading") + 1])}
 
 
 class TwoRuns(Harness):
-    def test_the_first_run_files_the_approval_and_signs_nothing(self):
-        world = World()
-        code, out, _ = self.run_cli(world, *OPEN)
-        self.assertEqual(code, 0)
-        self.assertEqual(out["waiting_for"], "approval")
-        card = world.card()
-        typed = json.loads(world.flag(card, "--data"))
-        self.assertEqual((world.flag(card, "--chain-id"), typed["domain"]["chainId"]), ("8453", 8453))
-        self.assertEqual(typed["message"]["key"], "ot:derive:1:open")
-        rows = rows_of(card)
-        # Every row the owner reads is a field they sign.
-        self.assertEqual({venue._field_name(label): value for label, value in rows.items() if label != "Action"},
-                         {k: v for k, v in typed["message"].items()
-                          if k not in ("summary", "key", "detailsHash", "deadline")})
-        self.assertEqual(rows["Action"], "Sell 0.10 %s (opens a put)" % PUT)
-        self.assertEqual(rows["Order"], "IOC limit sell 0.10 at 18.4 or more each (bid now 19.0)")
-        self.assertEqual(rows["You receive"], "At least $1.20 after fees")
-        self.assertEqual(rows["Collateral"], "$300.00 USDC locked until it settles")
-        self.assertEqual(rows["Account"], "Derive subaccount 7 (PRIME)")
-        self.assertEqual(rows["Platform fee"], "$0.00 (Virtuals)")
-        self.assertNotIn("Moves first", rows)
-        self.assertEqual(world.calls("private/order"), [])
-        self.assertEqual(world.calls("private/transfer_spot"), [])
+  def test_the_first_run_files_the_approval_and_signs_nothing(self):
+    world = World()
+    code, out, _ = self.run_cli(world, *OPEN)
+    self.assertEqual(code, 0)
+    self.assertEqual(out["waiting_for"], "approval")
+    card = world.card()
+    typed = json.loads(world.flag(card, "--data"))
+    self.assertEqual((world.flag(card, "--chain-id"), typed["domain"]["chainId"]), ("8453", 8453))
+    self.assertEqual(typed["message"]["key"], "ot:derive:1:open")
+    rows = rows_of(card)
+    # Every row the owner reads is a field they sign.
+    self.assertEqual({venue._field_name(label): value for label, value in rows.items() if label != "Action"},
+                     {k: v for k, v in typed["message"].items()
+                      if k not in ("summary", "key", "detailsHash", "deadline")})
+    self.assertEqual(rows["Action"], "Sell 0.10 %s (opens a put)" % PUT)
+    self.assertEqual(rows["Order"], "IOC limit sell 0.10 at 18.4 or more each (bid now 19.0)")
+    self.assertEqual(rows["You receive"], "At least $1.20 after fees")
+    self.assertEqual(rows["Collateral"], "$300.00 USDC locked until it settles")
+    self.assertEqual(rows["Account"], "Derive subaccount 7 (PRIME)")
+    self.assertEqual(rows["Platform fee"], "$0.00 (Virtuals)")
+    self.assertNotIn("Moves first", rows)
+    self.assertEqual(world.calls("private/order"), [])
+    self.assertEqual(world.calls("private/transfer_spot"), [])
 
-        code, out, _ = self.run_cli(world, *OPEN)
-        self.assertEqual(out["waiting_for"], "approval")
-        self.assertEqual(len(world.filed), 1)
-        self.assertEqual(world.calls("private/order"), [])
+    code, out, _ = self.run_cli(world, *OPEN)
+    self.assertEqual(out["waiting_for"], "approval")
+    self.assertEqual(len(world.filed), 1)
+    self.assertEqual(world.calls("private/order"), [])
 
-    def test_once_signed_it_places_exactly_the_approved_order_signed_by_the_trading_key(self):
-        world = World()
-        self.run_cli(world, *OPEN)
-        world.sign()
-        code, out, err = self.run_cli(world, *OPEN)
-        self.assertEqual(code, 0, err)
-        [order] = world.calls("private/order")
-        self.assertEqual({k: order[k] for k in ("subaccount_id", "instrument_name", "direction", "limit_price", "amount",
-                                                "order_type", "time_in_force", "referral_code", "signer")},
-                         {"subaccount_id": 7, "instrument_name": PUT, "direction": "sell", "limit_price": "18.4",
-                          "amount": "0.1", "order_type": "limit", "time_in_force": "ioc", "referral_code": "virtuals",
-                          "signer": TRADE_SIGNER})
-        self.assertNotIn("reduce_only", order)
-        self.assertNotIn("extra_fee", order)
-        data = derive.encode_trade(ASSET, "123", "18.4", "0.10", order["max_fee"], 7, False)
-        typed = venue.derive_action(7, order["nonce"], derive.MODULES["trade"], data, order["signature_expiry_sec"],
-                                    OWNER, TRADE_SIGNER)
-        self.assertEqual(venue.recover_address(venue.derive_action_digest(typed), order["signature"]), TRADE_SIGNER)
-        _, _, headers = [h for h in world.http if h[0] == "private/order"][0]
-        self.assertEqual(headers["X-derivewallet"], OWNER)
-        self.assertEqual(out["filled_size"], 0.1)
-        self.assertEqual(out["net_usd"], 1.24)
-        self.assertEqual(out["collateral"], "$300.00 USDC")
-        self.assertEqual((out["venue_fee_usd"], out["platform_fee_usd"]), (0.6, 0.0))
+  def test_once_signed_it_places_exactly_the_approved_order_signed_by_the_trading_key(self):
+    world = World()
+    self.run_cli(world, *OPEN)
+    world.sign()
+    code, out, err = self.run_cli(world, *OPEN)
+    self.assertEqual(code, 0, err)
+    [order] = world.calls("private/order")
+    self.assertEqual({k: order[k] for k in ("subaccount_id", "instrument_name", "direction", "limit_price", "amount",
+                                            "order_type", "time_in_force", "referral_code", "signer")},
+                     {"subaccount_id": 7, "instrument_name": PUT, "direction": "sell", "limit_price": "18.4",
+                      "amount": "0.1", "order_type": "limit", "time_in_force": "ioc", "referral_code": "virtuals",
+                      "signer": TRADE_SIGNER})
+    self.assertNotIn("reduce_only", order)
+    self.assertNotIn("extra_fee", order)
+    data = derive.encode_trade(ASSET, "123", "18.4", "0.10", order["max_fee"], 7, False)
+    typed = venue.derive_action(7, order["nonce"], derive.MODULES["trade"], data, order["signature_expiry_sec"],
+                                OWNER, TRADE_SIGNER)
+    self.assertEqual(venue.recover_address(venue.derive_action_digest(typed), order["signature"]), TRADE_SIGNER)
+    _, _, headers = [h for h in world.http if h[0] == "private/order"][0]
+    self.assertEqual(headers["X-derivewallet"], OWNER)
+    self.assertEqual(out["filled_size"], 0.1)
+    self.assertEqual(out["net_usd"], 1.24)
+    self.assertEqual(out["collateral"], "$300.00 USDC")
+    self.assertEqual((out["venue_fee_usd"], out["platform_fee_usd"]), (0.6, 0.0))
 
-        code, again, _ = self.run_cli(world, *OPEN)
-        self.assertTrue(again["already_done"])
-        self.assertEqual(len(world.calls("private/order")), 1)
+    code, again, _ = self.run_cli(world, *OPEN)
+    self.assertTrue(again["already_done"])
+    self.assertEqual(len(world.calls("private/order")), 1)
 
-    def test_a_signature_by_another_key_or_of_other_terms_is_refused_and_nothing_is_signed(self):
-        for sign in (dict(key=OTHER_KEY), dict(edit=lambda t: t["message"].update(summary="something else"))):
-            world = World()
-            self.run_cli(world, *OPEN)
-            world.sign(**sign)
-            code, _, err = self.run_cli(world, *OPEN)
-            self.assertEqual(code, 2, sign)
-            self.assertIn("not signed by your wallet", err)
-            self.assertEqual(world.calls("private/order"), [])
-            self.assertEqual(venue.load_approval("ot:derive:1:open")["status"], "ended")
-            venue.drop_approval("ot:derive:1:open")
+  def test_a_signature_by_another_key_or_of_other_terms_is_refused_and_nothing_is_signed(self):
+    for sign in (dict(key=OTHER_KEY), dict(edit=lambda t: t["message"].update(summary="something else"))):
+      world = World()
+      self.run_cli(world, *OPEN)
+      world.sign(**sign)
+      code, _, err = self.run_cli(world, *OPEN)
+      self.assertEqual(code, 2, sign)
+      self.assertIn("not signed by your wallet", err)
+      self.assertEqual(world.calls("private/order"), [])
+      self.assertEqual(venue.load_approval("ot:derive:1:open")["status"], "ended")
+      venue.drop_approval("ot:derive:1:open")
 
-    def test_a_stored_action_edited_after_the_card_is_refused(self):
-        world = World()
-        self.run_cli(world, *OPEN)
-        world.sign()
-        state = venue.load_approval("ot:derive:1:open")
-        state["payload"] = {**state["payload"], "tampered": True}
-        venue.save_approval(state)
-        code, _, err = self.run_cli(world, *OPEN)
-        self.assertEqual(code, 2)
-        self.assertIn("not the one the card showed", err)
-        self.assertEqual(world.calls("private/order"), [])
+  def test_a_stored_action_edited_after_the_card_is_refused(self):
+    world = World()
+    self.run_cli(world, *OPEN)
+    world.sign()
+    state = venue.load_approval("ot:derive:1:open")
+    state["payload"] = {**state["payload"], "tampered": True}
+    venue.save_approval(state)
+    code, _, err = self.run_cli(world, *OPEN)
+    self.assertEqual(code, 2)
+    self.assertIn("not the one the card showed", err)
+    self.assertEqual(world.calls("private/order"), [])
 
-    def test_a_rejected_or_expired_card_does_nothing(self):
-        world = World()
-        self.run_cli(world, *OPEN)
-        world.cards[world.flag(world.card(), "--idempotency-key")] = {"approvalStatus": "rejected"}
-        code, _, err = self.run_cli(world, *OPEN)
-        self.assertEqual(code, 2)
-        self.assertEqual(world.calls("private/order"), [])
-        # Run again, the key remembers it was turned down: no second card for the owner.
-        code, out, err = self.run_cli(world, *OPEN)
-        self.assertEqual((code, len(world.filed)), (2, 1))
-        self.assertIn("never filed again", err)
-        venue.drop_approval("ot:derive:1:open")
+  def test_a_rejected_or_expired_card_does_nothing(self):
+    world = World()
+    self.run_cli(world, *OPEN)
+    world.cards[world.flag(world.card(), "--idempotency-key")] = {"approvalStatus": "rejected"}
+    code, _, err = self.run_cli(world, *OPEN)
+    self.assertEqual(code, 2)
+    self.assertEqual(world.calls("private/order"), [])
+    # Run again, the key remembers it was turned down: no second card for the owner.
+    code, out, err = self.run_cli(world, *OPEN)
+    self.assertEqual((code, len(world.filed)), (2, 1))
+    self.assertIn("never filed again", err)
+    venue.drop_approval("ot:derive:1:open")
 
-        world = World()
-        self.run_cli(world, *OPEN)
-        world.sign()
-        state = venue.load_approval("ot:derive:1:open")
-        state["expires_sec"] = 1
-        venue.save_approval(state)
-        code, _, err = self.run_cli(world, *OPEN)
-        self.assertEqual(code, 2)
-        self.assertIn("expired", err)
-        self.assertEqual(world.calls("private/order"), [])
+    world = World()
+    self.run_cli(world, *OPEN)
+    world.sign()
+    state = venue.load_approval("ot:derive:1:open")
+    state["expires_sec"] = 1
+    venue.save_approval(state)
+    code, _, err = self.run_cli(world, *OPEN)
+    self.assertEqual(code, 2)
+    self.assertIn("expired", err)
+    self.assertEqual(world.calls("private/order"), [])
 
-    def test_the_same_key_for_another_trade_is_refused(self):
-        world = World()
-        self.run_cli(world, *OPEN)
-        code, _, err = self.run_cli(world, *[a if a != "1.2" else "1.0" for a in OPEN])
-        self.assertEqual(code, 2)
-        self.assertIn("another trade", err)
+  def test_the_same_key_for_another_trade_is_refused(self):
+    world = World()
+    self.run_cli(world, *OPEN)
+    code, _, err = self.run_cli(world, *[a if a != "1.2" else "1.0" for a in OPEN])
+    self.assertEqual(code, 2)
+    self.assertIn("another trade", err)
 
-    def test_an_order_whose_outcome_is_unknown_is_never_sent_twice(self):
-        world = World(order_answer=lambda p: urllib.error.URLError("reset"))
-        self.run_cli(world, *OPEN)
-        world.sign()
-        code, _, err = self.run_cli(world, *OPEN)
-        self.assertEqual(code, 3)
-        self.assertIn("may have taken the order", err)
-        code, _, err = self.run_cli(world, *OPEN)
-        self.assertEqual(code, 3)
-        self.assertEqual(len(world.calls("private/order")), 1)
+  def test_an_order_whose_outcome_is_unknown_is_never_sent_twice(self):
+    world = World(order_answer=lambda p: urllib.error.URLError("reset"))
+    self.run_cli(world, *OPEN)
+    world.sign()
+    code, _, err = self.run_cli(world, *OPEN)
+    self.assertEqual(code, 3)
+    self.assertIn("may have taken the order", err)
+    code, _, err = self.run_cli(world, *OPEN)
+    self.assertEqual(code, 3)
+    self.assertEqual(len(world.calls("private/order")), 1)
 
-    def test_nothing_filled_is_refused_and_the_approval_spent(self):
-        world = World(order_answer={"order": {"order_id": "o", "filled_amount": "0", "order_status": "cancelled"}})
-        self.run_cli(world, *OPEN)
-        world.sign()
-        code, _, err = self.run_cli(world, *OPEN)
-        self.assertEqual(code, 2)
-        self.assertIn("Nothing was sold", err)
-        self.assertEqual(venue.load_approval("ot:derive:1:open")["status"], "ended")
-        # "Did it go through?": the same command says what happened and files no second card.
-        code, out, err = self.run_cli(world, *OPEN)
-        self.assertEqual((code, out["ok"], len(world.filed)), (2, False, 1))
-        self.assertIn("Nothing was sold", err)
-        self.assertIn("never filed again", err)
-        self.assertEqual(len(world.calls("private/order")), 1)
+  def test_nothing_filled_is_refused_and_the_approval_spent(self):
+    world = World(order_answer={"order": {"order_id": "o", "filled_amount": "0", "order_status": "cancelled"}})
+    self.run_cli(world, *OPEN)
+    world.sign()
+    code, _, err = self.run_cli(world, *OPEN)
+    self.assertEqual(code, 2)
+    self.assertIn("Nothing was sold", err)
+    self.assertEqual(venue.load_approval("ot:derive:1:open")["status"], "ended")
+    # "Did it go through?": the same command says what happened and files no second card.
+    code, out, err = self.run_cli(world, *OPEN)
+    self.assertEqual((code, out["ok"], len(world.filed)), (2, False, 1))
+    self.assertIn("Nothing was sold", err)
+    self.assertIn("never filed again", err)
+    self.assertEqual(len(world.calls("private/order")), 1)
 
 
 class Bounds(Harness):
-    def test_collateral_above_the_approved_maximum_or_the_free_usdc_files_nothing(self):
-        world = World()
-        code, _, err = self.run_cli(world, *[a if a != "300" else "299" for a in OPEN])
-        self.assertEqual(code, 2)
-        self.assertIn("above the approved", err)
-        world = World(subs=[sub(7, 1, 200)])
-        code, _, err = self.run_cli(world, *OPEN)
-        self.assertEqual(code, 2)
-        self.assertIn("only $200.00 is free", err)
-        self.assertEqual(world.filed, [])
+  def test_collateral_above_the_approved_maximum_or_the_free_usdc_files_nothing(self):
+    world = World()
+    code, _, err = self.run_cli(world, *[a if a != "300" else "299" for a in OPEN])
+    self.assertEqual(code, 2)
+    self.assertIn("above the approved", err)
+    world = World(subs=[sub(7, 1, 200)])
+    code, _, err = self.run_cli(world, *OPEN)
+    self.assertEqual(code, 2)
+    self.assertIn("only $200.00 is free", err)
+    self.assertEqual(world.filed, [])
 
-    def test_a_buy_ceiling_rounds_down_and_the_price_band_refuses(self):
-        world = World()
-        buy = ["buy", "--instrument", PUT, "--size", "0.1", "--max-cost", "3", "--idempotency-key", "k:buy"]
-        self.run_cli(world, *buy)
-        rows = rows_of(world.card())
-        self.assertEqual(rows["Order"], "IOC limit buy 0.10 at 21.7 or less each (ask now 21.0)")
-        self.assertEqual(rows["You pay"], "At most $3.00, fees included")
-        world = World()
-        self.run_cli(world, *buy[:5], "--max-cost", "2.75", "--idempotency-key", "k:clamp")
-        # (2.75 - 0.6018) / 0.1 = 21.48 -> 21.4, never up: the ceiling narrows the allowance.
-        self.assertIn("at 21.4 or less", rows_of(world.card())["Order"])
-        world = World(ticker={"I": "3000", "M": "20", "a": "21", "b": "19", "minp": "30"})
-        code, _, err = self.run_cli(world, *buy[:-1] + ["k:buy2"])
-        self.assertEqual(code, 2)
-        self.assertIn("price band", err)
+  def test_a_buy_ceiling_rounds_down_and_the_price_band_refuses(self):
+    world = World()
+    buy = ["buy", "--instrument", PUT, "--size", "0.1", "--max-cost", "3", "--idempotency-key", "k:buy"]
+    self.run_cli(world, *buy)
+    rows = rows_of(world.card())
+    self.assertEqual(rows["Order"], "IOC limit buy 0.10 at 21.7 or less each (ask now 21.0)")
+    self.assertEqual(rows["You pay"], "At most $3.00, fees included")
+    world = World()
+    self.run_cli(world, *buy[:5], "--max-cost", "2.75", "--idempotency-key", "k:clamp")
+    # (2.75 - 0.6018) / 0.1 = 21.48 -> 21.4, never up: the ceiling narrows the allowance.
+    self.assertIn("at 21.4 or less", rows_of(world.card())["Order"])
+    world = World(ticker={"I": "3000", "M": "20", "a": "21", "b": "19", "minp": "30"})
+    code, _, err = self.run_cli(world, *buy[:-1] + ["k:buy2"])
+    self.assertEqual(code, 2)
+    self.assertIn("price band", err)
 
-    def test_a_floor_the_book_cannot_meet_files_nothing(self):
-        held = sub(7, 1, 1000, positions=[{"instrument_name": PUT, "amount": "0.1", "average_price": "15"}])
-        world = World(subs=[held], ticker={"I": "3000", "M": "3", "a": "3.1", "b": "2.7"})
-        code, _, err = self.run_cli(world, "close", "--instrument", PUT, "--size", "0.1", "--min-proceeds", "0.2",
-                                    "--idempotency-key", "k:floor")
-        self.assertEqual(code, 2)
-        for text in ("nobody", "$0.20", "-$0.28"):
-            self.assertIn(text, err)
-        self.assertEqual(world.filed, [])
-        self.assertEqual(world.calls("private/order"), [])
+  def test_a_floor_the_book_cannot_meet_files_nothing(self):
+    held = sub(7, 1, 1000, positions=[{"instrument_name": PUT, "amount": "0.1", "average_price": "15"}])
+    world = World(subs=[held], ticker={"I": "3000", "M": "3", "a": "3.1", "b": "2.7"})
+    code, _, err = self.run_cli(world, "close", "--instrument", PUT, "--size", "0.1", "--min-proceeds", "0.2",
+                                "--idempotency-key", "k:floor")
+    self.assertEqual(code, 2)
+    for text in ("nobody", "$0.20", "-$0.28"):
+      self.assertIn(text, err)
+    self.assertEqual(world.filed, [])
+    self.assertEqual(world.calls("private/order"), [])
 
-    def test_a_market_sell_back_has_no_floor_and_reaches_under_the_bid(self):
-        held = sub(7, 1, 1000, positions=[{"instrument_name": PUT, "amount": "0.1", "average_price": "15"}])
-        close = ["close", "--instrument", PUT, "--size", "0.1", "--order", "market", "--idempotency-key", "k:mkt"]
-        world = World(subs=[held], ticker={"I": "3000", "M": "3", "a": "3.1", "b": "2.7"})
-        self.run_cli(world, *close)
-        self.assertEqual(rows_of(world.card())["Order"], "Market sell 0.10 now at the bid (2.7), none under 2.3, reduce-only")
-        world.sign()
-        code, _, err = self.run_cli(world, *close)
-        self.assertEqual(code, 0, err)
-        [order] = world.calls("private/order")
-        self.assertEqual((order["order_type"], order["time_in_force"], order["reduce_only"], order["limit_price"]),
-                         ("market", "ioc", True, "2.3"))
-        world = World(subs=[held], ticker={"I": "3000", "M": "3", "a": "3.1", "b": "2.7", "minp": "2.5"})
-        self.run_cli(world, *close[:-1] + ["k:mkt2"])
-        self.assertIn("none under 2.5", rows_of(world.card())["Order"])
-        world = World(subs=[held], ticker={"I": "3000", "M": "20", "a": "21", "b": "19", "minp": "25"})
-        code, _, err = self.run_cli(world, "close", "--instrument", PUT, "--size", "0.1", "--min-proceeds", "1",
-                                    "--idempotency-key", "k:band")
-        self.assertEqual(code, 2)
-        self.assertIn("price band", err)
-        self.assertEqual(world.filed, [])
+  def test_a_market_sell_back_has_no_floor_and_reaches_under_the_bid(self):
+    held = sub(7, 1, 1000, positions=[{"instrument_name": PUT, "amount": "0.1", "average_price": "15"}])
+    close = ["close", "--instrument", PUT, "--size", "0.1", "--order", "market", "--idempotency-key", "k:mkt"]
+    world = World(subs=[held], ticker={"I": "3000", "M": "3", "a": "3.1", "b": "2.7"})
+    self.run_cli(world, *close)
+    self.assertEqual(rows_of(world.card())["Order"], "Market sell 0.10 now at the bid (2.7), none under 2.3, reduce-only")
+    world.sign()
+    code, _, err = self.run_cli(world, *close)
+    self.assertEqual(code, 0, err)
+    [order] = world.calls("private/order")
+    self.assertEqual((order["order_type"], order["time_in_force"], order["reduce_only"], order["limit_price"]),
+                     ("market", "ioc", True, "2.3"))
+    world = World(subs=[held], ticker={"I": "3000", "M": "3", "a": "3.1", "b": "2.7", "minp": "2.5"})
+    self.run_cli(world, *close[:-1] + ["k:mkt2"])
+    self.assertIn("none under 2.5", rows_of(world.card())["Order"])
+    world = World(subs=[held], ticker={"I": "3000", "M": "20", "a": "21", "b": "19", "minp": "25"})
+    code, _, err = self.run_cli(world, "close", "--instrument", PUT, "--size", "0.1", "--min-proceeds", "1",
+                                "--idempotency-key", "k:band")
+    self.assertEqual(code, 2)
+    self.assertIn("price band", err)
+    self.assertEqual(world.filed, [])
 
-    def test_a_market_buy_needs_a_ceiling_and_shows_the_book(self):
-        buy = ["buy", "--instrument", PUT, "--size", "0.1", "--order", "market", "--idempotency-key", "k:mb"]
-        world = World()
-        code, _, err = self.run_cli(world, *buy)
-        self.assertEqual(code, 2)
-        self.assertEqual(world.filed, [])
-        self.run_cli(world, *buy[:-2], "--max-cost", "3", "--idempotency-key", "k:mb2")
-        rows = rows_of(world.card())
-        self.assertEqual(rows["Order"], "Market buy 0.10 now at the ask (21.0), none over 23.1")
-        self.assertTrue(rows["You pay"].startswith("About $2.10 at the ask now"))
-        self.assertTrue(rows["You pay"].endswith("at most $3.00"))
+  def test_a_market_buy_needs_a_ceiling_and_shows_the_book(self):
+    buy = ["buy", "--instrument", PUT, "--size", "0.1", "--order", "market", "--idempotency-key", "k:mb"]
+    world = World()
+    code, _, err = self.run_cli(world, *buy)
+    self.assertEqual(code, 2)
+    self.assertEqual(world.filed, [])
+    self.run_cli(world, *buy[:-2], "--max-cost", "3", "--idempotency-key", "k:mb2")
+    rows = rows_of(world.card())
+    self.assertEqual(rows["Order"], "Market buy 0.10 now at the ask (21.0), none over 23.1")
+    self.assertTrue(rows["You pay"].startswith("About $2.10 at the ask now"))
+    self.assertTrue(rows["You pay"].endswith("at most $3.00"))
 
-    def test_a_ceiling_under_the_ask_is_refused_before_any_card(self):
-        world = World()
-        code, _, err = self.run_cli(world, "buy", "--instrument", PUT, "--size", "0.1", "--max-cost", "2.6",
-                                    "--idempotency-key", "k:cap")
-        self.assertEqual(code, 2)
-        self.assertIn("nobody on Derive's book sells inside your ceiling", err)
-        self.assertEqual(world.filed, [])
+  def test_a_ceiling_under_the_ask_is_refused_before_any_card(self):
+    world = World()
+    code, _, err = self.run_cli(world, "buy", "--instrument", PUT, "--size", "0.1", "--max-cost", "2.6",
+                                "--idempotency-key", "k:cap")
+    self.assertEqual(code, 2)
+    self.assertIn("nobody on Derive's book sells inside your ceiling", err)
+    self.assertEqual(world.filed, [])
 
-    def test_the_order_is_never_re_priced_after_the_card(self):
-        world = World()
-        self.run_cli(world, *OPEN)
-        world.sign()
-        world.ticker = {"I": "3000", "M": "20", "a": "11", "b": "10"}
-        code, _, err = self.run_cli(world, *OPEN)
-        self.assertEqual(code, 0, err)
-        self.assertEqual(world.calls("private/order")[0]["limit_price"], "18.4")
+  def test_the_order_is_never_re_priced_after_the_card(self):
+    world = World()
+    self.run_cli(world, *OPEN)
+    world.sign()
+    world.ticker = {"I": "3000", "M": "20", "a": "11", "b": "10"}
+    code, _, err = self.run_cli(world, *OPEN)
+    self.assertEqual(code, 0, err)
+    self.assertEqual(world.calls("private/order")[0]["limit_price"], "18.4")
 
-    def test_a_fill_under_the_approved_limit_is_an_anomaly(self):
-        world = World(order_answer=lambda p: {
-            "order": {"order_id": "o-1", "filled_amount": p["amount"], "order_fee": "0.6", "order_status": "filled"},
-            "trades": [{"trade_price": "18.0", "trade_amount": p["amount"]}]})
-        self.run_cli(world, *OPEN)
-        world.sign()
-        code, _, _ = self.run_cli(world, *OPEN)
-        self.assertEqual(code, 3)
+  def test_a_fill_under_the_approved_limit_is_an_anomaly(self):
+    world = World(order_answer=lambda p: {
+        "order": {"order_id": "o-1", "filled_amount": p["amount"], "order_fee": "0.6", "order_status": "filled"},
+        "trades": [{"trade_price": "18.0", "trade_amount": p["amount"]}]})
+    self.run_cli(world, *OPEN)
+    world.sign()
+    code, _, _ = self.run_cli(world, *OPEN)
+    self.assertEqual(code, 3)
 
-    def test_a_market_order_is_refused_in_a_duty(self):
-        world = World()
-        code, _, err = self.run_cli(world, "buy", "--instrument", PUT, "--size", "0.1", "--max-cost", "3",
-                                    "--order", "market", "--wallet", self.OTHER, "--auto-execute",
-                                    "--idempotency-key", "k:duty")
-        self.assertEqual(code, 2)
-        self.assertEqual(world.http, [])
+  def test_a_market_order_is_refused_in_a_duty(self):
+    world = World()
+    code, _, err = self.run_cli(world, "buy", "--instrument", PUT, "--size", "0.1", "--max-cost", "3",
+                                "--order", "market", "--wallet", self.OTHER, "--auto-execute",
+                                "--idempotency-key", "k:duty")
+    self.assertEqual(code, 2)
+    self.assertEqual(world.http, [])
 
-    OTHER = "0x" + "ab" * 20
+  OTHER = "0x" + "ab" * 20
 
-    def test_book_limit_reaches_past_the_book_and_stays_in_the_band(self):
-        band = {"minp": "2.5", "maxp": "22"}
-        self.assertEqual(derive.book_limit("sell", 19.0, "0.1", {}, 0.03, 2), 18.4)
-        self.assertEqual(derive.book_limit("sell", 2.7, "0.1", {}, 0.10, 4), 2.3)
-        self.assertEqual(derive.book_limit("sell", 2.7, "0.1", band, 0.10, 4), 2.5)
-        self.assertEqual(derive.book_limit("sell", 0.2, "0.1", {}, 0.10, 4), 0.1)
-        self.assertEqual(derive.book_limit("buy", 21.0, "0.1", {}, 0.03, 2), 21.7)
-        self.assertEqual(derive.book_limit("buy", 21.0, "0.1", {}, 0.10, 4), 23.1)
-        self.assertEqual(derive.book_limit("buy", 21.0, "0.1", band, 0.10, 4), 22.0)
+  def test_book_limit_reaches_past_the_book_and_stays_in_the_band(self):
+    band = {"minp": "2.5", "maxp": "22"}
+    self.assertEqual(derive.book_limit("sell", 19.0, "0.1", {}, 0.03, 2), 18.4)
+    self.assertEqual(derive.book_limit("sell", 2.7, "0.1", {}, 0.10, 4), 2.3)
+    self.assertEqual(derive.book_limit("sell", 2.7, "0.1", band, 0.10, 4), 2.5)
+    self.assertEqual(derive.book_limit("sell", 0.2, "0.1", {}, 0.10, 4), 0.1)
+    self.assertEqual(derive.book_limit("buy", 21.0, "0.1", {}, 0.03, 2), 21.7)
+    self.assertEqual(derive.book_limit("buy", 21.0, "0.1", {}, 0.10, 4), 23.1)
+    self.assertEqual(derive.book_limit("buy", 21.0, "0.1", band, 0.10, 4), 22.0)
 
-    def test_a_resting_close_is_refused_and_a_close_is_reduce_only(self):
-        held = sub(7, 1, 1000, positions=[{"instrument_name": PUT, "amount": "0.2", "average_price": "15"}])
-        world = World(subs=[held])
-        code, _, err = self.run_cli(world, "close", "--instrument", PUT, "--size", "0.1", "--min-price", "20",
-                                    "--order", "gtc", "--idempotency-key", "k:c")
-        self.assertEqual(code, 2)
-        self.assertIn("cannot keep a close waiting", err)
-        close = ["close", "--instrument", PUT, "--size", "0.1", "--min-proceeds", "1", "--idempotency-key", "k:c2"]
-        self.run_cli(world, *close)
-        self.assertIn("reduce-only", rows_of(world.card())["Order"])
-        world.sign()
-        code, out, err = self.run_cli(world, *close)
-        self.assertEqual(code, 0, err)
-        self.assertTrue(world.calls("private/order")[0]["reduce_only"])
-        self.assertEqual(world.calls("private/order")[0]["direction"], "sell")
+  def test_a_resting_close_is_refused_and_a_close_is_reduce_only(self):
+    held = sub(7, 1, 1000, positions=[{"instrument_name": PUT, "amount": "0.2", "average_price": "15"}])
+    world = World(subs=[held])
+    code, _, err = self.run_cli(world, "close", "--instrument", PUT, "--size", "0.1", "--min-price", "20",
+                                "--order", "gtc", "--idempotency-key", "k:c")
+    self.assertEqual(code, 2)
+    self.assertIn("cannot keep a close waiting", err)
+    close = ["close", "--instrument", PUT, "--size", "0.1", "--min-proceeds", "1", "--idempotency-key", "k:c2"]
+    self.run_cli(world, *close)
+    self.assertIn("reduce-only", rows_of(world.card())["Order"])
+    world.sign()
+    code, out, err = self.run_cli(world, *close)
+    self.assertEqual(code, 0, err)
+    self.assertTrue(world.calls("private/order")[0]["reduce_only"])
+    self.assertEqual(world.calls("private/order")[0]["direction"], "sell")
 
-    def test_an_accepted_order_remembers_where_it_was_placed_from(self):
-        data = tempfile.TemporaryDirectory()
-        self.addCleanup(data.cleanup)
-        duty = "11111111-2222-3333-4444-555555555555"
-        env = {"BEVO_SKILL_DATA_DIR": data.name, "BEVO_SESSION_ID": "agent:main:bevo:duty:" + duty}
-        world = World()
-        resting = ["open", "--instrument", PUT, "--size", "0.1", "--max-collateral", "300", "--order", "gtc",
-                   "--min-price", "25", "--idempotency-key", "k:pf"]
-        with mock.patch.dict(os.environ, env):
-            self.run_cli(world, *resting)
-            world.sign()
-            code, _, err = self.run_cli(world, *resting)
-            self.assertEqual(code, 0, err)
-            self.assertEqual(venue.placed_from_of(OWNER, PUT), {"dutyId": duty})
-            self.assertIsNone(venue.placed_from_of(OWNER, "ETH-20261225-2000-P"))
+  def test_an_accepted_order_remembers_where_it_was_placed_from(self):
+    data = tempfile.TemporaryDirectory()
+    self.addCleanup(data.cleanup)
+    duty = "11111111-2222-3333-4444-555555555555"
+    env = {"BEVO_SKILL_DATA_DIR": data.name, "BEVO_SESSION_ID": "agent:main:bevo:duty:" + duty}
+    world = World()
+    resting = ["open", "--instrument", PUT, "--size", "0.1", "--max-collateral", "300", "--order", "gtc",
+               "--min-price", "25", "--idempotency-key", "k:pf"]
+    with mock.patch.dict(os.environ, env):
+      self.run_cli(world, *resting)
+      world.sign()
+      code, _, err = self.run_cli(world, *resting)
+      self.assertEqual(code, 0, err)
+      self.assertEqual(venue.placed_from_of(OWNER, PUT), {"dutyId": duty})
+      self.assertIsNone(venue.placed_from_of(OWNER, "ETH-20261225-2000-P"))
 
-    def test_a_post_only_that_would_cross_is_refused(self):
-        world = World(order_answer={"error": {"code": 11008, "message": "post only would cross"}})
-        resting = ["open", "--instrument", PUT, "--size", "0.1", "--max-collateral", "300", "--order", "post-only",
-                   "--min-price", "25", "--idempotency-key", "k:po"]
-        self.run_cli(world, *resting)
-        self.assertEqual(rows_of(world.card())["You receive"], "$25.0 per contract or more, before fees")
-        world.sign()
-        code, _, err = self.run_cli(world, *resting)
-        self.assertEqual(code, 2)
-        self.assertIn("post-only refused it", err)
-        order = world.calls("private/order")[0]
-        self.assertEqual(order["time_in_force"], "post_only")
-        # Signed to live until the option expires, not the IOC's five minutes.
-        self.assertGreater(order["signature_expiry_sec"], derive.parse_option(PUT)["expiry_sec"] - 60)
+  def test_a_post_only_that_would_cross_is_refused(self):
+    world = World(order_answer={"error": {"code": 11008, "message": "post only would cross"}})
+    resting = ["open", "--instrument", PUT, "--size", "0.1", "--max-collateral", "300", "--order", "post-only",
+               "--min-price", "25", "--idempotency-key", "k:po"]
+    self.run_cli(world, *resting)
+    self.assertEqual(rows_of(world.card())["You receive"], "$25.0 per contract or more, before fees")
+    world.sign()
+    code, _, err = self.run_cli(world, *resting)
+    self.assertEqual(code, 2)
+    self.assertIn("post-only refused it", err)
+    order = world.calls("private/order")[0]
+    self.assertEqual(order["time_in_force"], "post_only")
+    # Signed to live until the option expires, not the IOC's five minutes.
+    self.assertGreater(order["signature_expiry_sec"], derive.parse_option(PUT)["expiry_sec"] - 60)
 
 
 class Funding(Harness):
-    def test_an_alt_option_opens_the_alt_subaccount_from_prime_first(self):
-        world = World(subs=[sub(7, 1, 1000)])
-        args = ["open", "--instrument", SOL_PUT, "--size", "0.1", "--min-premium", "0.1", "--max-collateral", "15",
-                "--idempotency-key", "k:sol"]
-        code, out, err = self.run_cli(world, *args)
-        self.assertEqual(code, 0, err)
-        rows = rows_of(world.card())
-        self.assertEqual(rows["Account"], "A new Derive ALT subaccount")
-        self.assertEqual(rows["Moves first"], "Up to $15.00 USDC into it from your other Derive accounts")
-        self.assertEqual(world.calls("private/transfer_spot"), [])
-        world.sign()
-        code, out, err = self.run_cli(world, *args)
-        self.assertEqual(code, 0, err)
-        [transfer] = world.calls("private/transfer_spot")
-        self.assertEqual((transfer["subaccount_id"], transfer["to_subaccount_id"], transfer["new_subaccount_manager"],
-                          transfer["amount"], transfer["max_fee_usd"], transfer["signer"]),
-                         (7, 0, 3, "15.00", "1.00", TRADE_SIGNER))
-        self.assertEqual(world.calls("private/order")[0]["subaccount_id"], 51)
-        self.assertEqual(out["moved_first"], {"usd": 15.0, "created_subaccount": True, "account": "ALT"})
+  def test_an_alt_option_opens_the_alt_subaccount_from_prime_first(self):
+    world = World(subs=[sub(7, 1, 1000)])
+    args = ["open", "--instrument", SOL_PUT, "--size", "0.1", "--min-premium", "0.1", "--max-collateral", "15",
+            "--idempotency-key", "k:sol"]
+    code, out, err = self.run_cli(world, *args)
+    self.assertEqual(code, 0, err)
+    rows = rows_of(world.card())
+    self.assertEqual(rows["Account"], "A new Derive ALT subaccount")
+    self.assertEqual(rows["Moves first"], "Up to $15.00 USDC into it from your other Derive accounts")
+    self.assertEqual(world.calls("private/transfer_spot"), [])
+    world.sign()
+    code, out, err = self.run_cli(world, *args)
+    self.assertEqual(code, 0, err)
+    [transfer] = world.calls("private/transfer_spot")
+    self.assertEqual((transfer["subaccount_id"], transfer["to_subaccount_id"], transfer["new_subaccount_manager"],
+                      transfer["amount"], transfer["max_fee_usd"], transfer["signer"]),
+                     (7, 0, 3, "15.00", "1.00", TRADE_SIGNER))
+    self.assertEqual(world.calls("private/order")[0]["subaccount_id"], 51)
+    self.assertEqual(out["moved_first"], {"usd": 15.0, "created_subaccount": True, "account": "ALT"})
 
-    def test_only_the_gap_moves_and_a_shortfall_files_nothing(self):
-        world = World(subs=[sub(7, 1, 1000), sub(9, 3, 4)])
-        args = ["open", "--instrument", SOL_PUT, "--size", "0.1", "--min-premium", "0.1", "--max-collateral", "15",
-                "--idempotency-key", "k:sol2"]
-        self.run_cli(world, *args)
-        self.assertEqual(rows_of(world.card())["Moves first"], "Up to $11.00 USDC into it from your other Derive accounts")
-        world.sign()
-        self.run_cli(world, *args)
-        [transfer] = world.calls("private/transfer_spot")
-        self.assertEqual((transfer["to_subaccount_id"], transfer["amount"], transfer["max_fee_usd"]), (9, "11.00", "0.00"))
-        world = World(subs=[sub(7, 1, 5)])
-        code, _, err = self.run_cli(world, "buy", "--instrument", SOL_PUT, "--size", "0.1", "--max-cost", "15",
-                                    "--idempotency-key", "k:sol3")
-        self.assertEqual(code, 2)
-        self.assertIn("have only $5.00 free", err)
-        self.assertEqual(world.filed, [])
+  def test_only_the_gap_moves_and_a_shortfall_files_nothing(self):
+    world = World(subs=[sub(7, 1, 1000), sub(9, 3, 4)])
+    args = ["open", "--instrument", SOL_PUT, "--size", "0.1", "--min-premium", "0.1", "--max-collateral", "15",
+            "--idempotency-key", "k:sol2"]
+    self.run_cli(world, *args)
+    self.assertEqual(rows_of(world.card())["Moves first"], "Up to $11.00 USDC into it from your other Derive accounts")
+    world.sign()
+    self.run_cli(world, *args)
+    [transfer] = world.calls("private/transfer_spot")
+    self.assertEqual((transfer["to_subaccount_id"], transfer["amount"], transfer["max_fee_usd"]), (9, "11.00", "0.00"))
+    world = World(subs=[sub(7, 1, 5)])
+    code, _, err = self.run_cli(world, "buy", "--instrument", SOL_PUT, "--size", "0.1", "--max-cost", "15",
+                                "--idempotency-key", "k:sol3")
+    self.assertEqual(code, 2)
+    self.assertIn("have only $5.00 free", err)
+    self.assertEqual(world.filed, [])
 
-    def test_a_gap_grown_past_the_approved_move_trades_nothing(self):
-        world = World(subs=[sub(7, 1, 1000), sub(9, 3, 4)])
-        args = ["open", "--instrument", SOL_PUT, "--size", "0.1", "--min-premium", "0.1", "--max-collateral", "15",
-                "--idempotency-key", "k:sol4"]
-        self.run_cli(world, *args)
-        world.sign()
-        world.subs[9]["collaterals"][0]["amount"] = "1"
-        code, _, err = self.run_cli(world, *args)
-        self.assertEqual(code, 2)
-        self.assertIn("more than the $11.00 you approved", err)
-        self.assertEqual(world.calls("private/order"), [])
-        self.assertEqual(world.calls("private/transfer_spot"), [])
+  def test_a_gap_grown_past_the_approved_move_trades_nothing(self):
+    world = World(subs=[sub(7, 1, 1000), sub(9, 3, 4)])
+    args = ["open", "--instrument", SOL_PUT, "--size", "0.1", "--min-premium", "0.1", "--max-collateral", "15",
+            "--idempotency-key", "k:sol4"]
+    self.run_cli(world, *args)
+    world.sign()
+    world.subs[9]["collaterals"][0]["amount"] = "1"
+    code, _, err = self.run_cli(world, *args)
+    self.assertEqual(code, 2)
+    self.assertIn("more than the $11.00 you approved", err)
+    self.assertEqual(world.calls("private/order"), [])
+    self.assertEqual(world.calls("private/transfer_spot"), [])
 
 
 class Rfq(Harness):
-    def test_takes_the_first_quote_inside_the_bound_and_cancels_the_rfq(self):
-        quote = lambda price: {"best_quote": {"status": "open", "direction": "sell", "quote_id": "q-" + price, "legs": [
-            {"instrument_name": PUT, "price": price, "amount": "0.10", "direction": "sell"}]}, "estimated_fee": "0.5"}
-        world = World(quotes=[quote("40"), quote("20")])
-        args = ["buy", "--instrument", PUT, "--size", "0.1", "--max-cost", "3", "--order", "rfq",
-                "--idempotency-key", "k:rfq"]
-        self.run_cli(world, *args)
-        self.assertNotIn("Max fee", rows_of(world.card()))
-        world.sign()
-        code, out, err = self.run_cli(world, *args)
-        self.assertEqual(code, 0, err)
-        [execute] = world.calls("private/execute_quote")
-        self.assertEqual((execute["quote_id"], execute["direction"], execute["max_fee"]), ("q-20", "buy", "1"))
-        data = derive.encode_rfq_execute("buy", "1", [{"instrument_name": PUT, "asset": ASSET, "sub_id": "123",
-                                                       "price": "20", "amount": "0.10", "direction": "sell"}])
-        typed = venue.derive_action(7, execute["nonce"], derive.MODULES["rfq"], data, execute["signature_expiry_sec"],
-                                    OWNER, TRADE_SIGNER)
-        self.assertEqual(venue.recover_address(venue.derive_action_digest(typed), execute["signature"]), TRADE_SIGNER)
-        self.assertEqual(len(world.calls("private/cancel_batch_rfqs")), 1)
-        self.assertEqual(out["route"], "rfq")
-        self.assertEqual(out["total_cost_usd"], 2.55)
+  def test_takes_the_first_quote_inside_the_bound_and_cancels_the_rfq(self):
+    quote = lambda price: {"best_quote": {"status": "open", "direction": "sell", "quote_id": "q-" + price, "legs": [
+        {"instrument_name": PUT, "price": price, "amount": "0.10", "direction": "sell"}]}, "estimated_fee": "0.5"}
+    world = World(quotes=[quote("40"), quote("20")])
+    args = ["buy", "--instrument", PUT, "--size", "0.1", "--max-cost", "3", "--order", "rfq",
+            "--idempotency-key", "k:rfq"]
+    self.run_cli(world, *args)
+    self.assertNotIn("Max fee", rows_of(world.card()))
+    world.sign()
+    code, out, err = self.run_cli(world, *args)
+    self.assertEqual(code, 0, err)
+    [execute] = world.calls("private/execute_quote")
+    self.assertEqual((execute["quote_id"], execute["direction"], execute["max_fee"]), ("q-20", "buy", "1"))
+    data = derive.encode_rfq_execute("buy", "1", [{"instrument_name": PUT, "asset": ASSET, "sub_id": "123",
+                                                   "price": "20", "amount": "0.10", "direction": "sell"}])
+    typed = venue.derive_action(7, execute["nonce"], derive.MODULES["rfq"], data, execute["signature_expiry_sec"],
+                                OWNER, TRADE_SIGNER)
+    self.assertEqual(venue.recover_address(venue.derive_action_digest(typed), execute["signature"]), TRADE_SIGNER)
+    self.assertEqual(len(world.calls("private/cancel_batch_rfqs")), 1)
+    self.assertEqual(out["route"], "rfq")
+    self.assertEqual(out["total_cost_usd"], 2.55)
 
 
 class Languages(Harness):
-    """Every word the owner reads on a card or a note is in their app language; what is signed still
+  """Every word the owner reads on a card or a note is in their app language; what is signed still
     checks, and the signed field names stay English."""
 
-    def card_for(self, locale):
-        world = World()
-        world.locale = locale
-        code, out, err = self.run_cli(world, *OPEN)
-        self.assertEqual(code, 0, err)
-        return world, world.card()
+  def card_for(self, locale):
+    world = World()
+    world.locale = locale
+    code, out, err = self.run_cli(world, *OPEN)
+    self.assertEqual(code, 0, err)
+    return world, world.card()
 
-    def test_a_korean_card_says_it_in_korean_and_still_trades(self):
-        world, card = self.card_for("ko-KR")
-        typed = json.loads(world.flag(card, "--data"))
-        self.assertEqual(typed["message"]["summary"], "%s 0.10 매도 (풋 신규)" % PUT)
-        reading = json.loads(world.flag(card, "--reading"))
-        self.assertEqual(reading["받는 금액"], "수수료 후 최소 $1.20")
-        self.assertEqual(reading["담보"], "$300.00 USDC, 정산 시까지 묶임")
-        self.assertEqual(world.flag(card, "--purpose"), "이 Derive 매도 승인")
-        # The signed field names are the English ones bevo-server takes; every value fits the card.
-        names = [f["name"] for f in typed["types"]["VentureAction" if False else "VenueAction"]]
-        self.assertIn("youReceive", names)
-        self.assertTrue(all(0 < len(v) <= 80 for k, v in typed["message"].items() if k not in ("detailsHash",)))
-        world.sign()
-        code, out, err = self.run_cli(world, *OPEN)
-        self.assertEqual(code, 0, err)
-        self.assertEqual(len(world.calls("private/order")), 1)
+  def test_a_korean_card_says_it_in_korean_and_still_trades(self):
+    world, card = self.card_for("ko-KR")
+    typed = json.loads(world.flag(card, "--data"))
+    self.assertEqual(typed["message"]["summary"], "%s 0.10 매도 (풋 신규)" % PUT)
+    reading = json.loads(world.flag(card, "--reading"))
+    self.assertEqual(reading["받는 금액"], "수수료 후 최소 $1.20")
+    self.assertEqual(reading["담보"], "$300.00 USDC, 정산 시까지 묶임")
+    self.assertEqual(world.flag(card, "--purpose"), "이 Derive 매도 승인")
+    # The signed field names are the English ones bevo-server takes; every value fits the card.
+    names = [f["name"] for f in typed["types"]["VentureAction" if False else "VenueAction"]]
+    self.assertIn("youReceive", names)
+    self.assertTrue(all(0 < len(v) <= 80 for k, v in typed["message"].items() if k not in ("detailsHash",)))
+    world.sign()
+    code, out, err = self.run_cli(world, *OPEN)
+    self.assertEqual(code, 0, err)
+    self.assertEqual(len(world.calls("private/order")), 1)
 
-    def test_a_chinese_card_and_its_note(self):
-        world, card = self.card_for("zh-CN")
-        typed = json.loads(world.flag(card, "--data"))
-        self.assertEqual(typed["message"]["summary"], "卖出 0.10 %s（开仓看跌期权）" % PUT)
-        self.assertIn("订单", json.loads(world.flag(card, "--reading")))
-        line = venue.outcome_line({"op": "open", "instrument": PUT, "filled_size": 0.1, "avg_price": 18.1,
-                                   "net_usd": 1.21, "side": "sell"})
-        self.assertEqual(line, "完成：在 Derive 卖出 0.1 %s，每张 $18.10；扣费后您收到 $1.21。" % PUT)
+  def test_a_chinese_card_and_its_note(self):
+    world, card = self.card_for("zh-CN")
+    typed = json.loads(world.flag(card, "--data"))
+    self.assertEqual(typed["message"]["summary"], "卖出 0.10 %s（开仓看跌期权）" % PUT)
+    self.assertIn("订单", json.loads(world.flag(card, "--reading")))
+    line = venue.outcome_line({"op": "open", "instrument": PUT, "filled_size": 0.1, "avg_price": 18.1,
+                               "net_usd": 1.21, "side": "sell"})
+    self.assertEqual(line, "完成：在 Derive 卖出 0.1 %s，每张 $18.10；扣费后您收到 $1.21。" % PUT)
 
-    def test_an_unknown_or_unread_language_is_english(self):
-        world, card = self.card_for("fr")
-        self.assertEqual(json.loads(world.flag(card, "--data"))["message"]["summary"],
-                         "Sell 0.10 %s (opens a put)" % PUT)
-        with mock.patch.object(venue, "owner_profile", lambda: (_ for _ in ()).throw(RuntimeError("down"))):
-            self.assertEqual(venue.say("n_done"), "Done: what you approved on Derive went through.")
+  def test_an_unknown_or_unread_language_is_english(self):
+    world, card = self.card_for("fr")
+    self.assertEqual(json.loads(world.flag(card, "--data"))["message"]["summary"],
+                     "Sell 0.10 %s (opens a put)" % PUT)
+    with mock.patch.object(venue, "owner_profile", lambda: (_ for _ in ()).throw(RuntimeError("down"))):
+      self.assertEqual(venue.say("n_done"), "Done: what you approved on Derive went through.")
 
-    def test_every_language_has_every_word(self):
-        for code in ("ko", "zh"):
-            self.assertEqual(set(venue.WORDS[code]), set(venue.WORDS["en"]), code)
+  def test_every_language_has_every_word(self):
+    for code in ("ko", "zh"):
+      self.assertEqual(set(venue.WORDS[code]), set(venue.WORDS["en"]), code)
 
 
 class AnotherWallet(Harness):
-    OTHER = "0x2222222222222222222222222222222222222222"
+  OTHER = "0x2222222222222222222222222222222222222222"
 
-    def test_a_chat_never_acts_for_another_butler_wallet(self):
-        for argv in (["deposit", "--amount", "20", "--idempotency-key", "k:d"],
-                     ["withdraw", "--all", "--idempotency-key", "k:w"],
-                     ["setup"],
-                     OPEN[:-2] + ["--idempotency-key", "k:o"],
-                     ["cancel", "--order-id", "o-1", "--idempotency-key", "k:c"]):
-            world = World()
-            code, out, err = self.run_cli(world, *argv, "--wallet", self.OTHER)
-            self.assertEqual(code, 2, argv)
-            self.assertEqual((out["ok"], out["error"]["code"]), (False, "refused"))
-            self.assertIn("own duty", err)
-            self.assertEqual((world.filed, world.http), ([], []), argv)
+  def test_a_chat_never_acts_for_another_butler_wallet(self):
+    for argv in (["deposit", "--amount", "20", "--idempotency-key", "k:d"],
+                 ["withdraw", "--all", "--idempotency-key", "k:w"],
+                 ["setup"],
+                 OPEN[:-2] + ["--idempotency-key", "k:o"],
+                 ["cancel", "--order-id", "o-1", "--idempotency-key", "k:c"]):
+      world = World()
+      code, out, err = self.run_cli(world, *argv, "--wallet", self.OTHER)
+      self.assertEqual(code, 2, argv)
+      self.assertEqual((out["ok"], out["error"]["code"]), (False, "refused"))
+      self.assertIn("own duty", err)
+      self.assertEqual((world.filed, world.http), ([], []), argv)
 
-    def test_reading_it_is_fine(self):
-        world = World()
-        code, out, err = self.run_cli(world, "orders", "--wallet", self.OTHER)
-        self.assertNotIn("own duty", err)
+  def test_reading_it_is_fine(self):
+    world = World()
+    code, out, err = self.run_cli(world, "orders", "--wallet", self.OTHER)
+    self.assertNotIn("own duty", err)
 
 
 class RfqTakerProtection(Harness):
-    def test_a_quote_dearer_than_the_book_is_said_as_such_not_as_no_quote(self):
-        quote = {"best_quote": {"status": "open", "direction": "sell", "quote_id": "q-1", "legs": [
-            {"instrument_name": PUT, "price": "20", "amount": "0.10", "direction": "sell"}]}, "estimated_fee": "0.5"}
-        world = World(quotes=[quote])
-        # Derive's own answer, live 2026-12-07: code 11110 and the two costs, no "taker" in the text.
-        world.d_private_execute_quote = lambda p: {"error": {"code": 11110, "message": "Taker protection",
-                                                             "data": '{"orderbook_total_cost":"1.9",'
-                                                                     '"quote_total_cost":"2.0"}'}}
-        args = ["buy", "--instrument", PUT, "--size", "0.1", "--max-cost", "3", "--order", "rfq",
-                "--idempotency-key", "k:rfq-tp"]
-        self.run_cli(world, *args)
-        world.sign()
-        with mock.patch.object(derive, "RFQ_WINDOW_SEC", 0.3):
-            code, out, err = self.run_cli(world, *args)
-        self.assertEqual(code, 2, err)
-        self.assertIn("a maker quoted $2.00 for the premium, but the order book charged $1.90", err)
-        self.assertIn("the order book is the better price now", err)
-        self.assertNotIn("no maker quoted", err)
-        self.assertEqual(len(world.calls("private/cancel_batch_rfqs")), 1)
+  def test_a_quote_dearer_than_the_book_is_said_as_such_not_as_no_quote(self):
+    quote = {"best_quote": {"status": "open", "direction": "sell", "quote_id": "q-1", "legs": [
+        {"instrument_name": PUT, "price": "20", "amount": "0.10", "direction": "sell"}]}, "estimated_fee": "0.5"}
+    world = World(quotes=[quote])
+    # Derive's own answer, live 2026-12-07: code 11110 and the two costs, no "taker" in the text.
+    world.d_private_execute_quote = lambda p: {"error": {"code": 11110, "message": "Taker protection",
+                                                         "data": '{"orderbook_total_cost":"1.9",'
+                                                                 '"quote_total_cost":"2.0"}'}}
+    args = ["buy", "--instrument", PUT, "--size", "0.1", "--max-cost", "3", "--order", "rfq",
+            "--idempotency-key", "k:rfq-tp"]
+    self.run_cli(world, *args)
+    world.sign()
+    with mock.patch.object(derive, "RFQ_WINDOW_SEC", 0.3):
+      code, out, err = self.run_cli(world, *args)
+    self.assertEqual(code, 2, err)
+    self.assertIn("a maker quoted $2.00 for the premium, but the order book charged $1.90", err)
+    self.assertIn("the order book is the better price now", err)
+    self.assertNotIn("no maker quoted", err)
+    self.assertEqual(len(world.calls("private/cancel_batch_rfqs")), 1)
 
 
 class Withdraw(Harness):
-    def test_the_owner_signs_the_withdrawal_and_free_usdc_is_gathered_first(self):
-        world = World(subs=[sub(7, 1, 10), sub(9, 3, 20)])
-        args = ["withdraw", "--amount", "25", "--idempotency-key", "k:w"]
-        code, out, err = self.run_cli(world, *args)
-        self.assertEqual(code, 0, err)
-        self.assertEqual(out["waiting_for"], "signature")
-        login = world.card("sign-message")
-        stamp = world.flag(login, "--message")
-        self.assertRegex(stamp, r"^\d{13}$")
-        action = world.card("sign-typed-data")
-        typed = json.loads(world.flag(action, "--data"))
-        self.assertEqual((typed["message"]["module"], typed["message"]["signer"], typed["message"]["subaccountId"]),
-                         (derive.MODULES["withdrawal"], OWNER, "7"))
-        self.assertEqual(typed["message"]["data"], derive.encode_withdrawal(USDC, "1", OWNER, "25", 6))
-        reading = json.loads(world.flag(action, "--reading"))
-        # The To row is the recipient the signed data pays, in full: the one row the owner must check.
-        self.assertEqual(reading, {"Action": "Withdraw USDC to your wallet", "Amount": "$25.00 USDC", "To": OWNER,
-                                   "Network": "Ethereum", "Fee": "Up to $1.00 (Derive)",
-                                   "Gathers first": "$15.00 into subaccount 7"})
-        self.assertTrue(all(len(k) <= 40 and 0 < len(v) <= 80 for k, v in reading.items()), reading)
-        self.assertEqual(world.calls("private/withdraw"), [])
-        world.sign(login)
-        code, out, _ = self.run_cli(world, *args)
-        self.assertEqual(out["waiting_for"], "signature")
-        world.sign(action)
-        code, out, err = self.run_cli(world, *args)
-        self.assertEqual(code, 0, err)
-        [transfer] = world.calls("private/transfer_spot")
-        self.assertEqual((transfer["subaccount_id"], transfer["to_subaccount_id"], transfer["amount"]), (9, 7, "15.00"))
-        [(_, body, headers)] = [h for h in world.http if h[0] == "private/withdraw"]
-        self.assertEqual((body["subaccount_id"], body["amount_in_underlying"], body["max_fee_usd"], body["signer"],
-                          body["recipient"]), (7, "25", "1", OWNER, OWNER))
-        self.assertEqual(headers["X-deriveTimestamp".capitalize()], stamp)
-        code, again, _ = self.run_cli(world, *args)
-        self.assertTrue(again["already_done"])
-        self.assertEqual(len(world.calls("private/withdraw")), 1)
+  def test_the_owner_signs_the_withdrawal_and_free_usdc_is_gathered_first(self):
+    world = World(subs=[sub(7, 1, 10), sub(9, 3, 20)])
+    args = ["withdraw", "--amount", "25", "--idempotency-key", "k:w"]
+    code, out, err = self.run_cli(world, *args)
+    self.assertEqual(code, 0, err)
+    self.assertEqual(out["waiting_for"], "signature")
+    login = world.card("sign-message")
+    stamp = world.flag(login, "--message")
+    self.assertRegex(stamp, r"^\d{13}$")
+    action = world.card("sign-typed-data")
+    typed = json.loads(world.flag(action, "--data"))
+    self.assertEqual((typed["message"]["module"], typed["message"]["signer"], typed["message"]["subaccountId"]),
+                     (derive.MODULES["withdrawal"], OWNER, "7"))
+    self.assertEqual(typed["message"]["data"], derive.encode_withdrawal(USDC, "1", OWNER, "25", 6))
+    reading = json.loads(world.flag(action, "--reading"))
+    # The To row is the recipient the signed data pays, in full: the one row the owner must check.
+    self.assertEqual(reading, {"Action": "Withdraw USDC to your wallet", "Amount": "$25.00 USDC", "To": OWNER,
+                               "Network": "Ethereum", "Fee": "Up to $1.00 (Derive)",
+                               "Gathers first": "$15.00 into subaccount 7"})
+    self.assertTrue(all(len(k) <= 40 and 0 < len(v) <= 80 for k, v in reading.items()), reading)
+    self.assertEqual(world.calls("private/withdraw"), [])
+    world.sign(login)
+    code, out, _ = self.run_cli(world, *args)
+    self.assertEqual(out["waiting_for"], "signature")
+    world.sign(action)
+    code, out, err = self.run_cli(world, *args)
+    self.assertEqual(code, 0, err)
+    [transfer] = world.calls("private/transfer_spot")
+    self.assertEqual((transfer["subaccount_id"], transfer["to_subaccount_id"], transfer["amount"]), (9, 7, "15.00"))
+    [(_, body, headers)] = [h for h in world.http if h[0] == "private/withdraw"]
+    self.assertEqual((body["subaccount_id"], body["amount_in_underlying"], body["max_fee_usd"], body["signer"],
+                      body["recipient"]), (7, "25", "1", OWNER, OWNER))
+    self.assertEqual(headers["X-deriveTimestamp".capitalize()], stamp)
+    code, again, _ = self.run_cli(world, *args)
+    self.assertTrue(again["already_done"])
+    self.assertEqual(len(world.calls("private/withdraw")), 1)
 
-    def test_a_withdrawal_signed_by_another_wallet_or_over_the_free_usdc_is_refused(self):
-        world = World(subs=[sub(7, 1, 10)])
-        code, _, err = self.run_cli(world, "withdraw", "--amount", "25", "--idempotency-key", "k:w2")
-        self.assertEqual(code, 2)
-        self.assertIn("free to withdraw", err)
-        args = ["withdraw", "--amount", "5", "--idempotency-key", "k:w3"]
-        self.run_cli(world, *args)
-        world.sign(world.card("sign-message"))
-        world.sign(world.card("sign-typed-data"), key=OTHER_KEY)
-        code, _, err = self.run_cli(world, *args)
-        self.assertEqual(code, 2)
-        self.assertIn("not signed by your wallet", err)
-        self.assertEqual(world.calls("private/withdraw"), [])
+  def test_a_withdrawal_signed_by_another_wallet_or_over_the_free_usdc_is_refused(self):
+    world = World(subs=[sub(7, 1, 10)])
+    code, _, err = self.run_cli(world, "withdraw", "--amount", "25", "--idempotency-key", "k:w2")
+    self.assertEqual(code, 2)
+    self.assertIn("free to withdraw", err)
+    args = ["withdraw", "--amount", "5", "--idempotency-key", "k:w3"]
+    self.run_cli(world, *args)
+    world.sign(world.card("sign-message"))
+    world.sign(world.card("sign-typed-data"), key=OTHER_KEY)
+    code, _, err = self.run_cli(world, *args)
+    self.assertEqual(code, 2)
+    self.assertIn("not signed by your wallet", err)
+    self.assertEqual(world.calls("private/withdraw"), [])
 
 
 class CancelAndOrders(Harness):
-    def test_cancel_waits_for_approval_then_cancels(self):
-        world = World()
-        args = ["cancel", "--order-id", "o-9", "--subaccount", "7", "--idempotency-key", "k:x"]
-        code, out, _ = self.run_cli(world, *args)
-        self.assertEqual(out["waiting_for"], "approval")
-        self.assertEqual(rows_of(world.card())["Action"], "Cancel resting order o-9")
-        self.assertEqual(world.calls("private/cancel"), [])
-        world.sign()
-        code, out, err = self.run_cli(world, *args)
-        self.assertEqual(code, 0, err)
-        self.assertEqual(world.calls("private/cancel"), [{"subaccount_id": 7, "order_id": "o-9", "instrument_name": PUT}])
+  def test_cancel_waits_for_approval_then_cancels(self):
+    world = World()
+    args = ["cancel", "--order-id", "o-9", "--subaccount", "7", "--idempotency-key", "k:x"]
+    code, out, _ = self.run_cli(world, *args)
+    self.assertEqual(out["waiting_for"], "approval")
+    self.assertEqual(rows_of(world.card())["Action"], "Cancel resting order o-9")
+    self.assertEqual(world.calls("private/cancel"), [])
+    world.sign()
+    code, out, err = self.run_cli(world, *args)
+    self.assertEqual(code, 0, err)
+    self.assertEqual(world.calls("private/cancel"), [{"subaccount_id": 7, "order_id": "o-9", "instrument_name": PUT}])
 
-    def test_orders_lists_what_rests(self):
-        order = {"order_id": "o-2", "instrument_name": PUT, "direction": "sell", "amount": "0.1", "filled_amount": "0",
-                 "limit_price": "20", "order_status": "open"}
-        world = World(subs=[sub(7, 1, 1000, orders=[order])])
-        code, out, _ = self.run_cli(world, "orders")
-        self.assertEqual(code, 0)
-        self.assertEqual([o["order_id"] for o in out["orders"]], ["o-2"])
-        self.assertEqual(out["reserved_usd"], 300.0)
-        self.assertEqual(world.filed, [])
+  def test_orders_lists_what_rests(self):
+    order = {"order_id": "o-2", "instrument_name": PUT, "direction": "sell", "amount": "0.1", "filled_amount": "0",
+             "limit_price": "20", "order_status": "open"}
+    world = World(subs=[sub(7, 1, 1000, orders=[order])])
+    code, out, _ = self.run_cli(world, "orders")
+    self.assertEqual(code, 0)
+    self.assertEqual([o["order_id"] for o in out["orders"]], ["o-2"])
+    self.assertEqual(out["reserved_usd"], 300.0)
+    self.assertEqual(world.filed, [])
 
 
 class TradingKey(Harness):
-    def trade_key(self):
-        pass
+  def trade_key(self):
+    pass
 
-    def test_two_owner_cards_register_a_key_that_can_trade_and_move_but_never_withdraw(self):
-        world = World()
-        code, out, _ = self.run_cli(world, "login")
-        self.assertEqual(out["waiting_for"], "signature")
-        typed = json.loads(world.flag(world.card("sign-typed-data"), "--data"))
-        data = typed["message"]["data"]
-        words = [int(data[2 + 64 * i: 66 + 64 * i], 16) for i in range((len(data) - 2) // 64)]
-        self.assertEqual(words[4:9], [4, 6, 10, 12, 13])
-        self.assertEqual(words[-1], 0)
-        self.assertTrue(set(words[5:9]).isdisjoint({0, 1, 11}))
-        world.sign(world.card("sign-message"))
-        world.sign(world.card("sign-typed-data"))
-        code, out, err = self.run_cli(world, "login")
-        self.assertEqual(code, 0, err)
-        [body] = world.calls("private/set_session_key")
-        self.assertEqual(body["protocol_scopes"], ["trade:orderbook:option", "trade:rfq:option",
-                                                   "transfer:existing_subaccount", "transfer:new_subaccount"])
-        self.assertEqual((body["offchain_scopes"], body["label"]), (["account_info"], "butler-derive-xyz"))
-        held = self.vault.items[OWNER.lower()]
-        self.assertNotIn("header", held)
-        self.assertNotIn("key", held)
-        self.assertEqual(held["address"], body["public_session_key"])
-        self.assertEqual(list(self.vault.keys[OWNER.lower()]), [body["public_session_key"].lower()])
-        self.assertNotIn("pending", held)
-        secret = "%064x" % self.vault.keys[OWNER.lower()][body["public_session_key"].lower()]
-        self.assertNotIn(secret, json.dumps(venue._SESSIONS))
-        for name in os.listdir(self.tmp.name):
-            with open(os.path.join(self.tmp.name, name)) as fh:
-                self.assertNotIn(secret, fh.read(), name)
+  def test_two_owner_cards_register_a_key_that_can_trade_and_move_but_never_withdraw(self):
+    world = World()
+    code, out, _ = self.run_cli(world, "login")
+    self.assertEqual(out["waiting_for"], "signature")
+    typed = json.loads(world.flag(world.card("sign-typed-data"), "--data"))
+    data = typed["message"]["data"]
+    words = [int(data[2 + 64 * i: 66 + 64 * i], 16) for i in range((len(data) - 2) // 64)]
+    self.assertEqual(words[4:9], [4, 6, 10, 12, 13])
+    self.assertEqual(words[-1], 0)
+    self.assertTrue(set(words[5:9]).isdisjoint({0, 1, 11}))
+    world.sign(world.card("sign-message"))
+    world.sign(world.card("sign-typed-data"))
+    code, out, err = self.run_cli(world, "login")
+    self.assertEqual(code, 0, err)
+    [body] = world.calls("private/set_session_key")
+    self.assertEqual(body["protocol_scopes"], ["trade:orderbook:option", "trade:rfq:option",
+                                               "transfer:existing_subaccount", "transfer:new_subaccount"])
+    self.assertEqual((body["offchain_scopes"], body["label"]), (["account_info"], "butler-derive-xyz"))
+    held = self.vault.items[OWNER.lower()]
+    self.assertNotIn("header", held)
+    self.assertNotIn("key", held)
+    self.assertEqual(held["address"], body["public_session_key"])
+    self.assertEqual(list(self.vault.keys[OWNER.lower()]), [body["public_session_key"].lower()])
+    self.assertNotIn("pending", held)
+    secret = "%064x" % self.vault.keys[OWNER.lower()][body["public_session_key"].lower()]
+    self.assertNotIn(secret, json.dumps(venue._SESSIONS))
+    for name in os.listdir(self.tmp.name):
+      with open(os.path.join(self.tmp.name, name)) as fh:
+        self.assertNotIn(secret, fh.read(), name)
 
-    def test_a_renewed_key_drops_the_old_one_from_the_vault(self):
-        self.vault.put(OWNER, {"wallet": OWNER, "session_key": TRADE_SIGNER, "key": hex(TRADE_KEY),
-                               "expiry_sec": int(venue.time.time()) + 86400})
-        world = World()
-        self.run_cli(world, "login")
-        self.assertEqual(len(self.vault.keys[OWNER.lower()]), 2)
-        world.sign(world.card("sign-message"))
-        world.sign(world.card("sign-typed-data"))
-        code, out, err = self.run_cli(world, "login")
-        self.assertEqual(code, 0, err)
-        [body] = world.calls("private/set_session_key")
-        self.assertEqual(list(self.vault.keys[OWNER.lower()]), [body["public_session_key"].lower()])
+  def test_a_renewed_key_drops_the_old_one_from_the_vault(self):
+    self.vault.put(OWNER, {"wallet": OWNER, "session_key": TRADE_SIGNER, "key": hex(TRADE_KEY),
+                           "expiry_sec": int(venue.time.time()) + 86400})
+    world = World()
+    self.run_cli(world, "login")
+    self.assertEqual(len(self.vault.keys[OWNER.lower()]), 2)
+    world.sign(world.card("sign-message"))
+    world.sign(world.card("sign-typed-data"))
+    code, out, err = self.run_cli(world, "login")
+    self.assertEqual(code, 0, err)
+    [body] = world.calls("private/set_session_key")
+    self.assertEqual(list(self.vault.keys[OWNER.lower()]), [body["public_session_key"].lower()])
 
-    def test_a_signature_that_does_not_recover_to_the_key_is_never_sent(self):
-        Harness.trade_key(self)
-        self.vault.forge = OTHER_KEY
-        world = World()
-        code, out, err = self.run_cli(world, "orders")
-        self.assertNotEqual(code, 0)
-        self.assertIn("did not recover", err)
-        self.assertEqual(world.http, [])
+  def test_a_signature_that_does_not_recover_to_the_key_is_never_sent(self):
+    Harness.trade_key(self)
+    self.vault.forge = OTHER_KEY
+    world = World()
+    code, out, err = self.run_cli(world, "orders")
+    self.assertNotEqual(code, 0)
+    self.assertIn("did not recover", err)
+    self.assertEqual(world.http, [])
 
-    def test_a_duty_s_hands_free_signatures_register_the_key_on_the_next_run(self):
-        world = World()
-        self.run_cli(world, "login")
-        world.sign(world.card("sign-message"), auto=True)
-        world.sign(world.card("sign-typed-data"), auto=True)
-        code, out, err = self.run_cli(world, "login")
-        self.assertEqual(code, 0, err)
-        [body] = world.calls("private/set_session_key")
-        self.assertEqual(self.vault.items[OWNER.lower()]["address"], body["public_session_key"])
+  def test_a_duty_s_hands_free_signatures_register_the_key_on_the_next_run(self):
+    world = World()
+    self.run_cli(world, "login")
+    world.sign(world.card("sign-message"), auto=True)
+    world.sign(world.card("sign-typed-data"), auto=True)
+    code, out, err = self.run_cli(world, "login")
+    self.assertEqual(code, 0, err)
+    [body] = world.calls("private/set_session_key")
+    self.assertEqual(self.vault.items[OWNER.lower()]["address"], body["public_session_key"])
 
-    def key_card_rows(self, locale):
-        world = World()
-        world.locale = locale
-        self.run_cli(world, "login")
-        card = world.card("sign-typed-data")
-        reading = json.loads(world.flag(card, "--reading"))
-        # bevo-server takes at most 8 rows, labels of 40 characters and values of 80; over that it files nothing.
-        self.assertLessEqual(len(reading), 8)
-        self.assertTrue(all(len(k) <= 40 and 0 < len(v) <= 80 for k, v in reading.items()), reading)
-        self.assertLessEqual(len(world.flag(card, "--purpose")), 140)
-        return reading
+  def key_card_rows(self, locale):
+    world = World()
+    world.locale = locale
+    self.run_cli(world, "login")
+    card = world.card("sign-typed-data")
+    reading = json.loads(world.flag(card, "--reading"))
+    # bevo-server takes at most 8 rows, labels of 40 characters and values of 80; over that it files nothing.
+    self.assertLessEqual(len(reading), 8)
+    self.assertTrue(all(len(k) <= 40 and 0 < len(v) <= 80 for k, v in reading.items()), reading)
+    self.assertLessEqual(len(world.flag(card, "--purpose")), 140)
+    return reading
 
-    def test_the_key_card_reads_what_the_key_may_do(self):
-        reading = self.key_card_rows("en")
-        self.assertEqual(list(reading), ["Action", "Permitted", "Not permitted", "Key", "Valid until"])
-        self.assertEqual(reading["Not permitted"], "Withdrawals, or sending funds out of your Derive account")
-        self.assertRegex(reading["Valid until"], r"^\d{1,2} [A-Z][a-z]{2} \d{4} \(365 days\)$")
+  def test_the_key_card_reads_what_the_key_may_do(self):
+    reading = self.key_card_rows("en")
+    self.assertEqual(list(reading), ["Action", "Permitted", "Not permitted", "Key", "Valid until"])
+    self.assertEqual(reading["Not permitted"], "Withdrawals, or sending funds out of your Derive account")
+    self.assertRegex(reading["Valid until"], r"^\d{1,2} [A-Z][a-z]{2} \d{4} \(365 days\)$")
 
-    def test_the_key_card_in_korean(self):
-        reading = self.key_card_rows("ko-KR")
-        self.assertEqual(list(reading), ["작업", "허용", "허용 안 됨", "키", "유효 기한"])
-        self.assertRegex(reading["유효 기한"], r"^\d{4}년 \d{1,2}월 \d{1,2}일 \(365일\)$")
+  def test_the_key_card_in_korean(self):
+    reading = self.key_card_rows("ko-KR")
+    self.assertEqual(list(reading), ["작업", "허용", "허용 안 됨", "키", "유효 기한"])
+    self.assertRegex(reading["유효 기한"], r"^\d{4}년 \d{1,2}월 \d{1,2}일 \(365일\)$")
 
-    def test_the_key_card_in_chinese(self):
-        reading = self.key_card_rows("zh-CN")
-        self.assertEqual(list(reading), ["操作", "允许", "不允许", "密钥", "有效期至"])
-        self.assertRegex(reading["有效期至"], r"^\d{4}年\d{1,2}月\d{1,2}日（365天）$")
+  def test_the_key_card_in_chinese(self):
+    reading = self.key_card_rows("zh-CN")
+    self.assertEqual(list(reading), ["操作", "允许", "不允许", "密钥", "有效期至"])
+    self.assertRegex(reading["有效期至"], r"^\d{4}年\d{1,2}月\d{1,2}日（365天）$")
 
-    def test_the_key_s_expiry_reads_as_a_date_and_its_days(self):
-        expiry = 1804404567
-        self.assertEqual(venue.valid_until(expiry, expiry - 90 * 86400), "7 Mar 2027 (90 days)")
+  def test_the_key_s_expiry_reads_as_a_date_and_its_days(self):
+    expiry = 1804404567
+    self.assertEqual(venue.valid_until(expiry, expiry - 90 * 86400), "7 Mar 2027 (90 days)")
 
-    def test_a_card_the_server_never_filed_is_asked_anew_not_read_forever(self):
-        world = World()
-        self.run_cli(world, "login")
-        refused = world.flag(world.card("sign-message"), "--idempotency-key")
-        answer = world.run
+  def test_a_card_the_server_never_filed_is_asked_anew_not_read_forever(self):
+    world = World()
+    self.run_cli(world, "login")
+    refused = world.flag(world.card("sign-message"), "--idempotency-key")
+    answer = world.run
 
-        def run(argv, **kw):
-            if list(argv[:3]) == ["bevo-read", "request", refused]:
-                return subprocess.CompletedProcess(argv, 1, stdout="", stderr=json.dumps(
-                    {"state": "not_found", "idempotencyKey": refused, "route": "execute"}))
-            return answer(argv, **kw)
+    def run(argv, **kw):
+      if list(argv[:3]) == ["bevo-read", "request", refused]:
+        return subprocess.CompletedProcess(argv, 1, stdout="", stderr=json.dumps(
+            {"state": "not_found", "idempotencyKey": refused, "route": "execute"}))
+      return answer(argv, **kw)
 
-        world.run = run
-        code, _, err = self.run_cli(world, "login")
-        self.assertEqual(code, 2, err)
-        self.assertIn("run it again to ask anew", err)
-        self.assertNotIn("pending", self.vault.items[OWNER.lower()])
-        self.assertEqual(self.vault.keys[OWNER.lower()], {})
-        filed = len(world.filed)
-        code, out, _ = self.run_cli(world, "login")
-        self.assertEqual(out["waiting_for"], "signature")
-        self.assertEqual(len(world.filed), filed + 2)
+    world.run = run
+    code, _, err = self.run_cli(world, "login")
+    self.assertEqual(code, 2, err)
+    self.assertIn("run it again to ask anew", err)
+    self.assertNotIn("pending", self.vault.items[OWNER.lower()])
+    self.assertEqual(self.vault.keys[OWNER.lower()], {})
+    filed = len(world.filed)
+    code, out, _ = self.run_cli(world, "login")
+    self.assertEqual(out["waiting_for"], "signature")
+    self.assertEqual(len(world.filed), filed + 2)
 
-    def test_a_trade_without_the_key_asks_for_it_first(self):
-        world = World()
-        code, out, _ = self.run_cli(world, *OPEN)
-        self.assertEqual(out["waiting_for"], "signature")
-        self.assertFalse([a for a in world.filed if kind_of(a) == "approval"])
+  def test_a_trade_without_the_key_asks_for_it_first(self):
+    world = World()
+    code, out, _ = self.run_cli(world, *OPEN)
+    self.assertEqual(out["waiting_for"], "signature")
+    self.assertFalse([a for a in world.filed if kind_of(a) == "approval"])
 
 
 if __name__ == "__main__":
-    unittest.main()
+  unittest.main()
