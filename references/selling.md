@@ -199,6 +199,9 @@ back, the asset is falling toward the strike and they would rather pay than buy 
 there, or they need the USDC. Buying back after a sharp fall usually locks in a loss
 that expiry might not have; say so, and let them choose.
 
+A market order buys it back now when the ceiling will not: `buying.md` § Market order (the
+bad case and the ownership question come first).
+
 ## The wheel
 
 After a put is assigned, the classic next note is a covered call on the asset. Not

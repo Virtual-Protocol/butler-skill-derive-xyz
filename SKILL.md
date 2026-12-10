@@ -26,6 +26,7 @@ write, copy or edit a script, or trim its output. Read a reference only when a s
 | "buy an ETH call on Derive, up to $200" | `quote --side buy` (step 2, `references/buying.md`) |
 | "sell my call back", "buy back my put" | `account`, then `quote --side close` or `buyback` (step 2) |
 | "at my price", "or better", "cancel my order" | `references/resting.md` |
+| "market order" | step 5 with `--order market` (`references/buying.md` § Market order) |
 | "deposit $20 into Derive" | `deposit` (step 4), before any other read |
 | "withdraw from Derive" | `account`, then `withdraw` (step 7) |
 
@@ -84,14 +85,13 @@ ask, and file nothing this turn.
    as written.
 
 3. [ADAPT] Offer it using **only** quote fields, its `warnings` said as written:
-   - **Fees:** "$0.65 in fees: $0.62 to Derive, $0.03 Virtuals platform fee"; 0: "no Virtuals platform fee".
    - **Sell:** `bad_case` first, then `net_premium_usd`, the lock to `expiry`; `apr_pct`
      last. Then, on its own: *"Happy to own 0.13 ETH at $2,200 on 30 October?"* A no or a
      vague answer ends it.
    - **Buy:** not yield; `cost_line`; the ceiling is all they can lose; `breakeven`.
      With `worked`, the three routes; then `route_question` and *"you can lose the whole $199.54 - yes?"*.
    - **Close (sell back):** `net_proceeds_usd` against what they paid (`costUsd`). Ask the
-     floor (`min_proceeds_usd` suggested).
+     floor (`min_proceeds_usd` suggested; `null`: market order only).
    - **Close (buy back):** `total_cost_usd`, then `result_usd`; it frees `frees`. Ask the
      ceiling (`max_cost_usd` suggested). Waiting costs nothing.
 
@@ -151,9 +151,7 @@ ask, and file nothing this turn.
 
 ### Portfolio
 
-`scripts/portfolio.py` is Butler's Platforms sync; in chat use `account`. Its notices: a heads-up
-a day before expiry, and the outcome once settled; never from orders. A duty's
-`REPORTS_OWN_POSITIONS` or `REPORTS_POSITIONS` silences them.
+`scripts/portfolio.py` is Butler's Platforms sync (a heads-up a day before expiry, the outcome once settled; a duty's `REPORTS_OWN_POSITIONS` or `REPORTS_POSITIONS` silences them); in chat use `account`.
 
 ### Duty usage
 
@@ -179,11 +177,11 @@ the owner asks for is a new quote, a new yes and a new key.
 
 | Outcome | What to do |
 | --- | --- |
-| `waivable: true` | A safeguard: say its `text`, ask if they still want it; a yes re-quotes with `--waive` (`references/helper.md`). |
+| `waivable: true` | A safeguard: say its `text`, ask if they still want it; a yes re-quotes with `--waive` (`references/helper.md`; already accepted in their words: don't ask). |
 | `no live bid` / `no live ask` | Opening: another strike, expiry or asset, or stop. Closing: nobody bids now; holding costs nothing. |
 | `collateral too small`, `budget too small` | Under Derive's minimum: give its figures; stop unless they name another strike, expiry or amount. |
 | Exit 2 (refused) | Nothing traded: give its reason; never raise a bound the owner agreed. |
-| No fill | Nobody took the agreed bound; nothing moved. Re-quote, re-ask, offer RFQ (`references/rfq.md`); never re-file it. |
+| No fill, `nobody on Derive's book` | Nothing moved; say the reason. Re-quote, re-ask, offer RFQ (`references/rfq.md`) or a market order; never re-file. |
 | Buy failed over `--max-cost` | Give the reason; read `positions` (what shows there was bought). Never buy again. |
 | Deposit refused, failed or partial | Give the reason; re-read the account before another. `run setup first`: `setup` on their yes, then deposit. |
 | Withdraw or `:home` failed | Give the reason, and stop (`only $N is free`: the rest backs sold puts). |

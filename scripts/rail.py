@@ -622,6 +622,13 @@ WORDS = {
         "order_rfq": "RFQ: the best maker quote inside the bound, all or nothing",
         "order_sell": "{kind} limit sell {amount} at {price} or more per contract{ro}",
         "order_buy": "{kind} limit buy {amount} at {price} or less per contract{ro}",
+        "order_sell_ioc": "IOC limit sell {amount} at {price} or more each (bid now {book}){ro}",
+        "order_buy_ioc": "IOC limit buy {amount} at {price} or less each (ask now {book}){ro}",
+        "order_market_sell": "Market sell {amount} now at the bid ({book}), none under {price}{ro}",
+        "order_market_buy": "Market buy {amount} now at the ask ({book}), none over {price}{ro}",
+        "recv_market": "About {gross} at the bid now, less about {fee} in fees",
+        "recv_market_min": "About {gross} at the bid, less about {fee} fees; at least {usd}",
+        "pay_market": "About {gross} at the ask now, plus about {fee} fees; at most {usd}",
         "reduce_only": ", reduce-only",
         "recv_min": "At least {usd} after fees", "recv_price": "${price} per contract or more, before fees",
         "pay_max": "At most {usd}, fees included",
@@ -675,6 +682,13 @@ WORDS = {
         "order_rfq": "RFQ: 한도 안의 최우선 마켓메이커 호가, 전량 체결 아니면 미체결",
         "order_sell": "{kind} 지정가 매도 {amount}, 계약당 {price} 이상{ro}",
         "order_buy": "{kind} 지정가 매수 {amount}, 계약당 {price} 이하{ro}",
+        "order_sell_ioc": "IOC 지정가 매도 {amount}, 개당 {price} 이상 (현재 매수호가 {book}){ro}",
+        "order_buy_ioc": "IOC 지정가 매수 {amount}, 개당 {price} 이하 (현재 매도호가 {book}){ro}",
+        "order_market_sell": "시장가 매도 {amount}, 현재 매수호가 {book}, 개당 최저 {price}{ro}",
+        "order_market_buy": "시장가 매수 {amount}, 현재 매도호가 {book}, 개당 최고 {price}{ro}",
+        "recv_market": "현재 매수호가로 약 {gross}, 수수료 약 {fee} 차감",
+        "recv_market_min": "매수호가로 약 {gross}, 수수료 약 {fee} 차감; 최소 {usd}",
+        "pay_market": "현재 매도호가로 약 {gross}, 수수료 약 {fee} 추가; 최대 {usd}",
         "reduce_only": ", 포지션 축소 전용",
         "recv_min": "수수료 후 최소 {usd}", "recv_price": "계약당 ${price} 이상, 수수료 전",
         "pay_max": "수수료 포함 최대 {usd}",
@@ -727,6 +741,13 @@ WORDS = {
         "order_rfq": "RFQ：限额内最优做市商报价，全部成交或不成交",
         "order_sell": "{kind} 限价卖出 {amount}，每张不低于 {price}{ro}",
         "order_buy": "{kind} 限价买入 {amount}，每张不高于 {price}{ro}",
+        "order_sell_ioc": "IOC 限价卖出 {amount}，每张不低于 {price}（当前买价 {book}）{ro}",
+        "order_buy_ioc": "IOC 限价买入 {amount}，每张不高于 {price}（当前卖价 {book}）{ro}",
+        "order_market_sell": "市价卖出 {amount}，当前买价 {book}，每张不低于 {price}{ro}",
+        "order_market_buy": "市价买入 {amount}，当前卖价 {book}，每张不高于 {price}{ro}",
+        "recv_market": "按当前买价约 {gross}，扣除约 {fee} 费用",
+        "recv_market_min": "按买价约 {gross}，扣除约 {fee} 费用；至少 {usd}",
+        "pay_market": "按当前卖价约 {gross}，另加约 {fee} 费用；最多 {usd}",
         "reduce_only": "，仅减仓",
         "recv_min": "扣费后至少 {usd}", "recv_price": "每张不低于 ${price}，未扣费",
         "pay_max": "含费最多 {usd}",
@@ -1348,7 +1369,7 @@ def watch(out, key):
 
 
 def money_text(value):
-    return "$%.2f" % value
+    return "-$%.2f" % -value if value < 0 else "$%.2f" % value
 
 
 def outcome_line(out):

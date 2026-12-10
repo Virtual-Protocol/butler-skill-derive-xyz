@@ -162,6 +162,8 @@ nothing is recorded and the notices carry no `placedFrom`.
 
 - The Virtuals platform fee on Derive starts at 0 (`PLATFORM_FEE_RATE` in `scripts/derive.py`).
 
+- Confirm Derive market orders (`--order market`) on staging.
+
 - `bevo-wallet sign-typed-data` from chat and `acp wallet sign-message` must be released
   on every butler that installs this skill.
 - An options ask that names no venue: this skill runs nothing and asks which venue; no skill
@@ -196,6 +198,10 @@ nothing is recorded and the notices carry no `placedFrom`.
 - **One idempotency key per trade**: the same key never trades twice. Exit 3 or an
   unclear answer is never re-run: read the account.
 - **Full collateral.** A put's size is what the collateral fully covers.
+- **Book prices, bound checks.** Every book order is priced from the current book (a sale just
+  under the best bid, a buy just over the best ask). The owner's bound is a check and a clamp
+  only: a book that cannot meet it is refused before any card, saying what it pays against it.
+  `--order market` (Derive's `order_type: "market"`) is the owner's choice in chat, never a duty's.
 
 A quote sorts what stands in a trade's way three ways: venue limits (`reasons`), which
 nothing waives; safeguards (`safeguards`, `waivable: true`), held until the owner's yes
@@ -207,6 +213,7 @@ and re-quoted with `--waive <ids>`; and warnings, said as written.
 | fees / premium | 15% | 30% (`fees`) | sell, buy |
 | premium | under $1 | - | sell |
 | depth < size | yes | - | all |
+| book misses the bound | - | refused before the card | all |
 
 ## Measurements
 

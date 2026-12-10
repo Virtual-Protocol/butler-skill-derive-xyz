@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Orders are priced from the book, and the owner's bound is only a check.** A sale used to be priced
+  backwards from the least the owner would take (on staging, a floor of $0.20 became a limit of 7.5 while
+  the best bid was 2.7, so nothing could fill). Now a sale goes just under the best bid and a buy just over
+  the best ask; a bound the book cannot meet is refused before any card, saying what the book pays. New
+  `--order market` (Derive's market order, the owner's choice in chat, refused in a duty); quotes carry a
+  `market` block. A close whose fees take the whole bid is now a `fees` safeguard, not a refusal, and the
+  suggested floors are set at Derive's fee ceiling.
+
 - **The login header is no longer kept in the vault:** each account read signs a fresh one in the vault.
 
 - **The skill never holds a key.** The trading key is made inside Butler's vault

@@ -432,7 +432,7 @@ class TwoRuns(Harness):
                          {k: v for k, v in typed["message"].items()
                           if k not in ("summary", "key", "detailsHash", "deadline")})
         self.assertEqual(rows["Action"], "Sell 0.10 %s (opens a put)" % PUT)
-        self.assertEqual(rows["Order"], "IOC limit sell 0.10 at 18.1 or more per contract")
+        self.assertEqual(rows["Order"], "IOC limit sell 0.10 at 18.4 or more each (bid now 19.0)")
         self.assertEqual(rows["You receive"], "At least $1.20 after fees")
         self.assertEqual(rows["Collateral"], "$300.00 USDC locked until it settles")
         self.assertEqual(rows["Account"], "Derive subaccount 7 (PRIME)")
@@ -455,19 +455,19 @@ class TwoRuns(Harness):
         [order] = world.calls("private/order")
         self.assertEqual({k: order[k] for k in ("subaccount_id", "instrument_name", "direction", "limit_price", "amount",
                                                 "order_type", "time_in_force", "referral_code", "signer")},
-                         {"subaccount_id": 7, "instrument_name": PUT, "direction": "sell", "limit_price": "18.1",
+                         {"subaccount_id": 7, "instrument_name": PUT, "direction": "sell", "limit_price": "18.4",
                           "amount": "0.1", "order_type": "limit", "time_in_force": "ioc", "referral_code": "virtuals",
                           "signer": TRADE_SIGNER})
         self.assertNotIn("reduce_only", order)
         self.assertNotIn("extra_fee", order)
-        data = derive.encode_trade(ASSET, "123", "18.1", "0.10", order["max_fee"], 7, False)
+        data = derive.encode_trade(ASSET, "123", "18.4", "0.10", order["max_fee"], 7, False)
         typed = venue.derive_action(7, order["nonce"], derive.MODULES["trade"], data, order["signature_expiry_sec"],
                                     OWNER, TRADE_SIGNER)
         self.assertEqual(venue.recover_address(venue.derive_action_digest(typed), order["signature"]), TRADE_SIGNER)
         _, _, headers = [h for h in world.http if h[0] == "private/order"][0]
         self.assertEqual(headers["X-derivewallet"], OWNER)
         self.assertEqual(out["filled_size"], 0.1)
-        self.assertEqual(out["net_usd"], 1.21)
+        self.assertEqual(out["net_usd"], 1.24)
         self.assertEqual(out["collateral"], "$300.00 USDC")
         self.assertEqual((out["venue_fee_usd"], out["platform_fee_usd"]), (0.6, 0.0))
 
@@ -574,13 +574,107 @@ class Bounds(Harness):
         buy = ["buy", "--instrument", PUT, "--size", "0.1", "--max-cost", "3", "--idempotency-key", "k:buy"]
         self.run_cli(world, *buy)
         rows = rows_of(world.card())
-        # (3 - 0.6018) / 0.1 = 23.98 -> 23.9, never up.
-        self.assertEqual(rows["Order"], "IOC limit buy 0.10 at 23.9 or less per contract")
+        self.assertEqual(rows["Order"], "IOC limit buy 0.10 at 21.7 or less each (ask now 21.0)")
         self.assertEqual(rows["You pay"], "At most $3.00, fees included")
+        world = World()
+        self.run_cli(world, *buy[:5], "--max-cost", "2.75", "--idempotency-key", "k:clamp")
+        # (2.75 - 0.6018) / 0.1 = 21.48 -> 21.4, never up: the ceiling narrows the allowance.
+        self.assertIn("at 21.4 or less", rows_of(world.card())["Order"])
         world = World(ticker={"I": "3000", "M": "20", "a": "21", "b": "19", "minp": "30"})
         code, _, err = self.run_cli(world, *buy[:-1] + ["k:buy2"])
         self.assertEqual(code, 2)
         self.assertIn("price band", err)
+
+    def test_a_floor_the_book_cannot_meet_files_nothing(self):
+        held = sub(7, 1, 1000, positions=[{"instrument_name": PUT, "amount": "0.1", "average_price": "15"}])
+        world = World(subs=[held], ticker={"I": "3000", "M": "3", "a": "3.1", "b": "2.7"})
+        code, _, err = self.run_cli(world, "close", "--instrument", PUT, "--size", "0.1", "--min-proceeds", "0.2",
+                                    "--idempotency-key", "k:floor")
+        self.assertEqual(code, 2)
+        for text in ("nobody", "$0.20", "-$0.28"):
+            self.assertIn(text, err)
+        self.assertEqual(world.filed, [])
+        self.assertEqual(world.calls("private/order"), [])
+
+    def test_a_market_sell_back_has_no_floor_and_reaches_under_the_bid(self):
+        held = sub(7, 1, 1000, positions=[{"instrument_name": PUT, "amount": "0.1", "average_price": "15"}])
+        close = ["close", "--instrument", PUT, "--size", "0.1", "--order", "market", "--idempotency-key", "k:mkt"]
+        world = World(subs=[held], ticker={"I": "3000", "M": "3", "a": "3.1", "b": "2.7"})
+        self.run_cli(world, *close)
+        self.assertEqual(rows_of(world.card())["Order"], "Market sell 0.10 now at the bid (2.7), none under 2.3, reduce-only")
+        world.sign()
+        code, _, err = self.run_cli(world, *close)
+        self.assertEqual(code, 0, err)
+        [order] = world.calls("private/order")
+        self.assertEqual((order["order_type"], order["time_in_force"], order["reduce_only"], order["limit_price"]),
+                         ("market", "ioc", True, "2.3"))
+        world = World(subs=[held], ticker={"I": "3000", "M": "3", "a": "3.1", "b": "2.7", "minp": "2.5"})
+        self.run_cli(world, *close[:-1] + ["k:mkt2"])
+        self.assertIn("none under 2.5", rows_of(world.card())["Order"])
+        world = World(subs=[held], ticker={"I": "3000", "M": "20", "a": "21", "b": "19", "minp": "25"})
+        code, _, err = self.run_cli(world, "close", "--instrument", PUT, "--size", "0.1", "--min-proceeds", "1",
+                                    "--idempotency-key", "k:band")
+        self.assertEqual(code, 2)
+        self.assertIn("price band", err)
+        self.assertEqual(world.filed, [])
+
+    def test_a_market_buy_needs_a_ceiling_and_shows_the_book(self):
+        buy = ["buy", "--instrument", PUT, "--size", "0.1", "--order", "market", "--idempotency-key", "k:mb"]
+        world = World()
+        code, _, err = self.run_cli(world, *buy)
+        self.assertEqual(code, 2)
+        self.assertEqual(world.filed, [])
+        self.run_cli(world, *buy[:-2], "--max-cost", "3", "--idempotency-key", "k:mb2")
+        rows = rows_of(world.card())
+        self.assertEqual(rows["Order"], "Market buy 0.10 now at the ask (21.0), none over 23.1")
+        self.assertTrue(rows["You pay"].startswith("About $2.10 at the ask now"))
+        self.assertTrue(rows["You pay"].endswith("at most $3.00"))
+
+    def test_a_ceiling_under_the_ask_is_refused_before_any_card(self):
+        world = World()
+        code, _, err = self.run_cli(world, "buy", "--instrument", PUT, "--size", "0.1", "--max-cost", "2.6",
+                                    "--idempotency-key", "k:cap")
+        self.assertEqual(code, 2)
+        self.assertIn("nobody on Derive's book sells inside your ceiling", err)
+        self.assertEqual(world.filed, [])
+
+    def test_the_order_is_never_re_priced_after_the_card(self):
+        world = World()
+        self.run_cli(world, *OPEN)
+        world.sign()
+        world.ticker = {"I": "3000", "M": "20", "a": "11", "b": "10"}
+        code, _, err = self.run_cli(world, *OPEN)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(world.calls("private/order")[0]["limit_price"], "18.4")
+
+    def test_a_fill_under_the_approved_limit_is_an_anomaly(self):
+        world = World(order_answer=lambda p: {
+            "order": {"order_id": "o-1", "filled_amount": p["amount"], "order_fee": "0.6", "order_status": "filled"},
+            "trades": [{"trade_price": "18.0", "trade_amount": p["amount"]}]})
+        self.run_cli(world, *OPEN)
+        world.sign()
+        code, _, _ = self.run_cli(world, *OPEN)
+        self.assertEqual(code, 3)
+
+    def test_a_market_order_is_refused_in_a_duty(self):
+        world = World()
+        code, _, err = self.run_cli(world, "buy", "--instrument", PUT, "--size", "0.1", "--max-cost", "3",
+                                    "--order", "market", "--wallet", self.OTHER, "--auto-execute",
+                                    "--idempotency-key", "k:duty")
+        self.assertEqual(code, 2)
+        self.assertEqual(world.http, [])
+
+    OTHER = "0x" + "ab" * 20
+
+    def test_book_limit_reaches_past_the_book_and_stays_in_the_band(self):
+        band = {"minp": "2.5", "maxp": "22"}
+        self.assertEqual(derive.book_limit("sell", 19.0, "0.1", {}, 0.03, 2), 18.4)
+        self.assertEqual(derive.book_limit("sell", 2.7, "0.1", {}, 0.10, 4), 2.3)
+        self.assertEqual(derive.book_limit("sell", 2.7, "0.1", band, 0.10, 4), 2.5)
+        self.assertEqual(derive.book_limit("sell", 0.2, "0.1", {}, 0.10, 4), 0.1)
+        self.assertEqual(derive.book_limit("buy", 21.0, "0.1", {}, 0.03, 2), 21.7)
+        self.assertEqual(derive.book_limit("buy", 21.0, "0.1", {}, 0.10, 4), 23.1)
+        self.assertEqual(derive.book_limit("buy", 21.0, "0.1", band, 0.10, 4), 22.0)
 
     def test_a_resting_close_is_refused_and_a_close_is_reduce_only(self):
         held = sub(7, 1, 1000, positions=[{"instrument_name": PUT, "amount": "0.2", "average_price": "15"}])

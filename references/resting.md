@@ -14,7 +14,7 @@ price ("sell it at $41 or better", "leave a limit order", "only if it gets to $8
 | `gtc` | Waits at their price; if the book already pays that, it fills at once | The default for "at my price" |
 | `post-only` | The same, but refused if it would fill at once | Only when they asked never to take the book |
 
-No other kind: a market order has no price they agreed to.
+No other kind rests; a market order fills at once or not at all (`buying.md` § Market order).
 
 ## The command
 

@@ -572,6 +572,50 @@ class PlatformFeeTest(unittest.TestCase):
 
 
 
+class MarketQuoteTest(unittest.TestCase):
+    def quote(self, *argv, **ticker):
+        h = fee_helper(0)
+        h.tickers_for = lambda cur, expiry: {ETH_CALL: dict(TICKER, **ticker)}
+        code, out, err = run(h, "quote", *argv)
+        self.assertEqual(code, 0, err)
+        return json.loads(out)
+
+    def test_a_close_floor_sits_under_what_the_bid_nets_at_the_fee_ceiling(self):
+        q = self.quote(*CLOSE[1:])
+        self.assertEqual(q["min_proceeds_usd"], 44.53)
+        self.assertEqual(q["market"]["worst_price"], 43.2)
+        self.assertEqual(q["market"]["worst_net_usd"], 42.1)
+
+    def test_a_buy_and_a_buy_back_carry_the_market_ceiling(self):
+        buy = ("--side", "buy", "--product", "call", "--underlying", "ETH", "--size", "1", "--strike", "1900")
+        back = self.quote("--side", "buyback", "--instrument", ETH_CALL, "--size", "1")
+        for q in (back, self.quote(*buy)):
+            self.assertEqual((q["market"]["worst_price"], q["market"]["max_cost_usd"]), (55.0, 56.13))
+        capped = self.quote(*buy[:-4], "--budget", "53.66", "--strike", "1900")
+        self.assertEqual((capped["market"]["worst_price"], capped["market"]["max_cost_usd"]), (52.5, 53.66))
+
+    def test_fees_that_take_the_whole_bid_are_a_safeguard_not_a_refusal(self):
+        args = CLOSE[1:]
+        q = self.quote(*args, b="0.4", M="0.5")
+        self.assertEqual((q["reasons"], [s["id"] for s in q["safeguards"]]), ([], ["fees"]))
+        self.assertIsNone(q["min_proceeds_usd"])
+        self.assertFalse(q["tradeable"])
+        q = self.quote(*args, "--waive", "fees", b="0.4", M="0.5")
+        self.assertTrue(q["tradeable"])
+        self.assertEqual(q["waive"], "fees")
+
+    def test_the_suggested_floor_is_one_the_book_can_meet(self):
+        sys.path.insert(0, str(SCRIPT.parent))
+        import derive
+        q = self.quote(*CLOSE[1:], b="0.70", M="0.75")
+        inst = dict(INST, tick_size="0.1")
+        ticker = dict(TICKER, b="0.70", M="0.75")
+        ceiling = derive.fee_ceiling_usd(inst, 2000.0, 0.75, 1.0)
+        plan = derive.plan_order(inst, ticker, 2000.0, ceiling, "sell", 1.0, net_min=q["min_proceeds_usd"],
+                                 reduce_only=True)
+        self.assertLessEqual(float(plan["limit_price"]), 0.7)
+
+
 class OthersLineTest(unittest.TestCase):
     """A Derive reply ends offering the other venues that do the same open, by name alone."""
 

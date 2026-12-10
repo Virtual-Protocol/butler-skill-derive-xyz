@@ -101,6 +101,9 @@ and the line it crossed, and `waived`.
    Quote again with `--waive fees`, file from it, and say the new share as you hand them the
    card ("fees are now 32% of the premium"). Never ask a second time. A `spread`
    safeguard, or any other change, asks again.
+5. Already accepted: their own words already accept that loss or price ("sell it
+   whatever it gets", "I know it loses"): quote with `--waive`, file, say the text once,
+   and never ask again.
 
 ## The minimum, before an amount
 
@@ -125,7 +128,8 @@ lowest strike, or `null` when the put is that one. Puts only.
 | `fee_usd` | the whole fee: Derive's taker fee plus the Virtuals platform fee |
 | `venue_fee_usd`, `platform_fee_usd` | `fee_usd` in its two parts: Derive's, and the Virtuals platform fee (`0`: none). Every quote carries them |
 | `net_premium_usd` | what the owner receives: `premium_usd` less `fee_usd` |
-| `min_premium_usd` | 95% of `net_premium_usd`, rounded down to the cent; passed to `--min-premium` |
+| `min_premium_usd` | 95% of what the bid nets at Derive's fee ceiling, rounded down to the cent; passed to `--min-premium` |
+| `market` | the `--order market` terms when the book has a bid: `worst_price`, `worst_net_usd`, and `line`, said as written (`buying.md` § Market order) |
 | `apr_pct` | the net premium over the collateral, annualised - "if you kept doing this" |
 | `breakeven` | strike less the bid for a put, plus it for a call |
 | `bad_case` | put only: `price`, the asset `fall_pct` (25) below spot, and `loss_usd`, what the note is down at expiry there, premium already counted. The bad case is said with these, first |
@@ -176,7 +180,8 @@ weekly.
 | `fee_usd` | Derive's taker fee plus the Virtuals platform fee, split as on a sell |
 | `total_cost_usd` | `premium_usd` plus `fee_usd`: what the owner pays at today's ask |
 | `max_cost_usd` | the ceiling: about 5% over `total_cost_usd`, rounded up to the cent, never over the budget; passed to `--max-cost` unless the owner sets their own. It is what the owner agrees they can lose |
-| `cost_line` | the price as the owner hears it: today's total with its premium and fee, then the ceiling and its room. Said as written |
+| `cost_line` | the price as the owner hears it: today's total with its premium and fee, then that it buys at the ask and never over the ceiling. Said as written |
+| `market` | the `--order market` terms when the book has an ask: `worst_price`, `max_cost_usd` (what `--max-cost` takes) and `line`, said as written; absent when the ceiling is under today's total |
 | `breakeven` | at expiry: strike plus total cost per contract for a call, minus it for a put |
 | `overpay_vs_fair_vol_pts` | how far the ask sits over Derive's own mark; positive for a buyer |
 | `fair_value_usd` | Derive's mark times the size |
@@ -201,13 +206,15 @@ Prices selling back `--size` contracts of `--instrument`, an option the owner ho
 | `proceeds_usd` | the bid times the size, before fees |
 | `fee_usd` | Derive's fee for the sale plus the Virtuals platform fee, split as on a sell |
 | `net_proceeds_usd` | what the owner receives: `proceeds_usd` less `fee_usd` |
-| `min_proceeds_usd` | 95% of `net_proceeds_usd`, rounded down; the suggested `--min-proceeds` |
+| `min_proceeds_usd` | 95% of what the bid nets at Derive's fee ceiling, rounded down; the suggested `--min-proceeds`; `null` when the fee takes all the bid pays (market order only) |
+| `market` | as for a sale: `worst_price`, `worst_net_usd`, `line` |
 | `fair_value_usd` | Derive's mark times the size |
 | `edge_vs_fair_vol_pts` | how far the bid sits under mark; negative is the spread |
 | `warnings` | the market is wide, or fees take a big share: say so, it does not stop a close |
 
-A close is refused (`tradeable: false`) only when there is no bid or the fee is more
-than the bid pays; a bid thinner than the size warns it may fill part-way. An owner
+A close is refused (`tradeable: false`) only when there is no bid; a fee that takes all the
+bid pays is the `fees` safeguard (`waivable`, `--waive fees`), and a bid thinner than the
+size warns it may fill part-way. An owner
 cutting a loss may accept a wide market; tell them it is wide.
 
 ## The buy-back quote, field by field
@@ -224,6 +231,7 @@ what they got for it: `net_usd` from the open's fill, or the position's `costUsd
 | `fee_usd` | Derive's fee for the buy-back plus the Virtuals platform fee, split as on a sell |
 | `total_cost_usd` | `cost_usd` plus `fee_usd`: what ending the note costs at today's ask |
 | `max_cost_usd` | about 5% over `total_cost_usd`, rounded up to the cent; the suggested `--max-cost` |
+| `market` | as for a buy: `worst_price`, `max_cost_usd`, `line` |
 | `premium_received_usd` | as given (absent without `--premium-received`) |
 | `result_usd` | `premium_received_usd` less `total_cost_usd`: what the note made, or lost if negative, once bought back |
 | `frees` | the collateral it releases: USDC for a put, units of the asset for a call |
