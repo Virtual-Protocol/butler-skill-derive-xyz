@@ -219,6 +219,9 @@ cutting a loss may accept a wide market; tell them it is wide.
 
 ## The buy-back quote, field by field
 
+A short position (negative size) is `--side buyback` with the size positive and `--premium-received` the position's `costUsd` scaled to it.
+
+
 Prices buying back `--size` contracts of `--instrument`, a note the owner **sold** (a
 negative `size` in `account`), on the ask now. `--premium-received` is
 what they got for it: `net_usd` from the open's fill, or the position's `costUsd` in
@@ -243,6 +246,21 @@ A buy-back is refused only when there is no ask; an ask thinner than the size wa
 may fill part-way. An owner getting out of a falling put may accept a wide market; tell
 them it is wide.
 
+
+## After the card
+
+Asked later, the same command again reports the fill, maybe partial: `filled_size` (0: none),
+`avg_price`, open `net_usd` and `collateral`, buy `total_cost_usd`, close `net_usd` or
+`total_cost_usd`; `moved_first`: USDC moved first, say so; fees `venue_fee_usd` and
+`platform_fee_usd`, Virtuals named, at 0 too. `resting`: on the book.
+
+Offering a quote: a sale gives `bad_case` first, then `net_premium_usd`, the lock to `expiry`,
+`apr_pct` last, then on its own *"Happy to own 0.13 ETH at $2,200 on 30 October?"*. A buy is not
+yield: `cost_line`, the ceiling is all they can lose, `breakeven`; with `worked`, the three
+routes, then `route_question` and *"you can lose the whole $199.54 - yes?"*. A sell-back gives
+`net_proceeds_usd` against what they paid (`costUsd`) and asks the floor (`min_proceeds_usd`
+suggested; `null`: market order only). A buy-back gives `total_cost_usd`, then `result_usd`
+and `frees`, and asks the ceiling (`max_cost_usd` suggested); waiting costs nothing.
 
 ## The scripts
 
