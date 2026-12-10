@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - **The portfolio read carries the close-out view.** A `done` envelope adds a top-level `closeOut` (free cash, in transit, each position with its mark, the closing side of the book, entry price, expiry and whether the fair-close rule can close it now, resting orders, `held`, `holdUntil`), and an error envelope adds `knownAccount: true` when this butler holds a trading key or a withdrawal record for the wallet. `venue.py precheck` is now a thin wrapper over the same function (`venue.close_out`), so the two always agree. A wallet that never used Derive stays `not_used` and reads no price.
 

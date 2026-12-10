@@ -285,7 +285,7 @@ def _position(address, p, stamp, started, now, blocked=()):
     if (p.get("expirySec") or 0) <= now():
         return [("kept", {"key": p["instrument"],
                           "title": ("%s: %s" % (_title(p), EXPIRED_KEPT % account.day(p["expirySec"])))[:ROW_TITLE_MAX],
-                          "valueUsd": value, "reason": "not_closable"})]
+                          "valueUsd": value, "reason": "position_kept"})]
     later = [("pending", {"key": p["instrument"], "title": _row_title(
         "%s: close-out continues next run" % _title(p), p), "valueUsd": value, "approvalId": None})]
     if p["instrument"] in blocked:

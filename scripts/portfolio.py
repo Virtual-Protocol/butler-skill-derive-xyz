@@ -380,13 +380,28 @@ def read(address):
         return _read(address)
 
 
+def _without_account(address, started):
+    """`not_used`, unless a withdrawal of this wallet is still on its way: then it is the close-out of an
+    empty account, so that money keeps the wallet from being deleted."""
+    if not transit._read()["records"].get(address.lower()):
+        return {"ok": True, "status": "not_used"}
+    import venue
+    empty = {"exists": False, "accounts": [], "positions": [], "openOrders": []}
+    out = {"ok": True, "status": "done", "data": to_portfolio(address, empty), "notices": [], "awakeUntil": None}
+    try:
+        out["closeOut"] = venue.close_out(address, empty, deadline=started + READ_BUDGET_SECONDS)
+    except (rail.Unreadable, rail.Refused):
+        pass
+    return out
+
+
 def _read(address):
     started = time.time()
     read_only()
     try:
         ids = account.derive_subaccount_ids(address, _login(address))
         if not ids:
-            return {"ok": True, "status": "not_used"}
+            return _without_account(address, started)
         body = account.read_derive(address, ids, universes=False)
     except derive.DeriveError as exc:
         text = str(exc)
@@ -405,7 +420,7 @@ def _read(address):
                                        "key for it; `derive.py setup` registers one")
     view = body.get("account") or {}
     if not view.get("exists"):
-        return {"ok": True, "status": "not_used"}
+        return _without_account(address, started)
     now = time.time()
     preview = os.environ.get("BEVO_NOTICE_PREVIEW") == "1"
     settlements, spots = venue_inputs(address, view, now, preview)
@@ -449,6 +464,8 @@ def main(argv):
     except Exception as e:  # noqa: BLE001 - the sync takes one envelope, whatever happened
         out = {"ok": False, "status": "error", "data": None,
                "error": {"code": "UNEXPECTED", "message": ("%s: %s" % (type(e).__name__, e))[:200]}}
+        if address and known_account(address):
+            out["knownAccount"] = True
     print(json.dumps(out))
     return 0
 

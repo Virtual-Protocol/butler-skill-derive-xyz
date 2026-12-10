@@ -1,7 +1,7 @@
 ---
 name: derive-xyz
 description: Options on Derive (derive.xyz), only when the owner names Derive - sell a put for income, buy a call or put, close early, deposit, check, withdraw. No venue named is not this.
-version: 0.1.0
+version: 0.2.0
 metadata: {"butler":{"moneyMoving":true,"keywords":["derive","derive.xyz","derive options","options on derive","sell a put on derive","buy a call on derive","buy a put on derive","my derive account","my derive positions","derive balance","free usdc on derive","deposit to derive","deposit into derive","withdraw from derive","close my derive option","buy back my derive put","sell my derive call back","derive limit order","cancel my derive order","derive rfq","put income on derive","weekly puts on derive","what does derive list","steady income on derive","auto-roll on derive","sell a put every week on derive","derive order manager"],"requires":{"bins":["python3","node","bevo-read","bevo-wallet","acp"]},"venue":{"id":"derive-xyz","precheck":["python3","scripts/venue.py","precheck"],"withdraw":["python3","scripts/venue.py","withdraw"]},"portfolio":{"script":"scripts/portfolio.py","site":"https://www.derive.xyz","name":"Derive","chains":["evm"],"icon":"assets/icon.png"},"templates":["derive-put-delivery","derive-order-manager"]}}
 ---
 
@@ -135,7 +135,22 @@ ask, and file nothing this turn.
 
 ### Portfolio
 
-`scripts/portfolio.py` is Butler's Platforms sync; in chat use `account`.
+`scripts/portfolio.py --address <wallet>` is Butler's Platforms sync (`--walletid` is accepted and
+ignored); it exports `read(address)`, has no subcommands, and in chat you use `account` instead.
+Run by hand it prints one envelope, e.g. `{"ok":true,"status":"done","data":{"valueUsd":112.4,...},
+"notices":[],"awakeUntil":null,"closeOut":{...}}`.
+
+- `valueUsd`: Derive's own worth of every subaccount (collateral plus options at mark, a sold option
+  counted against it), never under 0. It leaves the wallet's USDC on Ethereum to the wallet's figures.
+- Positions: `size` is the contracts held, `entryPrice`/`markPrice` per contract, `pnlUsd` against
+  that entry, details the strike, expiry, kind and subaccount. Orders: limit price, unfilled `size`,
+  `reservedUsd` held back.
+- `closeOut` (top level, `done` only) is what closing the wallet out faces; `knownAccount: true` rides
+  an error when this butler knows the wallet has an account. `not_used`: no account and nothing in transit.
+- Errors: `RATE_LIMITED`, `VENUE_DOWN`, `NO_CREDENTIAL`, `CREDENTIAL_INVALID`, `UNEXPECTED`.
+- "My positions": run `account`, or read the stored Platforms row.
+- Notices: a heads-up a day before an option expires, and its outcome once settled; a duty's
+  `REPORTS_OWN_POSITIONS` or `REPORTS_POSITIONS` silences both.
 
 ### Duty usage
 

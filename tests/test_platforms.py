@@ -412,7 +412,7 @@ class Closing(unittest.TestCase):
     def test_an_expired_option_is_kept_without_reading_its_book(self):
         out, calls, booked = self.run_all([self.position(-0.19, expiry=self.NOW - 60)], {})
         self.assertEqual(booked, [])
-        self.assertEqual(out["kept"][0]["reason"], "not_closable")
+        self.assertEqual(out["kept"][0]["reason"], "position_kept")
         self.assertIn("settles to cash, next run withdraws", out["kept"][0]["title"])
 
     def test_cash_is_withdrawn_once_when_every_position_closed(self):
@@ -843,10 +843,31 @@ class CloseOut(unittest.TestCase):
         with mock.patch.object(portfolio, "read_only", lambda: None), \
                 mock.patch.object(portfolio.account, "derive_subaccount_ids", lambda a, h=None: []), \
                 mock.patch.object(portfolio, "_login", lambda a: None), \
+                mock.patch.object(portfolio.transit, "_read", lambda: {"records": {}, "consumed": {}}), \
                 mock.patch.object(venue, "close_out", side_effect=AssertionError("read")), \
                 mock.patch.object(venue, "_book", side_effect=AssertionError("read")):
             out = portfolio.read(WALLET)
         self.assertEqual(out, {"ok": True, "status": "not_used"})
+
+    def test_a_wallet_with_a_withdrawal_on_its_way_is_never_not_used(self):
+        ledger = {"records": {WALLET.lower(): [{"id": "r", "amountUsd": 25.0}]}, "consumed": {}}
+        moving = {"usd": 25.0, "items": [], "unreadable": None}
+        with mock.patch.object(portfolio, "read_only", lambda: None), \
+                mock.patch.object(portfolio.account, "derive_subaccount_ids", lambda a, h=None: []), \
+                mock.patch.object(portfolio, "_login", lambda a: None), \
+                mock.patch.object(portfolio.transit, "_read", lambda: ledger), \
+                mock.patch.object(venue.transit, "in_transit", lambda a, n, account=True: moving):
+            out = portfolio.read(WALLET)
+        self.assertEqual((out["status"], out["data"]["valueUsd"], out["data"]["positions"]), ("done", 0.0, []))
+        self.assertEqual((out["closeOut"]["inTransitUsd"], out["closeOut"]["positions"]), (25.0, []))
+
+    def test_an_unexpected_failure_also_says_a_known_account(self):
+        with mock.patch.object(portfolio, "read", side_effect=RuntimeError("boom")), \
+                mock.patch.object(portfolio.rail, "load_cred", lambda a: {"keys": ["0xab"]}), \
+                contextlib.redirect_stdout(io.StringIO()) as printed:
+            portfolio.main(["--address", WALLET])
+        out = json.loads(printed.getvalue())
+        self.assertEqual((out["error"]["code"], out["knownAccount"]), ("UNEXPECTED", True))
 
     def test_a_failed_read_says_the_wallet_has_an_account_only_when_the_skill_knows_it(self):
         failed = portfolio.Failure("VENUE_DOWN", "down")
