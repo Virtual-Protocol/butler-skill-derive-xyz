@@ -6,14 +6,17 @@
 
 `precheck` says what the wallet's Derive account still holds and changes nothing. `withdraw`
 cancels every resting order and withdraws the free USDC to that same wallet on Ethereum, never
-anywhere else. It never sells an option at the market, with `--all` or without: a thin option
-book can take most of what one is worth, and an option left alone settles to cash at its expiry,
-which the next run withdraws. Each one is reported kept. It is safe to run again: each run starts
-from what Derive holds now.
+anywhere else. With `--all` it first closes each option at market, one at a time (sold notes
+first), but only when that is fair: the top of the book is within 10% of Derive's mark, or costs
+no more than $1 over it (under it, for a bought option) for the whole position. The close is an
+IOC reduce-only order bounded at that limit, never past it. An option outside the rule, with no
+counterparty, expired, or that Derive refuses is kept with the reason and its expiry day; an
+option left alone settles to cash at expiry, and the Butler runs the teardown again on each sync.
+`--cash` closes nothing. It is safe to run again: each run starts from what Derive holds now.
 
 Derive shows an account only to a key the wallet registered, so both read under the trading key
-derive.py keeps in the vault for the wallet. Cancels and the withdrawal are derive.py's own
-commands, signed hands-free by the duty's wallet (--auto-execute), and only as the one the
+derive.py keeps in the vault for the wallet. Cancels, closes and the withdrawal are derive.py's
+own commands, signed hands-free by the duty's wallet (--auto-execute), and only as the one the
 Butler pinned.
 """
 import json
@@ -29,17 +32,24 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import account  # noqa: E402
 import portfolio  # noqa: E402
+import derive  # noqa: E402
 import rail  # noqa: E402
 
 VENUE = "derive-xyz"
 ROWS_MAX = 200
+ROW_TITLE_MAX = 200
 #: The Butler kills a venue command at 120 s; what is not done by then is done on the next run.
 BUDGET = 90
+CLOSE_BY = 60
+HARD_STOP = 110
+CLOSE_WITHIN = 0.10
+CLOSE_EXTRA_USD = 1.0
 #: Derive's withdrawal fee is capped at $1 (derive.py WITHDRAW_MAX_FEE_USD): no more is never worth it.
 DUST_USD = 1.0
 CASH_TITLE = "USDC to this wallet on Ethereum"
 DUST_TITLE = "Derive balance no larger than its withdrawal fee"
-OPTION_KEPT = "settles to cash at expiry; a teardown never sells an option at the market"
+OPTION_KEPT = "this run closes no option; it settles to cash at expiry"
+EXPIRED_KEPT = "expired %s; settles to cash, next run withdraws"
 
 
 def _unreadable(reason):
@@ -85,7 +95,8 @@ def precheck(address):
            "inTransitUsd": 0, "positions": [], "orders": []}
     for p in positions:
         out["positions"].append({"key": p["instrument"], "title": _title(p),
-                                 "valueUsd": None if p["valueUsd"] is None else abs(p["valueUsd"]), "closable": False})
+                                 "valueUsd": None if p["valueUsd"] is None else abs(p["valueUsd"]),
+                                 "closable": (p.get("expirySec") or 0) > time.time()})
     for o in orders:
         held, calls = account.resting_reserve([o], account.derive_parts)
         out["orders"].append({"key": o["orderId"], "title": "%s %s %s at $%s" % (
@@ -96,15 +107,16 @@ def precheck(address):
     return out
 
 
-def _helper(address, *argv, timeout=40):
-    """One derive.py command as the duty's wallet, signed hands-free; run again while it waits on its
-    own signature (the first run files the card, the next carries it out). (JSON answer, error)."""
+def _helper(address, *argv, timeout=40, deadline=None, now=time.time):
     cmd = [sys.executable, os.path.join(HERE, "derive.py"), *argv, "--wallet", address, "--auto-execute"]
     for _ in range(3):
+        limit = timeout if deadline is None else min(timeout, deadline - now())
+        if limit < 5:
+            return None, "no time left in this run"
         try:
-            done = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            done = subprocess.run(cmd, capture_output=True, text=True, timeout=limit)
         except subprocess.TimeoutExpired:
-            return None, "derive.py did not answer in %d s" % timeout
+            return None, "derive.py did not answer in %d s" % limit
         if done.returncode != 0:
             return None, (done.stderr.strip().splitlines() or ["derive.py exited %d" % done.returncode])[-1][:200]
         try:
@@ -116,11 +128,102 @@ def _helper(address, *argv, timeout=40):
     return None, "the duty's wallet did not sign by itself"
 
 
+def _book(instrument, size):
+    try:
+        return derive.prepare(instrument, size), None
+    except derive.NotFilled as exc:
+        return None, ("not_closable", str(exc))
+    except (rail.Refused, rail.Unreadable) as exc:
+        return None, ("unreadable", "its price could not be read: %s" % exc)
+
+
+def fair_close(size, ticker, tick, ceiling, rate):
+    n = abs(size)
+    mark, ask, bid = derive.num(ticker.get("M")), derive.num(ticker.get("a")), derive.num(ticker.get("b"))
+    ask_size, bid_size = derive.num(ticker.get("A")), derive.num(ticker.get("B"))
+    t = derive.num(tick)
+    if not mark > 0:
+        return None, "no_counterparty", "Derive shows no mark price"
+    if size < 0:
+        if not ask > 0 or ask_size + 1e-9 < n:
+            return None, "no_counterparty", "nobody offers the full %s on the book" % account.js_str(n)
+        top = max(mark * (1 + CLOSE_WITHIN), mark + CLOSE_EXTRA_USD / n)
+        if ask > top + 1e-9:
+            return None, "price_too_far", "ask %s vs mark %s: %+.0f%%, $%s over" % (
+                ask, mark, (ask / mark - 1) * 100, account.usd2((ask - mark) * n))
+        return "--max-cost", derive.num(derive.floor_to_tick(top, tick)) * n * (1 + rate) + ceiling
+    if not bid > 0 or bid_size + 1e-9 < n:
+        return None, "no_counterparty", "nobody bids for the full %s on the book" % account.js_str(n)
+    low = min(mark * (1 - CLOSE_WITHIN), mark - CLOSE_EXTRA_USD / n)
+    if bid + 1e-9 < derive.num(derive.ceil_to_tick(max(low, t), tick)):
+        return None, "price_too_far", "bid %s vs mark %s: %+.0f%%, $%s under" % (
+            bid, mark, (bid / mark - 1) * 100, account.usd2((mark - bid) * n))
+    floor = derive.num(derive.ceil_to_tick(max(low, t, (ceiling + 0.01) / (n * (1 - rate))), tick))
+    if bid + 1e-9 < floor:
+        return None, "no_counterparty", "Derive's fees would take all of the bid of %s" % bid
+    return "--min-proceeds", floor * n * (1 - rate) - ceiling
+
+
+def _row_title(text, p, ending=None):
+    tail = ending or " \u00b7 expires %s" % account.day(p["expirySec"])
+    return text[:ROW_TITLE_MAX - len(tail)] + tail
+
+
+def _kept(p, reason, text):
+    value = None if p["valueUsd"] is None else abs(p["valueUsd"])
+    return "kept", {"key": p["instrument"], "title": _row_title(text, p), "valueUsd": value, "reason": reason}
+
+
+def _close(address, p, stamp, deadline, bound, now=time.time):
+    n = abs(p["size"])
+    sold = p["size"] < 0
+    got, why = _helper(address, "close", "--instrument", p["instrument"], "--size", repr(n), "--order", "ioc",
+                       bound[0], repr(bound[1]), "--idempotency-key", "teardown:%d:close:%s" % (stamp, p["instrument"]),
+                       deadline=deadline, now=now)
+    if why:
+        return [_kept(p, "close_failed", "close refused (%s)" % why)]
+    filled = derive.num(got.get("filled_size")) if got.get("filled_size") is not None else n
+    if filled <= 0:
+        return [_kept(p, "close_failed", "the close filled nothing")]
+    paid = got.get("total_cost_usd") if sold else got.get("net_usd")
+    done = min(filled, n)
+    rows = [("moved", {"key": p["instrument"],
+                       "title": ("%s %s %s at market" % ("Bought back" if sold else "Sold back", account.js_str(done),
+                                                         p["instrument"]))[:ROW_TITLE_MAX],
+                       "valueUsd": None if paid is None else abs(paid), "txHash": None})]
+    if done + 1e-9 < n:
+        rest = dict(p, size=(n - done) * (-1 if sold else 1), valueUsd=None)
+        rows.append(_kept(rest, "no_counterparty", "%s of %s left: the book filled only part" % (
+            account.js_str(n - done), account.js_str(n))))
+    return rows
+
+
+def _position(address, p, stamp, started, now):
+    if (p.get("expirySec") or 0) <= now():
+        value = None if p["valueUsd"] is None else abs(p["valueUsd"])
+        return [("kept", {"key": p["instrument"], "title": (EXPIRED_KEPT % account.day(p["expirySec"]))[:ROW_TITLE_MAX],
+                          "valueUsd": value, "reason": "not_closable"})]
+    if now() - started > CLOSE_BY:
+        value = None if p["valueUsd"] is None else abs(p["valueUsd"])
+        return [("pending", {"key": p["instrument"], "title": _row_title("close-out continues next run", p),
+                             "valueUsd": value, "approvalId": None})]
+    n = abs(p["size"])
+    prepared, bad = _book(p["instrument"], n)
+    if bad:
+        return [_kept(p, *bad)]
+    inst, ticker, _, ceiling = prepared
+    fair = fair_close(p["size"], ticker, inst.get("tick_size"), ceiling, derive.platform_fee_rate())
+    if fair[0] is None:
+        return [_kept(p, fair[1], fair[2])]
+    return _close(address, p, stamp, started + HARD_STOP, fair, now)
+
+
 def withdraw(address, everything, now=time.time):
     mode = "all" if everything else "cash"
     out = {"venue": VENUE, "mode": mode, "moved": [], "pending": [], "kept": []}
     started = now()
     stamp = int(started)
+    stop = started + HARD_STOP
     view = _read(address)
     if view is None:
         return out
@@ -130,15 +233,20 @@ def withdraw(address, everything, now=time.time):
             out["pending"].append({"key": o["orderId"], "title": "order still resting", "valueUsd": 0, "approvalId": None})
             continue
         got, why = _helper(address, "cancel", "--order-id", o["orderId"], "--subaccount", str(o["accountId"]),
-                           "--idempotency-key", "teardown:%d:cancel:%s" % (stamp, o["orderId"][:40]))
+                           "--idempotency-key", "teardown:%d:cancel:%s" % (stamp, o["orderId"][:40]), deadline=stop, now=now)
         if why:
             out["kept"].append({"key": o["orderId"], "title": ("order not cancelled (%s)" % why)[:200], "valueUsd": 0,
                                 "reason": "close_failed"})
 
-    for p in view.get("positions") or []:
-        value = None if p["valueUsd"] is None else abs(p["valueUsd"])
-        out["kept"].append({"key": p["instrument"], "title": ("%s: %s" % (_title(p), OPTION_KEPT))[:200],
-                            "valueUsd": value, "reason": "not_closable" if everything else "position_kept"})
+    positions = view.get("positions") or []
+    if everything:
+        for p in sorted(positions, key=lambda r: r["size"] >= 0):
+            for bucket, row in _position(address, p, stamp, started, now):
+                out[bucket].append(row)
+    else:
+        for p in positions:
+            bucket, row = _kept(p, "position_kept", OPTION_KEPT)
+            out[bucket].append(row)
 
     # Cancelled orders free what they held back: read again for what can come out now.
     view = _read(address) or {}
@@ -153,7 +261,7 @@ def withdraw(address, everything, now=time.time):
         out["pending"].append({**cash, "approvalId": None})
         return out
     got, why = _helper(address, "withdraw", "--all",
-                       "--idempotency-key", "teardown:%d:withdraw" % stamp, timeout=60)
+                       "--idempotency-key", "teardown:%d:withdraw" % stamp, timeout=60, deadline=stop, now=now)
     if why:
         out["kept"].append({**cash, "title": ("%s: %s" % (CASH_TITLE, why))[:200], "reason": "refused"})
     else:

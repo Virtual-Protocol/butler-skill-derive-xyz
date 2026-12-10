@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A duty's close-out closes options at a fair price.** `venue.py withdraw --all` buys back or sells each option at market when the book is within 10% of Derive's mark or no more than $1 off it for the whole position, never past that limit; otherwise it keeps it, says why, and retries on the next pass. `--cash` still closes nothing.
+
 - **The Platforms read rides out Derive's rate limit.** On staging the hourly sync failed most hours with
   `RATE_LIMITED`, so the app showed no Derive row. A read now waits as often as Derive asks (up to 20 s in
   all, inside the sync's 30 s), and only then reports `RATE_LIMITED`. It makes fewer calls: the subaccount

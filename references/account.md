@@ -113,9 +113,10 @@ try, and never deposit into it from a chat. "Bring my duty's money home":
 
 1. **A duty of this skill, still running or paused:** `duty_delete`, on their yes (it moves
    money). Its teardown (`scripts/venue.py`) runs in the duty itself: resting orders
-   cancelled and free USDC withdrawn to the duty's wallet, then swept home. An open option
-   is never sold at the market; it settles to cash at expiry, and the delete says it is
-   still held. A duty built with `--withdraw-on-finish` does this itself on `STOP`
+   cancelled, each option closed at market when the book is within 10% of Derive's mark or no
+   more than $1 off it for the whole position (never past that), and free USDC withdrawn to the
+   duty's wallet, then swept home. An option outside that rule is kept, with the reason and its
+   expiry, and retried on the next pass; it settles to cash at expiry. A duty built with `--withdraw-on-finish` does this itself on `STOP`
    (`references/duty.md` § Stopping it).
 2. **An old `options-trading` duty's wallet** (an `options-order-manager`, or one the old
    skill wrote): this skill holds no key for it. Its money comes out the way it went in,

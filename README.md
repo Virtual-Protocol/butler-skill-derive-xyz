@@ -111,15 +111,20 @@ and `CLOSE_MAX_COST`.
 **Deleting a duty** closes its Derive account out through `metadata.butler.venue`
 (`scripts/venue.py`, virtuals-agent `docs/skills-contract.md`):
 
-- `precheck` reports free USDC, each option (never closable there), resting orders and
+- `precheck` reports free USDC, each option (`closable` while it has not expired), resting orders and
   what they hold back. A balance no larger than Derive's $1 withdrawal fee is a `held`
   row. A wallet with no Derive account is empty; one whose key is not in the vault is
   unreadable, never empty.
-- `withdraw` cancels every resting order and withdraws the free USDC to the duty's own
-  wallet on Ethereum with `derive.py withdraw --all` (USDC's 6 decimals, no sub-cent dust),
-  reported `pending`. **It never sells an option at the market**, with
-  `--all` or without: each is `kept`, and settles to cash at expiry for a later run to
-  withdraw. It runs only for the wallet the Butler pinned (`BEVO_SIGNER_ADDRESS`).
+- `withdraw` cancels every resting order, then with `--all` closes each option at market, sold
+  notes first, one at a time (IOC, reduce-only, signed by the duty's wallet), then withdraws
+  the free USDC to the duty's own wallet on Ethereum with `derive.py withdraw --all` (USDC's 6
+  decimals, no sub-cent dust), reported `pending`. An option is closed when the top of the
+  book is within 10% of Derive's mark, or costs no more than $1 over it (under it, for a bought
+  option) for the whole position, and never past that limit. Otherwise it is `kept` with the
+  reason (`price_too_far`, `no_counterparty`, `not_closable`, `close_failed`, `unreadable`) and its
+  expiry; an option left alone settles to cash at expiry, and the Butler runs the teardown again
+  on each sync. `--cash` closes nothing. It runs only for the wallet the Butler pinned
+  (`BEVO_SIGNER_ADDRESS`).
 
 ## The platforms row
 

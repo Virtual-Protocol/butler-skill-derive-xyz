@@ -273,6 +273,170 @@ class Teardown(unittest.TestCase):
         self.assertEqual((out["readable"], out["freeUsd"], out["positions"]), (True, 0, []))
 
 
+class Closing(unittest.TestCase):
+    NOW = 1_800_000_000
+    NAME = "ETH-20261225-3000-C"
+    INST = {**td.Pricing.INST, "instrument_name": NAME, "amount_step": "0.01"}
+
+    def tearDown(self):
+        derive.PLATFORM_FEE_RATE = 0.0
+
+    def position(self, size, name=None, expiry=None, value=3.76):
+        return {"instrument": name or self.NAME, "size": size, "valueUsd": value,
+                "expirySec": self.NOW + 864000 if expiry is None else expiry}
+
+    def ticker(self, mark=19.8, ask="21.1", ask_size="39", bid="18.0", bid_size="39"):
+        return {"M": str(mark), "a": ask, "A": ask_size, "b": bid, "B": bid_size}
+
+    def run_all(self, positions, books, answers=None, orders=(), clock=None, views=None):
+        calls, booked = [], []
+        reads = iter(views or [view(12.34, orders=orders, positions=positions), view(12.34)])
+        replies = iter(answers or [])
+
+        def helper(address, *argv, **kw):
+            calls.append((argv, kw))
+            return (next(replies, {"filled_size": abs(positions[0]["size"]) if positions else 0, "total_cost_usd": 4.1,
+                                   "net_usd": 4.1}), None) if argv[0] == "close" else ({}, None)
+
+        def book(name, n):
+            booked.append(name)
+            result = books[name]
+            return result if isinstance(result, tuple) and len(result) == 2 and result[0] is None else (
+                (self.INST, result, 2800.0, 0.5), None)
+
+        with mock.patch.object(venue, "_read", lambda address: next(reads)), \
+                mock.patch.object(venue, "_helper", helper), mock.patch.object(venue, "_book", book):
+            out = venue.withdraw(WALLET, True, now=clock or (lambda: self.NOW))
+        return out, calls, booked
+
+    def test_a_sold_call_within_the_rule_is_bought_back_between_the_cancel_and_the_withdrawal(self):
+        order = {"orderId": "o-1", "accountId": 7, "side": "buy", "size": 1, "filledSize": 0,
+                 "instrument": self.NAME, "limitPricePerUnitUsd": 2}
+        out, calls, _ = self.run_all([self.position(-0.19)], {self.NAME: self.ticker()}, orders=[order])
+        self.assertEqual([c[0][0] for c in calls], ["cancel", "close", "withdraw"])
+        argv = calls[1][0]
+        limit = derive.num(derive.floor_to_tick(max(19.8 * 1.1, 19.8 + 1 / 0.19), "0.1"))
+        self.assertEqual(argv[argv.index("--max-cost") + 1], repr(limit * 0.19 + 0.5))
+        self.assertEqual(limit, 25.0)
+        self.assertIn("teardown:%d:close:%s" % (self.NOW, self.NAME), argv)
+        self.assertEqual(out["moved"][0]["key"], self.NAME)
+        self.assertEqual(out["moved"][0]["valueUsd"], 4.1)
+        self.assertIsNone(out["moved"][0]["txHash"])
+        self.assertEqual(out["kept"], [])
+
+    def test_over_both_limits_it_is_kept_with_the_reason_and_the_expiry(self):
+        out, calls, _ = self.run_all([self.position(-1.9)], {self.NAME: self.ticker(ask="23.0")})
+        self.assertEqual([c[0][0] for c in calls], ["withdraw"])
+        [row] = out["kept"]
+        self.assertEqual(row["reason"], "price_too_far")
+        self.assertIn("ask 23.0 vs mark 19.8: +16%", row["title"])
+        self.assertTrue(row["title"].endswith("expires " + account.day(self.NOW + 864000)))
+        self.assertLessEqual(len(row["title"]), 200)
+
+    def test_over_ten_percent_but_within_a_dollar_for_the_whole_position_it_closes(self):
+        out, calls, _ = self.run_all([self.position(-0.19)], {self.NAME: self.ticker(ask="23.0")})
+        self.assertEqual(calls[0][0][0], "close")
+        self.assertEqual(out["kept"], [])
+
+    def test_no_ask_or_one_smaller_than_the_position_is_no_counterparty(self):
+        for books in (self.ticker(ask="0"), self.ticker(ask_size="0.1"), self.ticker(mark=0)):
+            out, calls, _ = self.run_all([self.position(-0.19)], {self.NAME: books})
+            self.assertEqual(out["kept"][0]["reason"], "no_counterparty")
+            self.assertNotIn("close", [c[0][0] for c in calls])
+
+    def test_a_long_sells_back_with_min_proceeds_and_one_whose_fees_exceed_the_bid_is_kept(self):
+        n, name = 0.5, "ETH-20261225-3000-P"
+        out, calls, _ = self.run_all([self.position(n, name)], {name: self.ticker(mark=10, bid="9.5", bid_size="3")})
+        argv = calls[0][0]
+        floor = derive.num(derive.ceil_to_tick(max(min(9.0, 10 - 2.0), 0.1, 0.51 / n), "0.1"))
+        self.assertEqual(argv[argv.index("--min-proceeds") + 1], repr(floor * n - 0.5))
+        self.assertEqual(out["moved"][0]["key"], name)
+        out, calls, _ = self.run_all([self.position(1, name)], {name: self.ticker(mark=0.4, bid="0.3", bid_size="3")})
+        self.assertEqual((out["kept"][0]["reason"], [c[0][0] for c in calls]), ("no_counterparty", ["withdraw"]))
+        out, calls, _ = self.run_all([self.position(1, name)], {name: self.ticker(mark=10, bid="6.0", bid_size="3")})
+        self.assertEqual(out["kept"][0]["reason"], "price_too_far")
+
+    def test_an_expired_option_is_kept_without_reading_its_book(self):
+        out, calls, booked = self.run_all([self.position(-0.19, expiry=self.NOW - 60)], {})
+        self.assertEqual(booked, [])
+        self.assertEqual(out["kept"][0]["reason"], "not_closable")
+        self.assertIn("settles to cash, next run withdraws", out["kept"][0]["title"])
+
+    def test_cash_closes_nothing_and_reads_no_book(self):
+        reads = iter([view(12.34, positions=[self.position(-0.19)]), view(12.34)])
+        with mock.patch.object(venue, "_read", lambda address: next(reads)), \
+                mock.patch.object(venue, "_book", side_effect=AssertionError), \
+                mock.patch.object(venue, "_helper", lambda address, *argv, **kw: ({}, None)):
+            out = venue.withdraw(WALLET, False, now=lambda: self.NOW)
+        self.assertEqual(out["kept"][0]["reason"], "position_kept")
+        self.assertEqual(out["moved"], [])
+
+    def test_a_refused_close_is_kept_and_the_withdrawal_still_runs(self):
+        calls = []
+
+        def helper(address, *argv, **kw):
+            calls.append(argv[0])
+            return (None, "derive.py exited 3") if argv[0] == "close" else ({}, None)
+
+        reads = iter([view(12.34, positions=[self.position(-0.19)]), view(12.34)])
+        with mock.patch.object(venue, "_read", lambda address: next(reads)), \
+                mock.patch.object(venue, "_book", lambda n, size: ((self.INST, self.ticker(), 2800.0, 0.5), None)), \
+                mock.patch.object(venue, "_helper", helper):
+            out = venue.withdraw(WALLET, True, now=lambda: self.NOW)
+        self.assertEqual(calls, ["close", "withdraw"])
+        self.assertEqual(out["kept"][0]["reason"], "close_failed")
+        self.assertEqual(out["pending"][0]["key"], "cash")
+
+    def test_a_partial_fill_is_moved_and_the_remainder_kept(self):
+        out, _, _ = self.run_all([self.position(-0.2)], {self.NAME: self.ticker()},
+                                 answers=[{"filled_size": 0.12, "total_cost_usd": 2.5}])
+        self.assertEqual((out["moved"][0]["valueUsd"], len(out["kept"])), (2.5, 1))
+        self.assertEqual(out["kept"][0]["key"], self.NAME)
+
+    def test_shorts_close_before_longs_one_at_a_time(self):
+        put = "ETH-20261225-3000-P"
+        out, calls, booked = self.run_all([self.position(1, put), self.position(-0.19)],
+                                          {self.NAME: self.ticker(), put: self.ticker(mark=10, bid="9.5", bid_size="3")})
+        self.assertEqual(booked, [self.NAME, put])
+
+    def test_past_the_close_deadline_what_is_left_is_pending_and_no_subprocess_outlives_the_hard_stop(self):
+        times = iter([self.NOW, self.NOW, self.NOW + venue.CLOSE_BY + 1])
+        last = [self.NOW + venue.CLOSE_BY + 1]
+        clock = lambda: next(times, last[0])
+        out, calls, booked = self.run_all([self.position(-0.19)], {self.NAME: self.ticker()}, clock=clock)
+        self.assertEqual(booked, [])
+        self.assertEqual(out["pending"][0]["key"], self.NAME)
+        self.assertIn("close-out continues next run", out["pending"][0]["title"])
+        seen = []
+        run = lambda cmd, **kw: seen.append(kw["timeout"]) or types.SimpleNamespace(returncode=0, stdout="{}", stderr="")
+        with mock.patch.object(venue.subprocess, "run", run):
+            venue._helper(WALLET, "withdraw", "--all", timeout=60, deadline=self.NOW + venue.HARD_STOP, now=lambda: self.NOW + 89)
+            got, why = venue._helper(WALLET, "withdraw", "--all", timeout=60, deadline=self.NOW + venue.HARD_STOP,
+                                     now=lambda: self.NOW + 108)
+        self.assertEqual(seen, [venue.HARD_STOP - 89])
+        self.assertIsNone(got)
+        self.assertIn("no time left", why)
+
+    def test_the_bound_is_what_derive_plans_and_an_ask_past_it_is_refused(self):
+        for rate in (0.0, 0.005):
+            derive.PLATFORM_FEE_RATE = rate
+            n, ticker = 0.19, self.ticker()
+            ceiling = derive.fee_ceiling_usd(self.INST, 2800.0, 19.8, n)
+            flag, bound = venue.fair_close(-n, ticker, "0.1", ceiling, derive.platform_fee_rate())
+            self.assertEqual(flag, "--max-cost")
+            plan = derive.plan_order(self.INST, ticker, 2800.0, ceiling, "buy", n, max_cost=bound, reduce_only=True)
+            self.assertLessEqual(derive.num(plan["limit_price"]), 25.0)
+            far = {**ticker, "a": "25.1"}
+            with self.assertRaises(derive.NotFilled):
+                derive.plan_order(self.INST, far, 2800.0, ceiling, "buy", n, max_cost=bound, reduce_only=True)
+            flag, floor = venue.fair_close(n, self.ticker(mark=10, bid="9.5", bid_size="3"), "0.1", ceiling,
+                                           derive.platform_fee_rate())
+            self.assertEqual(flag, "--min-proceeds")
+            plan = derive.plan_order(self.INST, self.ticker(mark=10, bid="9.5", bid_size="3"), 2800.0, ceiling, "sell",
+                                     n, net_min=floor, reduce_only=True)
+            self.assertGreaterEqual(derive.num(plan["limit_price"]), 8.0)
+
+
 class Notices(unittest.TestCase):
     EXPIRY = 1798185600
     INSTRUMENT = "ETH-20261225-3000-P"
