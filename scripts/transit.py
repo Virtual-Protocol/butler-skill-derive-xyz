@@ -4,10 +4,11 @@
     transit.py clear --address 0x... --id <record>
 
 `derive.py withdraw` records a withdrawal before it sends it (`begin`) and removes the record only
-when Derive answers that it refused. `in_transit(address, now)` says what is still on its way: a record
-is over when a USDC transfer from Derive's payout address lands in the wallet for the amount asked
-(less the fee Derive may take), at or after the block the record was made in, or when Derive's own
-withdrawal history shows its operation settled. A failed withdrawal, one not seen after an hour, or a
+when Derive answers that it refused. `in_transit(address, now)` says what is still on its way. A record
+is over, surest proof first, when the `tx_hash` Derive's history gives for its operation is a successful
+Ethereum transaction paying the wallet from Derive's payout address for the amount asked (less the fee
+Derive may take); when such a transfer lands at or after the block the record was made in; or when
+Derive's own withdrawal history shows its operation settled. A failed withdrawal, one not seen after an hour, or a
 read that cannot tell is `unreadable`, never zero. `clear` removes a record only with that proof.
 
 The ledger lives under $BEVO_SKILL_DATA_DIR/derive-xyz, which a chat command, a duty run and the
@@ -205,6 +206,7 @@ def parse_history(body):
         out.append({"op": str(_first(row, ("operation_id", "op_uuid", "id")) or ""),
                     "status": str(_first(row, ("batch_status", "status")) or ""),
                     "amount": _number(_first(row, ("amount", "amount_usd", "amount_in_underlying"))),
+                    "tx": str(_first(row, ("tx_hash", "transaction_hash")) or "").lower(),
                     "at": at / 1000 if at > 1e11 else at})
     return out
 
@@ -273,6 +275,45 @@ def _scan(address, records, consumed, now, deadline):
     return confirmed, used - set(consumed), progress, error
 
 
+def _tx_proof(address, record, tx, used, deadline, now):
+    if not tx.startswith("0x") or len(tx) != 66:
+        return None
+    try:
+        receipt = _chain("eth_getTransactionReceipt", [tx], deadline, now)
+    except (Failed, rail.Refused, rail.Unreadable):
+        return None
+    if not isinstance(receipt, dict) or receipt.get("status") != "0x1":
+        return None
+    pad = lambda a: "0x" + a[2:].lower().rjust(64, "0")
+    payers = {pad(a) for a in PAYOUT_ADDRESSES}
+    low = record["amountUsd"] - record["maxFeeUsd"] - FEE_SLACK
+    for log in receipt.get("logs") or []:
+        topics = [t.lower() for t in log.get("topics") or []]
+        if str(log.get("address", "")).lower() != USDC.lower() or len(topics) < 3:
+            continue
+        if topics[0] != TRANSFER_TOPIC or topics[1] not in payers or topics[2] != pad(address):
+            continue
+        lid = "%s:%s" % (log.get("transactionHash") or tx, log.get("logIndex"))
+        usd = int(log["data"], 16) / 1e6
+        if lid not in used and low <= usd <= record["amountUsd"] + 1e-6:
+            return lid
+    return None
+
+
+def _prove_by_tx(address, records, rows, used, deadline, now):
+    txs = {row["op"]: row["tx"] for row in rows if row["op"] and row.get("tx")}
+    confirmed, taken = set(), set()
+    for r in sorted(records, key=lambda r: r["at"]):
+        tx = txs.get(r.get("operationId") or "")
+        if not tx or deadline - now() < 1:
+            continue
+        lid = _tx_proof(address, r, tx, used | taken, deadline, now)
+        if lid:
+            confirmed.add(r["id"])
+            taken.add(lid)
+    return confirmed, taken
+
+
 def _block_time(number, now, deadline):
     block = _chain("eth_getBlockByNumber", [hex(number), False], deadline, now)
     return int(block["timestamp"], 16)
@@ -333,14 +374,31 @@ def in_transit(address, now=time.time, account=True):
                 out["items"].append({"amountUsd": row["amount"], "at": int(row["at"]), "operationId": row["op"] or None})
         return out
 
-    confirmed, used, progress, chain_why = _scan(address, records, consumed, now, deadline)
-    history, history_why = {}, None
-    if chain_why or len(confirmed) < len(records):
+    rows, history_why, by_tx, tx_used = None, None, set(), set()
+    if len(records) > 1:
         try:
-            history = {row["op"]: row["status"] for row in _history(address) if row["op"]}
+            rows = _history(address)
         except (Failed, rail.Refused, rail.Unreadable) as exc:
             history_why = str(exc)
-    if chain_why and history_why:
+        else:
+            by_tx, tx_used = _prove_by_tx(address, records, rows, set(consumed), deadline, now)
+    rest = [r for r in records if r["id"] not in by_tx]
+    confirmed, used, progress, chain_why = _scan(address, rest, list(consumed) + list(tx_used), now, deadline) \
+        if rest else (set(), set(), {}, None)
+    confirmed |= by_tx
+    used |= tx_used
+    if (chain_why or len(confirmed) < len(records)) and rows is None and history_why is None:
+        try:
+            rows = _history(address)
+        except (Failed, rail.Refused, rail.Unreadable) as exc:
+            history_why = str(exc)
+    if rows is not None:
+        left = [r for r in records if r["id"] not in confirmed]
+        more, more_used = _prove_by_tx(address, left, rows, set(consumed) | used, deadline, now)
+        confirmed |= more
+        used |= more_used
+    history = {row["op"]: row["status"] for row in rows or [] if row["op"]}
+    if chain_why and history_why and len(confirmed) < len(records):
         out["unreadable"] = "Derive withdrawals are on their way and could not be checked (%s; %s)" % (chain_why, history_why)
         out["usd"] = sum(r["amountUsd"] for r in records)
         _apply(key, confirmed, used, progress, set(), now)
@@ -371,15 +429,23 @@ def clear(address, rid, now=time.time):
     deadline = now() + CLEAR_BUDGET_SEC
     full = dict(rec, scanned=None)
     consumed = [c["id"] for c in _read()["consumed"].get(key, [])]
+    try:
+        rows = _history(address)
+    except (Failed, rail.Refused, rail.Unreadable) as exc:
+        rows, history_why = None, str(exc)
+    if rows is not None:
+        by_tx, tx_used = _prove_by_tx(address, [full], rows, set(consumed), deadline, now)
+        if by_tx:
+            _apply(key, by_tx, tx_used, {}, set(), now)
+            return True, "Derive's payout transaction is confirmed on Ethereum"
     confirmed, used, progress, error = _scan(address, [full], consumed, now, deadline)
     scan_why = error or "no matching transfer found"
     if confirmed:
         _apply(key, confirmed, used, {}, set(), now)
         return True, "its USDC landed on Ethereum"
-    try:
-        status = next((row["status"] for row in _history(address) if row["op"] == rec.get("operationId") and row["op"]), "")
-    except (Failed, rail.Refused, rail.Unreadable) as exc:
-        return False, "%s; and Derive's history could not be read (%s)" % (scan_why, exc)
+    if rows is None:
+        return False, "%s; and Derive's history could not be read (%s)" % (scan_why, history_why)
+    status = next((row["status"] for row in rows if row["op"] == rec.get("operationId") and row["op"]), "")
     if status == "Settled":
         _apply(key, set(), set(), {}, {rid}, now)
         return True, "Derive shows it settled"

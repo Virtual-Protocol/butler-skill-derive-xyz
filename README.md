@@ -133,26 +133,29 @@ and `CLOSE_MAX_COST`.
 
 ## Money in transit
 
-Two Derive flows leave money on its way, where neither account holds it:
-
-- **A withdrawal to Ethereum** (`derive.py withdraw`, also the teardown's). Observed 2026-12-10: sent at
-  10:41:16 UTC, USDC in the wallet at 10:51:58 UTC, about 10 minutes (Derive says up to 20).
-- **A deposit by bridge into Derive.** The skill sends none by itself (a chat's deposit card is the main
-  wallet's); a duty wallet's deposits come from the owner's other Derive subaccounts, which settle at once.
+| Flow | Sent by | Normally takes | How the skill knows it landed |
+| --- | --- | --- | --- |
+| Deposit (USDC bridged from the wallet to Derive's deposit address on Ethereum, then credited) | `derive.py deposit` as a card in chat; a duty's own run (`move_in` in `duty_program.py`, its own `acp trade`) | a few minutes (bridge, then Derive's credit) | Not counted by the skill yet while in flight: the bridge leg is to be held by bevo-server's transfer record, and the wait for Derive's credit by Derive's pending deposits (both proposed, `docs/plans/duty-state-and-money-view.md` in the workspace). Until then a deposit in flight reads as $0 |
+| Withdrawal (to the wallet on Ethereum) | `derive.py withdraw`; the teardown's `venue.py withdraw --all` (one withdrawal, after every position is closed) | about 10 minutes (observed 9–11; Derive says up to 20) | the payout `tx_hash` from Derive's history, confirmed on Ethereum; else a matching USDC transfer from the payout address; else Derive's `Settled` status. Unproven after 1 h is unreadable, never 0 |
 
 A withdrawal is written to the ledger **before** it is sent (`withdrawals.json` under
 `$BEVO_SKILL_DATA_DIR/derive-xyz`, the one directory a chat command, a duty run and the portfolio sync
 share whatever their HOME is) and removed only if Derive answers that it refused. While a record is
 open, `precheck` reports its amount as `inTransitUsd`, which keeps the duty from being deleted and its
-wallet from being swept before the money lands.
+wallet from being swept before the money lands. Observed 2026-12-10: withdrawal sent 15:43:41 UTC, payout
+transaction in the wallet 15:52:48 UTC; Derive's history row carried `batch_status: "Settled"` and a
+`tx_hash` equal to that Ethereum transaction.
 
-A record is over when either source shows it:
+A record is over when any of these shows it, surest first:
 
-1. an Ethereum USDC transfer to the wallet from Derive's payout address
+1. the `tx_hash` Derive's withdrawal history gives for its operation, read as an Ethereum receipt that
+   succeeded and pays the wallet from the payout address for the amount asked less up to the fee
+   (read first when two or more withdrawals are open, otherwise only when the chain scan below finds nothing);
+2. an Ethereum USDC transfer to the wallet from Derive's payout address
    (`0x2e7df4faf35a1599979c7e764444e112d936ec42`) for the amount asked less up to the fee, in a block at or
    after the block the withdrawal was recorded in (one transfer closes one record, and a used transfer is
    remembered for a week);
-2. Derive's withdrawal history showing its operation `Settled`.
+3. Derive's withdrawal history showing its operation `Settled`.
 
 If neither shows it an hour after it was sent, or Derive reports a failed batch (`*Error`), or both
 sources cannot be read, `precheck` says the wallet is unreadable and names it ("Derive withdrawal of $25.00

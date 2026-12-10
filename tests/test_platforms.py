@@ -572,6 +572,7 @@ class InTransit(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
         self.logs, self.history, self.chain_down, self.blocks, self.history_calls = [], [], False, {}, []
+        self.receipts = {}
 
     def chain(self, method, params, deadline, now):
         if self.chain_down:
@@ -581,6 +582,8 @@ class InTransit(unittest.TestCase):
         if method == "eth_getLogs":
             lo, hi = int(params[0]["fromBlock"], 16), int(params[0]["toBlock"], 16)
             return [l for l in self.logs if lo <= int(l["blockNumber"], 16) <= hi]
+        if method == "eth_getTransactionReceipt":
+            return self.receipts.get(params[0])
         return {"timestamp": hex(self.blocks.get(int(params[0], 16), self.NOW))}
 
     def history_of(self, address):
@@ -603,6 +606,52 @@ class InTransit(unittest.TestCase):
 
     def left(self):
         return transit._read()["records"].get(WALLET.lower(), [])
+
+    def receipt(self, tx, usd, to=None, payer=None, status="0x1"):
+        pad = lambda a: "0x" + a[2:].lower().rjust(64, "0")
+        self.receipts[tx] = {"status": status, "logs": [{
+            "address": transit.USDC, "transactionHash": tx, "logIndex": "0x7", "data": hex(int(usd * 1e6)),
+            "topics": [transit.TRANSFER_TOPIC, pad(payer or transit.PAYOUT_ADDRESSES[0]), pad(to or WALLET)]}]}
+
+    def test_derive_s_payout_tx_hash_confirmed_on_chain_proves_it_before_any_status(self):
+        tx = "0x" + "ab" * 32
+        self.add()
+        self.history = [{"operation_id": "op-1", "batch_status": "Pending", "amount": "25", "tx_hash": tx}]
+        self.receipt(tx, 24.0)
+        self.assertEqual(self.run_it()["usd"], 0.0)
+        self.assertEqual(self.left(), [])
+        self.assertIn("%s:0x7" % tx, [c["id"] for c in transit._read()["consumed"][WALLET.lower()]])
+
+    def test_a_tx_hash_paying_someone_else_or_the_wrong_amount_or_reverted_proves_nothing(self):
+        for i, kw in enumerate(({"to": "0x" + "1" * 40}, {"usd": 3.0}, {"status": "0x0"})):
+            tx = "0x" + ("%02x" % i) * 32
+            self.receipts, self.history = {}, [{"operation_id": "op-1", "batch_status": "Pending", "amount": "25", "tx_hash": tx}]
+            transit._update(lambda d: d["records"].pop(WALLET.lower(), None))
+            self.add()
+            self.receipt(tx, kw.get("usd", 24.0), to=kw.get("to"), status=kw.get("status", "0x1"))
+            self.assertEqual(self.run_it()["usd"], 25.0, kw)
+
+    def test_two_withdrawals_of_the_same_amount_are_each_proved_by_their_own_tx_hash(self):
+        a, b = "0x" + "aa" * 32, "0x" + "bb" * 32
+        self.add(op="op-1", ago=900)
+        self.add(op="op-2", ago=600)
+        self.history = [{"operation_id": "op-1", "batch_status": "Pending", "amount": "25", "tx_hash": a},
+                        {"operation_id": "op-2", "batch_status": "Pending", "amount": "25", "tx_hash": b}]
+        self.receipt(a, 24.0)
+        got = self.run_it()
+        self.assertEqual((got["usd"], [r["operationId"] for r in self.left()]), (25.0, ["op-2"]))
+        self.receipt(b, 24.0)
+        self.assertEqual(self.run_it()["usd"], 0.0)
+
+    def test_clear_accepts_a_tx_hash_confirmed_on_chain(self):
+        tx = "0x" + "cd" * 32
+        self.add()
+        self.history = [{"operation_id": "op-1", "batch_status": "Pending", "amount": "25", "tx_hash": tx}]
+        self.receipt(tx, 24.5)
+        with mock.patch.object(transit, "_chain", self.chain), mock.patch.object(transit, "_history", self.history_of):
+            done, why = transit.clear(WALLET, "r-op-1", lambda: self.NOW)
+        self.assertEqual((done, self.left()), (True, []))
+        self.assertIn("payout transaction", why)
 
     def test_a_recorded_withdrawal_is_in_transit_until_its_usdc_lands(self):
         self.add()
@@ -704,8 +753,9 @@ class InTransit(unittest.TestCase):
         self.assertEqual(self.history_calls, [])
 
     def test_history_rows_are_read_tolerantly(self):
-        rows = transit.parse_history({"events": [{"op_uuid": "a", "status": "Pending", "amount_usd": "3", "timestamp_ms": 1.8e12}]})
-        self.assertEqual(rows, [{"op": "a", "status": "Pending", "amount": 3.0, "at": 1.8e9}])
+        rows = transit.parse_history({"events": [{"op_uuid": "a", "status": "Pending", "amount_usd": "3", "timestamp_ms": 1.8e12,
+                                                  "tx_hash": "0xAB"}]})
+        self.assertEqual(rows, [{"op": "a", "status": "Pending", "amount": 3.0, "tx": "0xab", "at": 1.8e9}])
         self.assertEqual(transit.parse_history({"nothing": 1}), [])
 
     def test_clear_needs_proof_and_removes_a_record_with_it(self):
