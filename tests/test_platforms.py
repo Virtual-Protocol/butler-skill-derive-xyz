@@ -1384,8 +1384,9 @@ class CloseOut(unittest.TestCase):
         self.assertEqual([p["valueUsd"] for p in out["positions"]], [0.0, 0.0])
         self.assertEqual(total, 89.9)
         self.assertLess(total, 101.8)
-        self.assertIn("buyback $9.40", out["positions"][0]["title"])
-        self.assertIn("buyback $2.50", out["positions"][1]["title"])
+        self.assertEqual([p["title"] for p in out["positions"]],
+                         ["Sold 0.1 ETH-20261218-1350-P", "Sold 0.1 ETH-20261218-1250-P"])
+        self.assertEqual([p["size"] for p in out["positions"]], [-0.1, -0.1])
         self.assertEqual(out["held"], [])
         withdraw = {s["key"]: s for s in out["steps"]}["withdraw"]
         self.assertEqual(withdraw["usd"], 89.9)

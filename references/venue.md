@@ -216,8 +216,10 @@ The Butler's server adds the entry up: `freeUsd` + every position's `valueUsd` +
 is worth if everything were closed now, Derive's own subaccount value, and no dollar is counted twice:
 
 - A **bought** option's `valueUsd` is its mark x size.
-- A **sold** option's `valueUsd` is 0; its buy-back cost (mark x size) is taken out of cash instead, and
-  its title ends `buyback $X` so the 0 reads as what it is.
+- A **sold** option's `valueUsd` is 0; its buy-back cost (mark x size) is taken out of cash instead. The
+  row carries `size` (negative for a sold option), `closePrice` (per unit, to close now), `fairPrice`,
+  `entryPrice` and `expiresAt`, so the buy-back is `closePrice` x `size`; the title is just
+  `Sold 0.1 ETH-20261218-1350-P`.
 - `freeUsd` is the subaccount's USDC, less the buy-back cost of every sold option, less what resting
   orders reserve (their own `reservedUsd` rows carry it), never below 0. It is not Derive's margin
   headroom (`freeForNewPutsUsd`) and not a put's share of the collateral pool.

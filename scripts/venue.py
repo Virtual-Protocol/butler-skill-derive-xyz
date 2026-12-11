@@ -282,8 +282,6 @@ def close_out(address, view, now=time.time, deadline=None, moving=None):
         expiry = p.get("expirySec") or 0
         sold = p["size"] < 0
         title = _title(p)
-        if sold and p["valueUsd"] is not None:
-            title = "%s \u00b7 buyback $%s" % (title, account.usd2(abs(p["valueUsd"])))
         out["positions"].append({
             "key": str(p["instrument"])[:120], "title": title[:ROW_TITLE_MAX],
             "valueUsd": None if p["valueUsd"] is None else (0.0 if sold else abs(p["valueUsd"])),
