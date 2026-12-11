@@ -182,6 +182,16 @@ def moving_now(address, has_account, now=time.time, deadline=None):
     return transit.in_transit(address, now, account=has_account, deadline=deadline)
 
 
+def _closed_value(p):
+    value = p["valueUsd"]
+    if value is None:
+        return None
+    parts = account.derive_parts(p["instrument"]) or {}
+    if parts.get("type") == "P" and p["size"] < 0:
+        return round(max(float(parts["strike"]) * -p["size"] + value, 0.0), 2)
+    return abs(value)
+
+
 def close_out(address, view, now=time.time, deadline=None, moving=None):
     """What closing the wallet out of Derive faces now, from one account `view` (None: no account).
     Raises rail.Unreadable when it cannot be told: withdrawals in flight that cannot be checked, or too
@@ -208,7 +218,7 @@ def close_out(address, view, now=time.time, deadline=None, moving=None):
             reasons.add(row.get("reason") or "no_counterparty")
         expiry = p.get("expirySec") or 0
         out["positions"].append({
-            "key": str(p["instrument"])[:120], "title": _title(p)[:ROW_TITLE_MAX], "valueUsd": None if p["valueUsd"] is None else abs(p["valueUsd"]),
+            "key": str(p["instrument"])[:120], "title": _title(p)[:ROW_TITLE_MAX], "valueUsd": _closed_value(p),
             "size": p["size"], "fairPrice": row["fairPrice"], "fairSource": "mark" if row["fairPrice"] else None,
             "closePrice": row["closePrice"], "entryPrice": p.get("entryPricePerUnitUsd"),
             "expiresAt": _iso(expiry) if expiry else None, "closable": row["closable"]})

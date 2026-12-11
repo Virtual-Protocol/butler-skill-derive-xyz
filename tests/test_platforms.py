@@ -1051,6 +1051,16 @@ class CloseOut(unittest.TestCase):
         self.assertEqual(out["orders"][0]["key"], "o-1")
         self.assertEqual(out["held"], [])
 
+    def test_a_sold_put_is_worth_its_locked_collateral_less_its_buy_back(self):
+        view = self.account(free=7.43)
+        view["positions"] = [{"instrument": "ETH-20261211-1450-P", "size": -0.1, "valueUsd": -0.77,
+                              "markPerUnitUsd": 7.7, "entryPricePerUnitUsd": 4.86, "expirySec": self.NOW + 86400}]
+        view["openOrders"] = []
+        with self.patched(None):
+            out = venue.close_out(WALLET, view, now=lambda: self.NOW)
+        self.assertEqual(out["positions"][0]["valueUsd"], 144.23)
+        self.assertEqual(round(out["freeUsd"] + out["positions"][0]["valueUsd"], 2), 151.66)
+
     def test_an_empty_side_has_no_close_price_and_no_hold_when_everything_closes(self):
         view = self.account()
         view["positions"] = view["positions"][:1]
