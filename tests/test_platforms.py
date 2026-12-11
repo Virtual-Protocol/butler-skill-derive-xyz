@@ -27,6 +27,15 @@ SCRIPTS = ROOT / "scripts"
 WALLET = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"
 
 
+REAL_LANDING = transit.landing
+
+
+def setUpModule():
+    patch = mock.patch.object(transit, "landing", lambda *a, **k: None)
+    patch.start()
+    unittest.addModuleCleanup(patch.stop)
+
+
 class Platforms(td.Harness):
     def setUp(self):
         super().setUp()
@@ -1103,6 +1112,36 @@ class CloseOut(unittest.TestCase):
                                             for p in full["positions"]])
         self.assertEqual(set(pre), {"venue", "readable", "reason", "freeUsd", "inTransitUsd", "positions", "orders", "steps"})
         self.assertEqual(pre["steps"], full["steps"])
+
+    def test_money_in_transit_carries_the_wallet_usdc_seen_with_it(self):
+        view = self.account()
+        seen = {"chainId": 1, "token": transit.USDC, "balance": 10.3}
+        with self.patched(view, {"usd": 25.0, "items": [], "unreadable": None}), \
+                mock.patch.object(transit, "landing", lambda *a, **k: seen):
+            pre = venue.precheck(WALLET, now=lambda: self.NOW)
+            full = venue.close_out(WALLET, view, now=lambda: self.NOW)
+        self.assertEqual((pre["landing"], full["landing"]), (seen, seen))
+        with self.patched(view), mock.patch.object(transit, "landing", lambda *a, **k: seen):
+            self.assertNotIn("landing", venue.close_out(WALLET, view, now=lambda: self.NOW))
+
+    def test_the_landing_balance_is_the_wallets_usdc_on_ethereum(self):
+        calls = []
+
+        def chain(method, params, deadline, now):
+            calls.append((method, params))
+            return hex(150_830_000)
+
+        with mock.patch.object(transit, "_chain", chain):
+            got = REAL_LANDING(WALLET, self.NOW + 20, lambda: self.NOW)
+        self.assertEqual(got, {"chainId": 1, "token": transit.USDC, "balance": 150.83})
+        self.assertEqual(calls[0][1][0]["to"], transit.USDC)
+        self.assertTrue(calls[0][1][0]["data"].endswith(WALLET[2:].lower()))
+
+        def broken(*a):
+            raise transit.Failed("down")
+
+        with mock.patch.object(transit, "_chain", broken):
+            self.assertIsNone(REAL_LANDING(WALLET, self.NOW + 20, lambda: self.NOW))
 
     def portfolio_read(self, view):
         with self.patched(None), mock.patch.object(portfolio, "read_only", lambda: None), \

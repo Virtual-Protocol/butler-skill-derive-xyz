@@ -2,6 +2,8 @@
 
 ## 0.2.0
 
+- **Money that landed is not counted twice.** While money is in transit, `closeOut` and `venue.py precheck` carry `landing`, the wallet's USDC on Ethereum read with it. bevo-server counts only the part of `inTransitUsd` the wallet's live balance has not yet grown by, so a withdrawal that landed between two readings no longer shows in both the wallet and in transit. A failed balance read leaves `landing` out.
+
 - **The close-out says what is left to do.** `closeOut` and `venue.py precheck` carry `steps`, in the order `withdraw --all` runs them: `cancel_orders` (count), `close_positions` (count; a kept option gives `price_too_far` or `no_counterparty` and `holdUntil`), `withdraw` (USD; `current` with `since` while a withdrawal is on its way). They are worked out from the current reading, so the two always agree, and a venue with nothing to do reports every step `skipped`.
 
 - **A deposit Derive has not credited counts as in transit.** Money already at the account's deposit address is read from Derive's pending deposits, checked against its applied actions, and counted in `inTransitUsd` until Derive credits it; a failed read is unreadable, never 0. A deposit status the skill does not know is unreadable, and money in transit is read before the account, so a credit in between can only count twice. A deposit under Derive's minimum is shown in `held`. A wallet with no account yet but a deposit sent in the last 2 h is no longer `not_used`. The bridge leg before the deposit address is bevo-server's to hold.

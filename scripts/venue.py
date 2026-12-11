@@ -203,6 +203,10 @@ def close_out(address, view, now=time.time, deadline=None, moving=None):
     out = {"freeUsd": 0, "inTransitUsd": round(moving["usd"], 2), "positions": [], "orders": [], "held": [],
            "holdUntil": None}
     out["held"].extend(moving.get("held") or [])
+    if out["inTransitUsd"] > 0:
+        seen = transit.landing(address, deadline or now() + transit.BUDGET_SEC, now)
+        if seen:
+            out["landing"] = seen
     if view is None:
         out["steps"] = steps(out, moving, set())
         return out
@@ -259,6 +263,8 @@ def precheck(address, now=time.time):
            "orders": got["orders"], "steps": got["steps"]}
     if got["held"]:
         out["held"] = got["held"]
+    if got.get("landing"):
+        out["landing"] = got["landing"]
     return out
 
 

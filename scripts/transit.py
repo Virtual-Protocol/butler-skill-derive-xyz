@@ -131,6 +131,18 @@ def _latest(deadline, now):
     return int(_chain("eth_blockNumber", [], deadline, now), 16)
 
 
+def wallet_usdc(address, deadline, now=time.time):
+    data = "0x70a08231" + address[2:].lower().rjust(64, "0")
+    return int(_chain("eth_call", [{"to": USDC, "data": data}, "latest"], deadline, now), 16) / 1e6
+
+
+def landing(address, deadline, now=time.time):
+    try:
+        return {"chainId": 1, "token": USDC, "balance": round(wallet_usdc(address, deadline, now), 6)}
+    except (Failed, rail.Refused, rail.Unreadable, ValueError, TypeError):
+        return None
+
+
 def begin(wallet, amount_usd, max_fee_usd, now=time.time):
     try:
         block = _latest(now() + RECORD_BLOCK_SEC, now)

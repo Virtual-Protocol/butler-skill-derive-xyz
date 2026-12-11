@@ -177,7 +177,9 @@ On a `done` envelope it adds a top-level `closeOut` (next to `data`, never insid
 cash, `inTransitUsd`, each position with its size, Derive's mark per unit (`fairPrice`, `fairSource: "mark"`),
 `closePrice` (the best ask for a short, the best bid for a long, `null` when that side is empty),
 `entryPrice`, `expiresAt` and `closable` (the same fair-close rule `withdraw --all` uses), the resting
-orders, `held`, and `holdUntil`, the latest expiry among options that cannot be closed now. An error
+orders, `held`, and `holdUntil`, the latest expiry among options that cannot be closed now. While money is
+in transit it also carries `landing`: the wallet's USDC on Ethereum (`chainId`, `token`, `balance`) read
+with it, so bevo-server stops counting a withdrawal as in transit once that balance has grown by it. An error
 envelope carries `knownAccount: true` when this butler holds a trading key or a withdrawal record for the
 wallet. A wallet that never used Derive stays `not_used`, with no price read. `venue.py precheck` prints the
 same numbers from the same function (`venue.close_out`), so the two never disagree.
