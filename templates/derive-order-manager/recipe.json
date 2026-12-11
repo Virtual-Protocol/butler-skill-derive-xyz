@@ -116,6 +116,11 @@
         "default": false,
         "description": "true ends the order early: the duty cancels what rests on Derive, sends the receipt for what filled, and finishes. The only way to take a resting order off the book: the chat cannot cancel it, and a paused duty cannot."
       },
+      "DERIVE_PY": {
+        "type": "string",
+        "maxLength": 300,
+        "description": "Full path of the derive-xyz skill's derive.py, as the quote's worked.params give it: the DERIVE_SCRIPTS folder followed by /derive.py. When set, the duty runs it in place of DERIVE_SCRIPTS/derive.py."
+      },
       "DERIVE_SCRIPTS": {
         "type": "string",
         "maxLength": 300,

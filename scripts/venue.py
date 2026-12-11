@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Closing a duty wallet out of Derive, for the Butler's teardown (`metadata.butler.venue`).
+"""Closing a duty wallet out of Derive, for the Butler's teardown and a copy's Stop (`metadata.butler.venue`).
 
     venue.py precheck --walletid <id> --address 0x... --json
-    venue.py withdraw --walletid <id> --address 0x... (--all|--cash) --json
+    venue.py withdraw --walletid <id> --address 0x... (--all|--cash) --json [--idempotency-key K]
+    venue.py withdraw --idempotency-key K       as a copy program runs its old `exit`
 
 `precheck` says what the wallet's Derive account still holds and changes nothing. `withdraw`
 cancels every resting order and withdraws the free USDC to that same wallet on Ethereum, never
@@ -14,11 +15,20 @@ counterparty, expired, or that Derive refuses is kept with the reason and its ex
 option left alone settles to cash at expiry, and the Butler runs the teardown again on each sync.
 `--cash` closes nothing. It is safe to run again: each run starts from what Derive holds now.
 
+A copy's Stop passes `--idempotency-key` (`Stop`): the same steps and the same fair-close rule, each
+close labelled with the key, nothing sent twice under it, and `ok`, `empty`, `withdrawalSent` (net of
+Derive's fee, over every run under the key) and `holdUntil` (unix seconds, left out when none) beside
+the answer. Its free cash does not wait behind an option that cannot be closed now: it leaves at once
+and the rest follows in a later run. While a close is only unfinished, or filled in this run, the cash
+waits, so the usual exit pays Derive's fee once. Only the withdrawal is signed by the wallet then (and
+a trading key, when the copy was stopped before it had one): cancels and closes are the key's own.
+
 Derive shows an account only to a key the wallet registered, so both read under the trading key
 derive.py keeps in the vault for the wallet. Cancels, closes and the withdrawal are derive.py's
 own commands, signed hands-free by the duty's wallet (--auto-execute), and only as the one the
 Butler pinned.
 """
+import argparse
 import concurrent.futures
 import datetime
 import json
@@ -55,6 +65,17 @@ CASH_ONCE_TITLE = "cash comes out once every position is closed"
 DUST_TITLE = "Derive balance no larger than its withdrawal fee"
 OPTION_KEPT = "this run closes no option; it settles to cash at expiry"
 EXPIRED_KEPT = "expired %s; settles to cash, next run withdraws"
+KEY = re.compile(r"^[A-Za-z0-9:_-]{1,96}$")
+#: Why an option cannot be closed now; any other reason is a close that failed and is tried again.
+UNCLOSABLE = ("price_too_far", "no_counterparty", "not_closable", "position_kept")
+#: A copy's cash waits this many runs for a close or a cancel that keeps failing, then leaves without it.
+STOP_TRIES = 3
+#: A settled option's cash reaches the account within this of its expiry.
+SETTLE_MARGIN_SEC = 2 * 3600
+#: Derive's balance can lag a withdrawal it has taken: the next one under a key waits this long.
+WITHDRAW_GAP_SEC = 120
+ASSET_KEPT = "not withdrawn by this skill; withdraw it at derive.xyz"
+PERP_KEPT = "a perp is not closed by this skill; close it at derive.xyz"
 
 
 def _unreadable(reason):
@@ -283,6 +304,14 @@ def _helper(address, *argv, timeout=40, deadline=None, now=time.time):
     return None, "the duty's wallet did not sign by itself"
 
 
+def fair_edge(size, mark):
+    """The furthest from the mark a close may go, per contract: CLOSE_WITHIN of it, or CLOSE_EXTRA_USD for
+    the whole position, whichever is more. Above the mark to buy a sold option back, under it to sell."""
+    if size < 0:
+        return max(mark * (1 + CLOSE_WITHIN), mark + CLOSE_EXTRA_USD / -size)
+    return min(mark * (1 - CLOSE_WITHIN), mark - CLOSE_EXTRA_USD / size)
+
+
 def fair_close(size, ticker, tick, ceiling, rate):
     n = abs(size)
     mark, ask, bid = derive.num(ticker.get("M")), derive.num(ticker.get("a")), derive.num(ticker.get("b"))
@@ -293,14 +322,14 @@ def fair_close(size, ticker, tick, ceiling, rate):
     if size < 0:
         if not ask > 0 or ask_size + 1e-9 < n:
             return None, "no_counterparty", "nobody offers the full %s on the book" % account.js_str(n)
-        top = max(mark * (1 + CLOSE_WITHIN), mark + CLOSE_EXTRA_USD / n)
+        top = fair_edge(size, mark)
         if ask > top + 1e-9:
             return None, "price_too_far", "ask %s vs mark %s: %+.0f%%, $%s over" % (
                 ask, mark, (ask / mark - 1) * 100, account.usd2((ask - mark) * n))
         return "--max-cost", derive.num(derive.floor_to_tick(top, tick)) * n * (1 + rate) + ceiling
     if not bid > 0 or bid_size + 1e-9 < n:
         return None, "no_counterparty", "nobody bids for the full %s on the book" % account.js_str(n)
-    low = min(mark * (1 - CLOSE_WITHIN), mark - CLOSE_EXTRA_USD / n)
+    low = fair_edge(size, mark)
     if bid + 1e-9 < derive.num(derive.ceil_to_tick(max(low, t), tick)):
         return None, "price_too_far", "bid %s vs mark %s: %+.0f%%, $%s under" % (
             bid, mark, (bid / mark - 1) * 100, account.usd2((mark - bid) * n))
@@ -321,13 +350,14 @@ def _kept(p, reason, text):
                     "reason": reason}
 
 
-def _close(address, p, stamp, deadline, bound, now=time.time):
+def _close(address, p, stamp, deadline, bound, now=time.time, stop=None):
     n = abs(p["size"])
     sold = p["size"] < 0
-    got, why = _helper(address, "close", "--instrument", p["instrument"], "--size", repr(n), "--order", "ioc",
-                       bound[0], repr(bound[1]), "--idempotency-key",
-                       "teardown:%d:close:%s:%s" % (stamp, p["instrument"], p.get("subaccountId", "x")),
-                       deadline=deadline, now=now)
+    got, why = stop.close(p["instrument"], n, bound) if stop else \
+        _helper(address, "close", "--instrument", p["instrument"], "--size", repr(n), "--order", "ioc",
+                bound[0], repr(bound[1]), "--idempotency-key",
+                "teardown:%d:close:%s:%s" % (stamp, p["instrument"], p.get("subaccountId", "x")),
+                deadline=deadline, now=now)
     if why:
         return [_kept(p, "close_failed", "close refused (%s)" % why)]
     if got.get("filled_size") is None:
@@ -348,7 +378,7 @@ def _close(address, p, stamp, deadline, bound, now=time.time):
     return rows
 
 
-def _position(address, p, stamp, started, now, blocked=()):
+def _position(address, p, stamp, started, now, blocked=(), stop=None):
     value = None if p["valueUsd"] is None else abs(p["valueUsd"])
     if (p.get("expirySec") or 0) <= now():
         return [("kept", {"key": p["instrument"],
@@ -370,16 +400,20 @@ def _position(address, p, stamp, started, now, blocked=()):
     fair = fair_close(p["size"], ticker, inst.get("tick_size"), ceiling, derive.platform_fee_rate())
     if fair[0] is None:
         return [_kept(p, fair[1], fair[2])]
-    return _close(address, p, stamp, started + BUDGET, fair, now)
+    return _close(address, p, stamp, started + BUDGET, fair, now, stop)
 
 
-def withdraw(address, everything, now=time.time):
+def withdraw(address, everything, now=time.time, stop=None):
+    """`stop` is a copy's Stop under its key (`Stop`), which signs, sends and counts in its own way; with
+    none this is a duty's teardown."""
     mode = "all" if everything else "cash"
     out = {"venue": VENUE, "mode": mode, "moved": [], "pending": [], "kept": []}
-    started = now()
+    started = stop.started if stop else now()
     stamp = int(started)
-    stop = started + HARD_STOP
+    hard_stop = started + HARD_STOP
     view = _read(address)
+    if stop:
+        stop.saw(view)
     if view is None:
         return out
 
@@ -390,24 +424,29 @@ def withdraw(address, everything, now=time.time):
             out["pending"].append({"key": o["orderId"], "title": "order still resting", "valueUsd": 0, "approvalId": None})
             left = True
             continue
-        got, why = _helper(address, "cancel", "--order-id", o["orderId"], "--subaccount", str(o["accountId"]),
-                           "--idempotency-key", "teardown:%d:cancel:%s" % (stamp, o["orderId"][:40]), deadline=stop, now=now)
+        got, why = stop.cancel(o) if stop else \
+            _helper(address, "cancel", "--order-id", o["orderId"], "--subaccount", str(o["accountId"]),
+                    "--idempotency-key", "teardown:%d:cancel:%s" % (stamp, o["orderId"][:40]), deadline=hard_stop, now=now)
         if why:
             blocked.add(o["instrument"])
-            left = True
+            left = left or not stop or stop.tries_again(o["orderId"])
             out["kept"].append({"key": o["orderId"], "title": ("order not cancelled (%s)" % why)[:200], "valueUsd": 0,
                                 "reason": "close_failed"})
 
     positions = view.get("positions") or []
     if everything:
         for p in sorted(positions, key=lambda r: r["size"] >= 0):
-            for bucket, row in _position(address, p, stamp, started, now, blocked):
+            rows = _position(address, p, stamp, started, now, blocked, stop)
+            for bucket, row in rows:
                 out[bucket].append(row)
-                left = left or bucket != "moved"
+            unfinished = stop.waits_for(p, rows) if stop else any(bucket != "moved" for bucket, _ in rows)
+            left = left or unfinished
     else:
         for p in positions:
             bucket, row = _kept(p, "position_kept", OPTION_KEPT)
             out[bucket].append(row)
+            if stop:
+                stop.waits_for(p, [(bucket, row)])
 
     if now() - started > BUDGET:
         out["pending"].append({"key": "cash", "title": CASH_TITLE, "valueUsd": 0, "approvalId": None})
@@ -420,6 +459,8 @@ def withdraw(address, everything, now=time.time):
             raise
         out["pending"].append({"key": "cash", "title": CASH_TITLE, "valueUsd": 0, "approvalId": None})
         return out
+    if stop:
+        stop.after = view
     free = float(view.get("freeForNewPutsUsd") or 0)
     if free < 0.01:
         return out
@@ -433,8 +474,9 @@ def withdraw(address, everything, now=time.time):
     if now() - started > BUDGET:
         out["pending"].append({**cash, "approvalId": None})
         return out
-    got, why = _helper(address, "withdraw", "--all",
-                       "--idempotency-key", "teardown:%d:withdraw" % stamp, timeout=60, deadline=stop, now=now)
+    got, why = stop.withdraw(free) if stop else \
+        _helper(address, "withdraw", "--all",
+                "--idempotency-key", "teardown:%d:withdraw" % stamp, timeout=60, deadline=hard_stop, now=now)
     if why:
         out["kept"].append({**cash, "title": ("%s: %s" % (CASH_TITLE, why))[:200], "reason": "refused"})
     else:
@@ -443,39 +485,269 @@ def withdraw(address, everything, now=time.time):
     return out
 
 
+class Stop:
+    """A copy's Stop under its key, as `withdraw` runs it: what earlier runs under the key did, kept in the
+    copy commands' state, and the steps done in this process. A close's approval card would ask the wallet
+    to sign, so a Stop's cancels and closes go out on the trading key alone (derive.COPYING); no command
+    line can ask for that."""
+
+    def __init__(self, address, key, started, now=time.time):
+        self.address, self.key, self.started, self.now = address, key, started, now
+        self.state = derive.CopyState("exit", key)
+        self.s = self.state.data
+        self.s.setdefault("withdrawn", 0.0)
+        self.trader = self.after = self.sent_now = None
+        self.exists = True
+        self.listed = False
+        self.holds = []
+
+    def prepare(self):
+        """The trading key (set up hands-free when the copy was stopped before it had one), and a withdrawal
+        an earlier run left open carried on."""
+        self.trader = derive.exit_trader(self.address)
+        if self.trader is None:
+            raise rail.Unreadable("the trading key is still being set up; nothing was closed")
+        key = self.s.get("card")
+        if not key:
+            return
+        if rail.load_approval(key) is None:
+            # Cut off before anything was signed, or its record is in another HOME: then the shared
+            # ledger, written before every send, says whether it went out.
+            sent = [r for r in transit._read()["records"].get(self.address.lower(), [])
+                    if r["at"] >= int(self.s.get("withdraw_at", 0))]
+            self.s.pop("card")
+            if sent:
+                self.unclear(sent[-1]["amountUsd"])
+            self.state.save()
+            return
+        self._send(key)
+
+    def saw(self, view):
+        """This run's first read, before it takes anything out: whether the copy's deposit has arrived, and
+        whether a withdrawal whose answer was lost did leave."""
+        self.exists, view = view is not None, view or {}
+        if not derive.deposit_landing(derive.setup_of(self.address), equity(view), self.listed, self.now()):
+            self.s["landed"] = True
+        maybe = self.s.get("maybe")
+        if maybe:
+            if float(view.get("freeForNewPutsUsd") or 0) < maybe["free_before"] - maybe["amount"] * 0.9:
+                self.s["withdrawn"] = round(self.s["withdrawn"] + maybe["net"], 6)
+                self.s["maybe"] = None
+            elif self.now() - maybe["at"] >= derive.WITHDRAW_TTL_SEC:
+                # Its signature has lapsed and the money is still there: it never left.
+                self.s["maybe"] = None
+        self.state.save()
+
+    def cancel(self, order):
+        try:
+            self.trader.private("private/cancel", {"subaccount_id": order["accountId"], "order_id": order["orderId"],
+                                                   "instrument_name": order["instrument"]})
+        except rail.Unreadable as exc:
+            return None, str(exc)
+        return {}, None
+
+    def close(self, name, size, bound):
+        closes = self.s.setdefault("closes", {})
+        n = closes.get(name, 0)
+        sells = bound[0] == "--min-proceeds"
+        ns = argparse.Namespace(op="close", instrument=name, size=size, order="ioc",
+                                idempotency_key="%s:close:%s:%d" % (self.key, name, n), direct=True,
+                                label=derive.order_label(self.key, "cp-"), min_premium=None, max_collateral=None,
+                                min_price=None, max_price=None, min_proceeds=bound[1] if sells else None,
+                                max_cost=None if sells else bound[1])
+        try:
+            got, why = derive.until_done(derive.trade, ns), None
+        except derive.Anomaly as exc:
+            got, why = exc.out, None if (exc.out or {}).get("filled_size") else str(exc)
+        except (rail.Refused, rail.Unreadable) as exc:
+            got, why = None, str(exc)
+        closes[name] = n + 1
+        self.state.save()
+        return got, why and why[:120]
+
+    def tries_again(self, name):
+        """Counts a failed close or cancel; whether the cash still waits for another try."""
+        tries = self.s.setdefault("tries", {})
+        tries[name] = tries.get(name, 0) + 1
+        self.state.save()
+        return tries[name] < STOP_TRIES
+
+    def waits_for(self, p, rows):
+        """Whether the cash waits for this option: it closed in this run (its cash may not be credited yet),
+        this run ran out of time for it, or its close failed and is tried again."""
+        if any(bucket != "kept" for bucket, _ in rows):
+            return True
+        if rows[0][1]["reason"] not in UNCLOSABLE and self.tries_again(p["instrument"]):
+            return True
+        if p.get("expirySec"):
+            self.holds.append(p["expirySec"])
+        return False
+
+    def withdraw(self, free):
+        """(what went out, why not): (None, None) while an earlier one is open or only just sent."""
+        if self.s.get("card") or self.s.get("maybe") or self.sent_now is not None \
+                or self.now() - self.s.get("withdraw_at", 0) < WITHDRAW_GAP_SEC:
+            return None, None
+        n = self.s.get("withdrawals", 0)
+        key = "%s:withdraw:%d" % (self.key, n)
+        # Kept before the send: a run killed in between carries on with this key, whose own record says it
+        # was done (counted then, once) or that its outcome is unknown (`unclear`), and never sends another.
+        self.s.update(withdrawals=n + 1, withdraw_at=self.now(), free_before=free, card=key)
+        self.state.save()
+        return self._send(key)
+
+    def _send(self, key):
+        try:
+            got = derive.until_done(derive.withdraw, argparse.Namespace(idempotency_key=key, all=True, amount=None))
+        except derive.Anomaly as exc:
+            self.s.pop("card", None)
+            self.unclear(derive.num(((rail.load_approval(key) or {}).get("payload") or {}).get("amount")))
+            sys.stderr.write("warning: withdrawal unclear: %s\n" % exc)
+            self.state.save()
+            return None, None
+        except (rail.Refused, rail.Unreadable) as exc:
+            self.s.pop("card", None)
+            self.state.save()
+            return None, str(exc)
+        if (got or {}).get("waiting_for"):
+            return None, None
+        self.s.pop("card", None)
+        fee = derive.num((got.get("derive") or {}).get("fee"))
+        net = max(0.0, derive.num(got.get("withdrawn_usdc")) - (fee if fee > 0 else DUST_USD))
+        self.s["withdrawn"] = round(self.s["withdrawn"] + net, 6)
+        self.sent_now = round(net, 2)
+        self.state.save()
+        return got, None
+
+    def unclear(self, amount):
+        free = self.s.get("free_before") or amount
+        amount = amount or free
+        self.s["maybe"] = {"amount": amount, "net": max(0.0, amount - DUST_USD), "free_before": free, "at": self.now()}
+
+    def settled(self):
+        """Whether the account holds nothing and nothing is on its way to it. Never in a run that withdrew:
+        the next one reads afresh, and takes what that read may have missed."""
+        view = self.after
+        return (view is not None and not any(p["size"] for p in view.get("positions") or [])
+                and not view.get("openOrders") and float(view.get("freeForNewPutsUsd") or 0) <= DUST_USD
+                and not self.s.get("card") and not self.s.get("maybe") and self.sent_now is None
+                and bool(self.s.get("landed")) and self.listed is False)
+
+    def others(self):
+        """What the account holds that is no option and no USDC: a perp, or an asset kept as collateral."""
+        shape = derive.account_shape(derive.read_account(self.trader))
+        return [("kept", {"key": p["key"], "title": ("%s: %s" % (p["title"], PERP_KEPT if p["key"].endswith("-PERP")
+                                                                 else ASSET_KEPT))[:ROW_TITLE_MAX],
+                          "valueUsd": p["valueUsd"], "reason": "not_closable"})
+                for p in shape["positions"] if not account.derive_parts(p["key"])]
+
+
+def equity(view):
+    """What the account is worth: its USDC plus each option at Derive's mark, a sold one counted against it."""
+    return round((view.get("usdc") or 0) + sum((p["valueUsd"] or 0) * (1 if p["size"] > 0 else -1)
+                                               for p in view.get("positions") or []), 2)
+
+
+def stop_copy(address, key, everything, now=time.time):
+    """`withdraw` under a copy Stop's key: see `Stop`, and the top of this file for what it answers. The
+    caller holds the key's lock."""
+    derive.COPYING = True
+    rail.WALLET["override"] = address
+    rail.AUTO_EXECUTE = rail.IN_DUTY = True
+    stop = Stop(address, key, now(), now)
+    # Read before the account: a deposit credited in between is then seen twice, never missed.
+    stop.listed = derive.deposit_listed(address, stop.started + transit.BUDGET_SEC)
+    out = {"venue": VENUE, "mode": "all" if everything else "cash", "moved": [], "pending": [], "kept": []}
+    stop.exists = bool(account.derive_subaccount_ids(address))
+    if stop.exists:
+        stop.prepare()
+        out = withdraw(address, everything, now, stop)
+    if stop.exists:
+        empty = stop.settled()
+        if empty:
+            for bucket, row in stop.others():
+                out[bucket].append(row)
+                empty = False
+        if stop.sent_now is not None or stop.s.get("card") or stop.s.get("maybe"):
+            rows = [p for p in out["pending"] if p["key"] == "cash"]
+            if not rows:
+                rows = [{"key": "cash", "title": CASH_TITLE, "valueUsd": 0, "approvalId": None}]
+                out["pending"] += rows
+            if stop.sent_now is not None:
+                rows[0]["valueUsd"] = stop.sent_now
+    else:
+        # A copy stopped before its first deposit landed: there is nothing to close or withdraw.
+        empty = not derive.first_deposit_moving(address, stop.s, stop.listed, now())
+        stop.state.save()
+    if empty:
+        derive.forget_setup(address)
+    out.update(empty=empty, withdrawalSent=round(stop.s["withdrawn"], 2))
+    if stop.holds:
+        out["holdUntil"] = int(max(max(stop.holds) + SETTLE_MARGIN_SEC, now() + SETTLE_MARGIN_SEC / 2))
+    return out
+
+
 def _args(argv):
+    """(command, address or None, --all, key or None)."""
     if not argv or argv[0] not in ("precheck", "withdraw"):
         raise rail.Refused("the command is precheck or withdraw")
-    cmd, address, mode, i = argv[0], None, None, 1
+    cmd, address, mode, key, i = argv[0], None, None, None, 1
     while i < len(argv):
         arg = argv[i]
         if arg == "--address" and i + 1 < len(argv):
             address, i = argv[i + 1], i + 1
         elif arg == "--walletid" and i + 1 < len(argv):
             i += 1
+        elif arg == "--idempotency-key" and cmd == "withdraw" and i + 1 < len(argv) and key is None:
+            key, i = argv[i + 1], i + 1
         elif arg in ("--all", "--cash") and cmd == "withdraw" and mode is None:
             mode = arg
         elif arg != "--json":
             raise rail.Refused("unknown argument %s" % arg)
         i += 1
+    if key is not None and not KEY.fullmatch(key):
+        raise rail.Refused("--idempotency-key is 1 to 96 of A-Z a-z 0-9 : _ -")
+    pinned = os.environ.get("BEVO_SIGNER_ADDRESS")
+    if key is not None and address is None and mode is None:
+        # A copy program's old `exit` passes only the key: everything, from the duty's own wallet. The
+        # pinned signer only cross-checks it.
+        if not os.environ.get("BEVO_SERVICE_ID"):
+            raise rail.Refused("withdraw with only --idempotency-key runs only inside a duty (BEVO_SERVICE_ID)")
+        address, mode = rail.duty_wallet(), "--all"
+        if not address:
+            raise rail.Refused("no wallet to withdraw for: this duty has no EVM wallet of its own")
+        pinned = pinned or address
     # The Butler asks about a duty's Solana wallet too; Derive has no account for one.
     if address and re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", address):
-        return cmd, None, mode == "--all"
+        return cmd, None, mode == "--all", key
     if not address or not re.fullmatch(r"0x[0-9a-fA-F]{40}", address):
         raise rail.Refused("--address is the wallet's 0x or Solana address")
     if cmd == "withdraw" and mode is None:
         raise rail.Refused("withdraw takes --all or --cash")
-    pinned = os.environ.get("BEVO_SIGNER_ADDRESS")
     if cmd == "withdraw" and (not pinned or pinned.lower() != address.lower()):
         raise rail.Refused("withdraw runs only for the wallet the Butler pinned (BEVO_SIGNER_ADDRESS)")
-    return cmd, rail.checksummed(address), mode == "--all"
+    return cmd, rail.checksummed(address), mode == "--all", key
+
+
+def _keyed(argv):
+    _, address, everything, key = _args(argv)
+    if address is None:
+        return {"venue": VENUE, "mode": "all" if everything else "cash", "moved": [], "pending": [], "kept": [],
+                "empty": True, "withdrawalSent": 0}
+    with rail.key_lock(key):
+        return stop_copy(address, key, everything)
 
 
 def main(argv):
     cmd = argv[0] if argv else ""
+    if cmd == "withdraw" and "--idempotency-key" in argv and "--address" not in argv:
+        # The old `exit` call: one line, derive.py's exit codes, and holdUntil null when there is none.
+        return rail.serve(lambda _: {"holdUntil": None, **_keyed(argv)}, None, derive.Anomaly, one_line=True)
     try:
-        cmd, address, everything = _args(argv)
-        if address is None:
+        cmd, address, everything, key = _args(argv)
+        if key is not None:
+            out = {"ok": True, **_keyed(argv)}
+        elif address is None:
             out = (_empty() if cmd == "precheck" else
                    {"venue": VENUE, "mode": "all" if everything else "cash", "moved": [], "pending": [], "kept": []})
         else:
