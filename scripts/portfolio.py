@@ -152,16 +152,36 @@ def _money(n):
 
 def _position(p, sub_id):
     held = p["size"]
-    details = [("Strike", _money(p["strike"])), ("Expires", account.day(p["expirySec"])),
-               ("Kind", "call" if p["type"] == "C" else "put"), ("Subaccount", str(sub_id)),
-               ("Paid" if held > 0 else "Received", _money(p["costUsd"]))]
-    return {"id": ("%s:%s" % (sub_id, p["instrument"]))[:120], "market": str(p["instrument"])[:120], "outcome": None,
-            "side": "long" if held > 0 else "short", "size": abs(held), "unit": str(p["underlying"])[:20],
-            "entryPrice": _num(p["entryPricePerUnitUsd"], 0), "markPrice": _num(p["markPerUnitUsd"], 0),
-            # Sold: what buying it back costs at mark, which the account owes, so it counts against it.
+    units = abs(held)
+    unit = str(p["underlying"])
+    kind = "call" if p["type"] == "C" else "put"
+    sold = held < 0
+    per = lambda price: None if price is None else "%s/%s × %s" % (_money(price), unit, account.js_str(units))
+    expiry = time.strftime("%d %b %Y %H:%M UTC", time.gmtime(p["expirySec"])).lstrip("0")
+    details = [("Expires", expiry)]
+    if sold:
+        details.append(("Premium received", _with(_money(p["costUsd"]), per(p["entryPricePerUnitUsd"]))))
+        details.append(("Buy back now", _with(_money(p["valueUsd"]), per(p["markPerUnitUsd"]))))
+        if kind == "put":
+            details.append(("Full collateral needed", "%s (%s × %s)" % (
+                _money(float(p["strike"]) * units), account.dollars(p["strike"]), account.js_str(units))))
+    else:
+        details.append(("Paid", _with(_money(p["costUsd"]), per(p["entryPricePerUnitUsd"]))))
+        details.append(("Worth now", _with(_money(p["valueUsd"]), per(p["markPerUnitUsd"]))))
+    details.append(("Subaccount", str(sub_id)))
+    market = "%s %s %s" % (unit, account.dollars(p["strike"]), kind)
+    return {"id": ("%s:%s" % (sub_id, p["instrument"]))[:120], "market": market[:120], "outcome": None,
+            "side": "sold" if sold else "bought", "size": units, "unit": unit[:20],
+            "entryPrice": None, "markPrice": None,
             "valueUsd": None if p["valueUsd"] is None else (p["valueUsd"] if held > 0 else -p["valueUsd"]),
             "pnlUsd": _num(p["pnlUsd"]),
             "details": [{"label": k, "value": str(v)[:120]} for k, v in details if v not in (None, "")]}
+
+
+def _with(total, each):
+    if total is None:
+        return None
+    return total if each is None else "%s (%s)" % (total, each)
 
 
 def _order(o):
@@ -184,7 +204,7 @@ def to_portfolio(wallet, view, as_of=None):
     if worth is None:
         worth = (view.get("usdc") or 0) + sum(p["valueUsd"] or 0 for p in positions)
     return {"wallet": wallet, "asOf": as_of or _iso(time.time() * 1000), "currency": "USD",
-            "valueUsd": max(round(float(worth), 2), 0.0), "availableUsd": _num(view.get("freeForNewPutsUsd")),
+            "valueUsd": max(round(float(worth), 2), 0.0), "availableUsd": None,
             "positions": positions[:LIMIT], "orders": orders[:LIMIT]}
 
 

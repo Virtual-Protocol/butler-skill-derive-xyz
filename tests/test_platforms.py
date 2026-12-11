@@ -1108,6 +1108,22 @@ class CloseOut(unittest.TestCase):
         self.assertEqual([(p["key"], p["closable"]) for p in close["positions"]],
                          [(p["key"], p["closable"]) for p in pre["positions"]])
 
+    def test_a_sold_put_reads_as_premium_buy_back_and_full_collateral_with_no_available_cash(self):
+        row = {"instrument_name": "ETH-20261211-1450-P", "amount": "-0.1", "average_price": "4.8598",
+               "mark_price": "5.63"}
+        p = account.describe_position(row, account.derive_parts("ETH-20261211-1450-P"))
+        out = portfolio.to_portfolio(WALLET, {"exists": True, "usdc": 152.43, "worthUsd": 151.87,
+                                             "freeForNewPutsUsd": 7.43,
+                                             "accounts": [{"subaccountId": 126014, "positions": [p]}]})
+        self.assertEqual((out["valueUsd"], out["availableUsd"]), (151.87, None))
+        pos = out["positions"][0]
+        self.assertEqual((pos["market"], pos["side"], pos["size"], pos["valueUsd"], pos["entryPrice"]),
+                         ("ETH $1,450 put", "sold", 0.1, -0.56, None))
+        self.assertEqual({d["label"]: d["value"] for d in pos["details"]}, {
+            "Expires": "11 Dec 2026 08:00 UTC", "Premium received": "$0.49 ($4.86/ETH × 0.1)",
+            "Buy back now": "$0.56 ($5.63/ETH × 0.1)", "Full collateral needed": "$145.00 ($1,450 × 0.1)",
+            "Subaccount": "126014"})
+
     def test_a_never_used_wallet_reads_not_used_without_a_close_out_or_any_price_read(self):
         with mock.patch.object(portfolio, "read_only", lambda: None), \
                 mock.patch.object(portfolio.account, "derive_subaccount_ids", lambda a, h=None: []), \
