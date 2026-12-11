@@ -473,6 +473,45 @@ def derive_settlements(wallet, since_sec):
     return out
 
 
+def liquidated_instruments(auction):
+    """The options one of Derive's liquidation auctions took from the subaccount, or None when it names none."""
+    names = set()
+    for bid in auction.get("bids") or []:
+        taken = bid.get("amounts_liquidated") if isinstance(bid, dict) else None
+        if isinstance(taken, dict):
+            names.update(str(k) for k, v in taken.items() if price(v))
+    return sorted(names) or None
+
+
+def derive_liquidations(wallet, since_sec):
+    """Derive's own record of liquidations of the wallet's subaccounts from `since_sec` to now
+    (private/get_liquidation_history, under the trading key): {subaccountId, instruments (None when the
+    auction names none), at}. Unread raises Unreadable: a close-out is never assumed either way."""
+    cred = derive_read_cred(wallet)
+    if cred is NEEDS_SETUP:
+        raise Unreadable("this butler has no trading key for the wallet, so Derive's liquidations are unread")
+    headers = rail.login_headers(cred)
+    now_ms, since_ms = int(time.time() * 1000), int(max(since_sec, 0) * 1000)
+    out = []
+    try:
+        for sid in derive_subaccount_ids(wallet, headers):
+            body = derive.rpc("private/get_liquidation_history",
+                              {"subaccount_id": sid, "start_timestamp": since_ms, "end_timestamp": now_ms}, headers)
+            rows = body if isinstance(body, list) else (body or {}).get("auctions") or []
+            for auction in rows:
+                if not isinstance(auction, dict):
+                    continue
+                at = price(auction.get("start_timestamp")) or price(auction.get("end_timestamp"))
+                out.append({"subaccountId": int(num(auction.get("subaccount_id") or sid)),
+                            "instruments": liquidated_instruments(auction),
+                            "at": int(at / 1000) if at else None})
+    except Unreadable:
+        raise
+    except Exception as exc:
+        raise Unreadable("Derive's liquidation history could not be read (%s)" % exc)
+    return out
+
+
 def derive_lines(body):
     lines = ["wallet %s (Derive)" % shown(body.get("wallet"))]
     a = body.get("account") or {}
@@ -552,6 +591,8 @@ def main(argv=None):
     parser.add_argument("--collateral-pct", type=float, default=None,
                         help="read every sold put at this share of strike x size (part collateral), with "
                              "Derive's margin headroom; 100 (full cover) when left out")
+    parser.add_argument("--liquidations-since", type=float, default=None,
+                        help="unix seconds: only Derive's own liquidation record of the wallet since then")
     args = parser.parse_args(argv)
     pct = derive.FULL_COVER_PCT
     if args.collateral_pct is not None:
@@ -567,6 +608,10 @@ def main(argv=None):
             wallet = rail.checksummed(args.wallet)
         else:
             wallet = rail.wallet_of_owner()
+        if args.liquidations_since is not None:
+            found = derive_liquidations(wallet, args.liquidations_since)
+            print(json.dumps({"venue": "derive", "liquidations": found}))
+            return 0
         body = read(wallet, pct)
         if body.get("available"):
             rail.note_expiries(wallet, body.get("account"))

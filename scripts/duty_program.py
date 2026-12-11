@@ -278,12 +278,45 @@ def observe_notes():
             bevo.log(f"an observe() note was not sent: {exc}")
 
 
+def liquidated(names):
+    """Of `names` (sold puts gone or shrunk before expiry), those Derive's own record says it liquidated:
+    a set, or None when that record is unread. An auction naming no option counts for every name."""
+    seen = S.get("short_seen") or {}
+    since = min((seen.get(n, time.time() - 30 * 86400) for n in names), default=time.time()) - 3600
+    args = own(["account", "--liquidations-since", "%d" % since])
+    if args is None:
+        return None
+    code, body, why = script(DERIVE_PY, *args, timeout=120)
+    rows = body.get("liquidations")
+    if code != 0 or not isinstance(rows, list):
+        bevo.log(f"{WHERE}'s liquidation record is unread: {why or 'no answer'}")
+        return None
+    found = set()
+    for row in rows:
+        taken = row.get("instruments") if isinstance(row, dict) else None
+        found.update(names if taken is None else [n for n in names if n in taken])
+    return found
+
+
+def closed_out(what, evidence):
+    S["closed_out"] = True
+    S["finishing"] = f"{WHERE} closed out its put"
+    bevo.notify(f"{NAME}: {WHERE} closed out {what} on margin before it expired ({evidence}): the loss came "
+                f"out of what it held there. It makes no new trades and sends what is left back to your AI "
+                f"Wallet.", push=f"{NAME}: closed out by {WHERE}")
+    bevo.status("closed_out", venue=WHERE)
+    return "closed"
+
+
 def margin_watch():
     """Part collateral only, each run while a put it sold is open: Derive's margin read with the account.
     Under Derive's initial margin, one note per episode to top it up (a card from the AI Wallet) or buy it
-    back; Derive closing a put out (its account under liquidation, or a sold put shrunk or gone before its
-    expiry without its own close), one note and then it finishes. Its margin unread with a put open, one
-    note and no new trade. It never moves money but its own wallet's. "hold", "closed" or None."""
+    back. A close-out is only ever Derive's own word: its account under liquidation, or Derive's liquidation
+    record naming a sold put that is gone or shrunk before expiry; then one note and it finishes. A put gone
+    any other way (bought back from chat or by anyone signing for its wallet) is booked as closed by the
+    owner and it keeps running; Derive's record unread, one note, no new trade, and it asks again next run.
+    Its margin unread with a put open, one note and no new trade. It never moves money but its own
+    wallet's. "hold", "closed" or None."""
     if PCT >= 100:
         return None
     positions = held()
@@ -292,19 +325,40 @@ def margin_watch():
     shorts = {str(r.get("instrument")): [abs(float(r.get("size") or 0)), float(r.get("expirySec") or 0)]
               for r in positions if float(r.get("size") or 0) < 0}
     before, S["shorts"] = S.get("shorts") or {}, shorts
-    own_closes = S.get("closed", [])
+    seen = S.setdefault("short_seen", {})
+    for name in shorts:
+        seen.setdefault(name, time.time())
+    own_closes = S.get("closed", []) + S.get("closed_by_owner", []) + S.get("closed_out_names", [])
     gone = [name for name, (size, expiry) in before.items()
             if name not in own_closes and time.time() < expiry
             and (name not in shorts or shorts[name][0] < size - 1e-9)]
-    if (ACCOUNT.get("underLiquidation") is True or gone) and not S.get("closed_out"):
-        S["closed_out"] = True
-        S["finishing"] = f"{WHERE} closed out its put"
-        what = gone[0] if gone else "its put"
-        bevo.notify(f"{NAME}: {WHERE} closed out {what} on margin before it expired: the loss came out of "
-                    f"what it held there. It makes no new trades and sends what is left back to your AI Wallet.",
-                    push=f"{NAME}: closed out by {WHERE}")
-        bevo.status("closed_out", venue=WHERE)
+    gone += [n for n in S.get("gone_pending", []) if n not in gone and n not in own_closes]
+    if S.get("closed_out"):
         return "closed"
+    if ACCOUNT.get("underLiquidation") is True:
+        S["closed_out_names"] = S.get("closed_out_names", []) + gone
+        S.pop("gone_pending", None)
+        return closed_out(gone[0] if gone else "its put", f"{WHERE} reports its account under liquidation")
+    if gone:
+        taken = liquidated(gone)
+        if taken is None:
+            S["gone_pending"] = gone
+            say("closeout_unread", f"{NAME}: {gone[0]} is no longer open, and {WHERE}'s liquidation record could "
+                f"not be read to say whether {WHERE} closed it out or it was bought back. It makes no new trade "
+                f"until it can tell, and does not finish on a guess.", f"{NAME}: checking a closed put")
+            return "hold"
+        S.pop("gone_pending", None)
+        S["said"] = [k for k in S.get("said", []) if k != "closeout_unread"]
+        mine = [n for n in gone if n not in taken]
+        if mine:
+            S["closed_by_owner"] = S.get("closed_by_owner", []) + mine
+            bevo.notify(f"{NAME}: {', '.join(mine)} was bought back outside this duty (from chat or by another "
+                        f"order signed for its wallet), not closed out by {WHERE}. It keeps running.",
+                        push=f"{NAME}: put bought back outside the duty")
+        if taken:
+            hit = [n for n in gone if n in taken]
+            S["closed_out_names"] = S.get("closed_out_names", []) + hit
+            return closed_out(hit[0], f"{WHERE}'s liquidation record names it")
     if not shorts:
         S.pop("margin_low", None)
         return None
@@ -656,8 +710,8 @@ def finish(reason):
 
 for tick in bevo.ticks():
     READ.clear()
-    observe_notes()
     watch = margin_watch()
+    observe_notes()
     if follow_up():
         continue
     if owner_close():

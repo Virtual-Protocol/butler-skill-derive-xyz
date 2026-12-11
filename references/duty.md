@@ -466,10 +466,14 @@ duty's `--spec` names the share.
 While a part-collateral put is open the duty reads Derive's margin every run (`account
 --collateral-pct`). Under Derive's initial margin it says once per episode: top it up by $N
 (enough to reach 1.5x Derive's margin, at least $11), or buy it back; status `margin_low`, no new
-put. A top-up is the owner's card (§ Topping it up); the duty never funds itself. Derive closing a
-put out (its account under liquidation, or a put shrunk or gone before expiry without the duty's
-own close) is said once, the put is booked as closed out and never settled later, and the duty
-finishes: what is left goes home. Its margin unread with such a put open: one note, no new put
+put. A top-up is the owner's card (§ Topping it up); the duty never funds itself. A close-out is
+only Derive's own word: its account under liquidation, or Derive's liquidation record (`account
+--liquidations-since`, `private/get_liquidation_history`) naming a put that is gone or shrunk
+before expiry. Then it is said once (with that evidence), booked as closed out and never settled
+later, and the duty finishes: what is left goes home. A put gone any other way (bought back from
+chat, or by any order signed for the duty's wallet) is said once as bought back outside the duty,
+booked as closed, and the duty keeps running. Derive's record unread: one note, no new put, and it
+asks again each run; it never finishes on a guess. Its margin unread with such a put open: one note, no new put
 (the duty's own pacing; an order the owner asks for is never refused on it). A buy-back is never
 refused for collateral: its only bound is the `--max-cost` ceiling, and Derive decides.
 

@@ -588,6 +588,13 @@ def run(world, ticks, rule=None, keep=False, **settings):
         if sub == "deposit-sent":
             world.setdefault("noted", []).append(argv[2:])
             return types.SimpleNamespace(stdout=json.dumps({"ok": True, "noted": True}), stderr="", returncode=0)
+        if sub == "account" and "--liquidations-since" in argv:
+            world.setdefault("liquidation_reads", []).append(float(argv[argv.index("--liquidations-since") + 1]))
+            found = world.get("liquidations")
+            if found is None:
+                return types.SimpleNamespace(stdout="", stderr="error: Derive did not answer", returncode=1)
+            return types.SimpleNamespace(stdout=json.dumps({"venue": "derive", "liquidations": found}),
+                                         stderr="", returncode=0)
         if sub == "account":
             return types.SimpleNamespace(stdout=json.dumps(account_py(argv[3:])), stderr="", returncode=0)
         if sub in ("setup", "open", "buy", "close", "cancel", "withdraw"):
@@ -1619,6 +1626,7 @@ class MarginWatch(unittest.TestCase):
     def test_a_close_out_is_said_once_then_it_finishes_and_never_settles_it(self):
         world = self.held(margin={"usdc": 1500, "marginHeadroomUsd": 50.0, "underLiquidation": False},
                           fates=["executed"], settle={option(0): "1480"},
+                          liquidations=[{"subaccountId": 1, "instruments": [option(0)], "at": friday(0) - 86400}],
                           script={2: {"positions": [], "free": 1300, "locked": 0},
                                   4: {"t0": friday(0) + 3600 - 4 * TICK}})
         notes, statuses, commands = put_income(world, 9, **self.PART)
@@ -1628,6 +1636,50 @@ class MarginWatch(unittest.TestCase):
         self.assertEqual(opens(commands), [])
         self.assertEqual(count(notes, "settled at"), 0)
         self.assertEqual(world["state"]["pi"]["closed_out"], 1)
+        self.assertNotIn(option(0), world["state"]["pi"]["open"])
+        self.assertIn("liquidation record names it", next(n for n in notes if "closed out" in n))
+
+    def test_derive_s_liquidation_flag_alone_is_a_close_out(self):
+        world = self.held(margin={"usdc": 1500, "marginHeadroomUsd": -50.0, "underLiquidation": True},
+                          fates=["executed"])
+        notes, statuses, commands = put_income(world, 3, **self.PART)
+        self.assertEqual(count(notes, "closed out"), 1)
+        self.assertIn("closed_out", statuses)
+        self.assertNotIn("liquidation_reads", world)
+
+    def test_a_put_bought_back_from_chat_is_never_a_close_out_and_the_duty_keeps_running(self):
+        world = self.held(margin={"usdc": 1500, "marginHeadroomUsd": 50.0, "underLiquidation": False},
+                          settle={option(0): "1480"}, liquidations=[],
+                          script={2: {"positions": [], "free": 5000, "locked": 0},
+                                  4: {"t0": friday(0) + 3600 - 4 * TICK}})
+        notes, statuses, commands = put_income(world, 9, **self.PART)
+        self.assertEqual(count(notes, "on margin before it expired"), 0)
+        self.assertEqual(count(notes, "bought back outside this duty"), 1)
+        self.assertIn("not closed out by Derive. It keeps running", next(n for n in notes if "outside" in n))
+        self.assertNotIn("closed_out", statuses)
+        self.assertNotIn("closed_out", world["state"])
+        self.assertNotIn("finishing", world["state"])
+        self.assertNotIn("withdraw", kinds(commands))
+        self.assertNotIn("DONE", notes)
+        self.assertEqual(count(notes, "settled at"), 0)
+        self.assertEqual((world["state"]["pi"]["closed_out"], world["state"]["pi"]["closed"]), (0, 1))
+        self.assertNotIn(option(0), world["state"]["pi"]["open"])
+        self.assertEqual(len(world["liquidation_reads"]), 1)
+
+    def test_derive_s_record_unread_holds_with_one_note_and_never_finishes(self):
+        world = self.held(margin={"usdc": 1500, "marginHeadroomUsd": 50.0, "underLiquidation": False},
+                          script={2: {"positions": [], "free": 5000, "locked": 0}})
+        notes, statuses, commands = put_income(world, 6, **self.PART)
+        self.assertEqual(count(notes, "liquidation record could not be read"), 1)
+        self.assertNotIn("closed_out", statuses)
+        self.assertNotIn("finishing", world["state"])
+        self.assertEqual(commands, [])
+        self.assertGreaterEqual(len(world["liquidation_reads"]), 2)
+        self.assertIn(option(0), world["state"]["pi"]["open"])
+        world["liquidations"] = []
+        notes, statuses, commands = put_income(world, 1, keep=True, **self.PART)
+        self.assertEqual(count(notes, "bought back outside this duty"), 1)
+        self.assertNotIn("finishing", world["state"])
         self.assertNotIn(option(0), world["state"]["pi"]["open"])
 
 

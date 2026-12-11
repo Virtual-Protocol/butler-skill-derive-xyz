@@ -304,13 +304,15 @@ def observe():
         mine = name in S.get("closed", [])
         if PCT < 100 and entry.get("seen") and positions is not None and now < exp and not mine and (
                 name not in rows or abs(float(rows[name].get("size") or 0)) < entry["size"] - 1e-9):
-            # Derive closed it out on margin (margin_watch tells the owner): booked, never settled later.
+            by_derive = name in S.get("closed_out_names", [])
+            if not by_derive and name not in S.get("closed_by_owner", []):
+                continue
             if name in rows:
                 entry["size"] = abs(float(rows[name].get("size") or 0))
             else:
                 del b["open"][name]
                 b["done"] = b["done"] + [name]
-                b["closed_out"] += 1
+                b["closed_out" if by_derive else "closed"] += 1
             continue
         if now >= exp:
             price = figure(quote("settlement", "--instrument", name).get("price"))
