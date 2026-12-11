@@ -562,8 +562,9 @@ def deposits_in_transit(address, now=time.time, deadline=None):
         state, credited = _action(applied, r) if status == "confirmed" else (None, None)
         if state in DEPOSIT_APPLIED:
             if usd is not None and credited and now() - credited < DELIVERED_KEEP_SEC:
+                seen = int(int(r.get("timestamp") or 0) / 1000)
                 out["items"].append({"kind": "deposit", "amountUsd": round(usd, 2),
-                                     "at": int(int(r.get("timestamp") or 0) / 1000), "status": status,
+                                     "at": min(seen, int(credited)) if seen else int(credited), "status": status,
                                      "txHash": r.get("tx_hash"), "actionId": r.get("action_id"),
                                      "deliveredAt": int(credited)})
             continue

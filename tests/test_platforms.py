@@ -1085,6 +1085,7 @@ class Moves(unittest.TestCase):
         out = self.precheck()
         self.assertEqual((out["moves"][0]["deliveredAt"], out["moves"][0]["tradeId"], out["inTransitUsd"]),
                          ("2027-01-15T07:50:00+00:00", "trade-77", 0))
+        self.assertLessEqual(out["moves"][0]["startedAt"], out["moves"][0]["deliveredAt"])
         self.assertEqual(out["moves"], self.close_out()["moves"])
         self.actions = {9: "applied"}
         self.assertEqual(self.close_out()["moves"], [])
