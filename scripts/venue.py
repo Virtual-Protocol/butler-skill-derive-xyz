@@ -164,7 +164,7 @@ def steps(out, moving, reasons):
         add("close_positions", "skipped", count=0)
     items = moving.get("items") or []
     leaving = [i for i in items if i.get("kind") != "deposit" and not i.get("deliveredAt")]
-    arriving = sum(i.get("amountUsd") or 0 for i in items if i.get("kind") == "deposit")
+    arriving = sum(i.get("amountUsd") or 0 for i in items if i.get("kind") == "deposit" and not i.get("deliveredAt"))
     if leaving:
         add("withdraw", "current", usd=round(sum(i.get("amountUsd") or 0 for i in leaving) + out["freeUsd"], 2),
             since=_iso(min(i["at"] for i in leaving)))
@@ -206,6 +206,8 @@ def moves_of(moving, wallet=None):
                 move["txHash"] = i["txHash"]
             if i.get("tradeId"):
                 move["tradeId"] = i["tradeId"]
+            if i.get("deliveredAt"):
+                move["deliveredAt"] = _iso(i["deliveredAt"])
         else:
             ref = i.get("id") or "op-%s" % (i.get("operationId") or "%s-%s" % (i.get("at"), usd))
             move = {"id": _move_id("wd", ref), "dir": "out", "usd": usd, "startedAt": _iso(i["at"]),

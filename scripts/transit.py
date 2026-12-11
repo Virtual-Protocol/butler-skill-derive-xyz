@@ -496,11 +496,24 @@ def _applied_actions(since_ms, deadline, now):
             raise Failed("Derive's action history came without a list")
         for a in actions:
             if isinstance(a, dict) and a.get("action_id") is not None:
-                statuses[int(a["action_id"])] = str(a.get("status") or "")
+                statuses[int(a["action_id"])] = {"status": str(a.get("status") or ""), "at": _ms(a.get("updated_at"))}
         pages = int((got.get("pagination") or {}).get("num_pages") or 0)
         if page >= pages:
             return statuses
     raise Failed("Derive's action history is too long to check")
+
+
+def _ms(value):
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return None
+    return n / 1000 if n > 1e11 else (n or None)
+
+
+def _action(applied, row):
+    got = applied.get(_action_id(row)) if _action_id(row) is not None else None
+    return (got.get("status"), got.get("at")) if isinstance(got, dict) else (got, None)
 
 
 def _amount_usd(row):
@@ -546,7 +559,13 @@ def deposits_in_transit(address, now=time.time, deadline=None):
         if status not in DEPOSIT_WAITING:
             out["unreadable"] = out["unreadable"] or "a Derive deposit has a status this skill does not know (%s)" % status
             continue
-        if status == "confirmed" and _action_id(r) is not None and applied.get(_action_id(r)) in DEPOSIT_APPLIED:
+        state, credited = _action(applied, r) if status == "confirmed" else (None, None)
+        if state in DEPOSIT_APPLIED:
+            if usd is not None and credited and now() - credited < DELIVERED_KEEP_SEC:
+                out["items"].append({"kind": "deposit", "amountUsd": round(usd, 2),
+                                     "at": int(int(r.get("timestamp") or 0) / 1000), "status": status,
+                                     "txHash": r.get("tx_hash"), "actionId": r.get("action_id"),
+                                     "deliveredAt": int(credited)})
             continue
         if usd is None:
             out["unreadable"] = out["unreadable"] or "a Derive deposit of an asset this skill cannot price is on its way"
@@ -575,7 +594,7 @@ def in_transit(address, now=time.time, account=True, deadline=None):
     out["unreadable"] = out["unreadable"] or got["unreadable"]
     if got["held"]:
         out["held"] = got["held"]
-    if got["items"] and not account:
+    if any(not i.get("deliveredAt") for i in got["items"]) and not account:
         note_deposit(address, now)
     return out
 

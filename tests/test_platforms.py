@@ -966,7 +966,7 @@ class Moves(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
         self.logs, self.blocks, self.history, self.pending = [], {}, [], []
-        self.balance, self.balance_down, self.clock = 10.3, False, self.NOW
+        self.balance, self.balance_down, self.clock, self.actions = 10.3, False, self.NOW, {}
 
     def chain(self, method, params, deadline, now):
         if method == "eth_blockNumber":
@@ -987,7 +987,7 @@ class Moves(unittest.TestCase):
         stack.enter_context(mock.patch.object(transit, "_chain", self.chain))
         stack.enter_context(mock.patch.object(transit, "_history", lambda a: transit.parse_history(self.history)))
         stack.enter_context(mock.patch.object(transit, "_pending_deposits", lambda a, d, n: self.pending))
-        stack.enter_context(mock.patch.object(transit, "_applied_actions", lambda since, d, n: {}))
+        stack.enter_context(mock.patch.object(transit, "_applied_actions", lambda since, d, n: self.actions))
         stack.enter_context(mock.patch.object(transit, "landing", REAL_LANDING))
         stack.enter_context(mock.patch.object(venue, "_read", lambda address, before=None: before(False)))
         return stack
@@ -1058,6 +1058,43 @@ class Moves(unittest.TestCase):
                                          "tradeId": "trade-77"}])
         self.assertEqual(out["depositTo"], [{"chainId": 1, "address": self.DEPOSIT_TO}])
         self.assertNotIn("wallet", out["moves"][0])
+
+    def credit(self, ago=60):
+        self.pending = [dict(self.pending[0], status="confirmed", action_id=9)]
+        self.actions = {9: {"status": "applied", "at": self.NOW - ago}}
+
+    def test_a_credited_deposit_stays_listed_delivered_for_30_minutes_out_of_in_transit(self):
+        self.deposit(24.8)
+        self.assertNotIn("deliveredAt", self.close_out()["moves"][0])
+        self.credit()
+        out = self.close_out()
+        self.assertEqual(out["moves"], [{"id": "dep:" + self.DEPOSIT_TX, "dir": "in", "usd": 24.8,
+                                         "startedAt": "2027-01-15T07:55:00+00:00", "txHash": self.DEPOSIT_TX,
+                                         "tradeId": "trade-77", "deliveredAt": "2027-01-15T07:59:00+00:00"}])
+        self.assertEqual(out["inTransitUsd"], 0)
+        self.assertNotIn("landing", out)
+        self.assertEqual({s["key"]: s["state"] for s in out["steps"]}["withdraw"], "skipped")
+        self.clock = self.NOW + 1739
+        self.assertEqual(self.close_out()["moves"][0]["deliveredAt"], "2027-01-15T07:59:00+00:00")
+        self.clock = self.NOW + 1740
+        self.assertEqual((self.close_out()["moves"], self.close_out()["inTransitUsd"]), ([], 0))
+
+    def test_a_deposit_credited_before_it_was_ever_seen_pending_is_listed_delivered(self):
+        self.deposit(24.8)
+        self.credit(ago=600)
+        out = self.precheck()
+        self.assertEqual((out["moves"][0]["deliveredAt"], out["moves"][0]["tradeId"], out["inTransitUsd"]),
+                         ("2027-01-15T07:50:00+00:00", "trade-77", 0))
+        self.assertEqual(out["moves"], self.close_out()["moves"])
+        self.actions = {9: "applied"}
+        self.assertEqual(self.close_out()["moves"], [])
+
+    def test_the_credit_time_is_the_applied_action_s_update(self):
+        body = {"result": {"actions": [{"action_id": 9, "status": "applied", "updated_at": 1796976134428}],
+                           "pagination": {"num_pages": 1}}}
+        with mock.patch.object(transit.rail, "http_json", lambda *a, **k: body):
+            got = transit._applied_actions(0, self.NOW + 20, lambda: self.NOW)
+        self.assertEqual(got, {9: {"status": "applied", "at": 1796976134.428}})
 
     def test_a_deposit_no_trade_explains_carries_no_trade_id(self):
         self.deposit(5.0)
