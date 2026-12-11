@@ -183,7 +183,7 @@ the same undelivered amount.
 | `maxFeeUsd` | `WITHDRAW_MAX_FEE_USD` ($1) | - |
 | `txHash` | Derive's payout transaction, once its history or the chain gives it (at most 120 characters, else left out) | the deposit transaction (same limit) |
 | `deliveredAt` | when it was proven landed (the payout block's time; the time of the proof for a `Settled` status) | when Derive credited it: the `updated_at` of its `applied` action in `public/get_onchain_action_history` |
-| `wallet` | `{chainId: 1, token: USDC, balance, at}`: the first reading of the wallet's USDC on Ethereum taken after the withdrawal's state was checked (same 20 s budget as `landing`), stored on its ledger record and sent unchanged on every later reading, delivered included; while none is stored each reading tries again, and the move is sent without `wallet` when that read fails | - |
+| `wallet` | `{chainId: 1, token: USDC, balance, at}`: the wallet's USDC on Ethereum read just before the withdrawal was sent to Derive (`at` no later than `startedAt`), stored on its ledger record and sent unchanged on every later reading, delivered included; a withdrawal without one (that read failed, or an older record) is sent without `wallet`, since a reading taken after `startedAt` is never a baseline | - |
 | `tradeId` | - | the `acp trade` id that sent it, when known |
 
 A withdrawal proven landed is not dropped at once: its record stays as delivered for 30 minutes and is
@@ -222,7 +222,8 @@ cash, `inTransitUsd`, each position with its size, Derive's mark per unit (`fair
 orders, `held`, and `holdUntil`, the latest expiry among options that cannot be closed now. It lists each
 movement in `moves` (see "Money in transit") and Derive's deposit address in `depositTo`. While money is in
 transit it also carries `landing` (deprecated, kept one release for older servers): the wallet's USDC on
-Ethereum (`chainId`, `token`, `balance`) read with it. An error
+Ethereum (`chainId`, `token`, `balance`) read with it. It also carries a top-level `checkedAt`, stamped after both the money in transit and the
+account were read, so the delivered moves it lists are already in its `freeUsd`. An error
 envelope carries `knownAccount: true` when this butler holds a trading key or a withdrawal record for the
 wallet. A wallet that never used Derive stays `not_used`, with no price read. `venue.py precheck` prints the
 same numbers from the same function (`venue.close_out`), so the two never disagree.
@@ -234,6 +235,7 @@ background, never failing the command):
 
 - the background run that carries out an approved card (`open`, `buy`, `close`, `cancel`,
   `withdraw`), 15 s after it is done, once Derive lists the fill. Never on a replay.
+- an accepted `deposit` or `withdraw`, at once, in a chat run as well as the background run.
 - one balance watcher per wallet: a deposit until Derive credits it (no longer once its card is
   turned down), a resting order until it leaves the book (at most 3 days), and once 30 minutes
   after each held option's expiry (registered by trades and by every `account` read).

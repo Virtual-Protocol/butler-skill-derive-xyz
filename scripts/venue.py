@@ -219,7 +219,7 @@ def moves_of(moving, wallet=None):
             kept = i.get("wallet") if isinstance(i.get("wallet"), dict) else None
             if kept and isinstance(kept.get("balance"), (int, float)) and isinstance(kept.get("at"), (int, float)):
                 move["wallet"] = _baseline(wallet, kept["balance"], kept["at"])
-            elif wallet:
+            elif wallet and wallet["readAt"] <= i["at"]:
                 move["wallet"] = _baseline(wallet, wallet["balance"], wallet["readAt"])
         out.append(move)
     return out

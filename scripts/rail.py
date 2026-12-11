@@ -1429,6 +1429,7 @@ def _platforms_here():
 #: Derive lists a fill's cash at once but its position seconds later (live 2026-12-07: a sync 4 s
 #: after a fill showed the cash spent and no option), so a refresh after an action waits.
 SETTLE_SEC = 15
+MONEY_OPS = ("deposit", "withdraw")
 
 
 def refresh_platforms(wallet, delay=0):
@@ -1619,7 +1620,7 @@ def _after(args, code, out):
     if out.get("waiting_for") or out.get("already_done") or (code == 0 and not out):
         return
     try:
-        refresh_platforms(wallet_of_owner(), SETTLE_SEC)
+        refresh_platforms(wallet_of_owner(), 0 if args.op in MONEY_OPS else SETTLE_SEC)
     except (Refused, Unreadable, OSError, ValueError):
         pass
 
@@ -1678,6 +1679,6 @@ def serve(run, args, anomaly):
     print(json.dumps(envelope(code, out, why), indent=2))
     if why:
         print(why, file=sys.stderr)
-    if IN_DUTY:
+    if IN_DUTY or getattr(args, "op", None) in MONEY_OPS:
         _after(args, code, out)
     return code

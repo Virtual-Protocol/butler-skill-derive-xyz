@@ -92,6 +92,17 @@ class Platforms(td.Harness):
         self.background(world, *td.OPEN)
         self.assertEqual(len(self.synced_now()), 1, "a replay refreshes nothing")
 
+    def test_an_accepted_withdrawal_in_chat_refreshes_at_once(self):
+        world = td.World(subs=[td.sub(7, 1, "12.34")])
+        world.d_private_withdraw = lambda p: {"status": "requested", "operation_id": "op-9"}
+        args = ["withdraw", "--amount", "5", "--idempotency-key", "k:chat"]
+        self.run_cli(world, *args)
+        world.sign(world.card("sign-message"))
+        world.sign(world.card("sign-typed-data"))
+        code, out, _ = self.run_cli(world, *args)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.synced_now(), [(0, self.sync())])
+
     def test_a_refused_trade_refreshes_nothing_and_says_so_on_stdout(self):
         world = td.World(subs=[td.sub(7, 1, 10)])
         code, out, err = self.run_cli(world, *td.OPEN)
@@ -108,7 +119,7 @@ class Platforms(td.Harness):
         world.sign(world.card("sign-typed-data"))
         code, out, err = self.background(world, *args)
         self.assertEqual(code, 0, err)
-        self.assertEqual(self.synced_now(), [(rail.SETTLE_SEC, self.sync())])
+        self.assertEqual(self.synced_now(), [(0, self.sync())])
 
     def watcher(self, reads, plan, ledger=None):
         """Runs the balance watcher over `reads` (account views) from `plan`; the refreshes it made."""
@@ -957,7 +968,7 @@ class Moves(unittest.TestCase):
     DEPOSIT_TO = "0x" + "d0" * 20
     KEY = "deposit:svc:0"
     FIRST = {"chainId": 1, "token": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", "balance": 10.3,
-             "at": "2027-01-15T08:00:00+00:00"}
+             "at": "2027-01-15T07:49:59+00:00"}
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -1000,9 +1011,11 @@ class Moves(unittest.TestCase):
         with self.patched():
             return venue.precheck(WALLET, now=lambda: self.clock)
 
-    def withdrawal(self, amount=25.0, ago=600):
+    def withdrawal(self, amount=25.0, ago=600, baseline=True):
         rec = {"id": "r-op-1", "amountUsd": amount, "maxFeeUsd": 1.0, "at": self.NOW - ago, "operationId": "op-1",
                "block": 19_999_000, "scanned": None}
+        if baseline:
+            rec["wallet"] = {"balance": 10.3, "at": self.NOW - ago - 1}
         transit._update(lambda d: d["records"].setdefault(WALLET.lower(), []).append(rec))
         self.history = [{"operation_id": "op-1", "batch_status": "Pending", "amount": str(amount), "tx_hash": self.TX}]
 
@@ -1021,7 +1034,7 @@ class Moves(unittest.TestCase):
         self.assertEqual(out["moves"], [{
             "id": "wd:r-op-1", "dir": "out", "usd": 25.0, "startedAt": "2027-01-15T07:50:00+00:00", "maxFeeUsd": 1.0,
             "txHash": self.TX, "wallet": {"chainId": 1, "token": transit.USDC, "balance": 10.3,
-                                          "at": "2027-01-15T08:00:00+00:00"}}])
+                                          "at": "2027-01-15T07:49:59+00:00"}}])
         self.assertEqual((out["inTransitUsd"], out["landing"]["balance"]), (25.0, 10.3))
         self.assertEqual(out["moves"][0]["maxFeeUsd"], float(derive.WITHDRAW_MAX_FEE_USD))
 
@@ -1116,16 +1129,38 @@ class Moves(unittest.TestCase):
             self.assertEqual(pre[k], full[k], k)
 
     def test_a_failed_balance_read_leaves_out_only_the_wallet(self):
-        self.withdrawal()
+        self.withdrawal(baseline=False)
         self.balance_down = True
         out = self.close_out()
         self.assertNotIn("wallet", out["moves"][0])
         self.assertEqual((out["moves"][0]["id"], out["moves"][0]["txHash"], out["inTransitUsd"]), ("wd:r-op-1", self.TX, 25.0))
         self.assertNotIn("landing", out)
-        self.balance_down, self.clock = False, self.NOW + 60
-        self.assertEqual(self.close_out()["moves"][0]["wallet"]["at"], "2027-01-15T08:01:00+00:00")
-        self.balance_down, self.clock = True, self.NOW + 120
-        self.assertEqual(self.close_out()["moves"][0]["wallet"]["at"], "2027-01-15T08:01:00+00:00")
+
+    def test_a_reading_taken_after_the_withdrawal_started_is_never_its_baseline(self):
+        self.withdrawal(baseline=False)
+        out = self.close_out()
+        self.assertNotIn("wallet", out["moves"][0])
+        self.assertEqual(out["landing"]["balance"], 10.3)
+        self.assertNotIn("wallet", transit._read()["records"][WALLET.lower()][0])
+        transit.note_baseline(WALLET, "r-op-1", 10.3, self.NOW)
+        self.assertNotIn("wallet", transit._read()["records"][WALLET.lower()][0])
+        self.assertTrue(transit.note_baseline(WALLET, "r-op-1", 9.0, self.NOW - 700))
+        self.assertEqual(transit._read()["records"][WALLET.lower()][0]["wallet"], {"balance": 9.0, "at": self.NOW - 700})
+
+    def test_begin_stores_the_wallet_balance_read_before_the_withdrawal_as_its_baseline(self):
+        with self.patched():
+            rid = transit.begin(WALLET, 25.0, 1.0, now=lambda: self.NOW)
+        [rec] = transit._read()["records"][WALLET.lower()]
+        self.assertEqual(rec["id"], rid)
+        self.assertEqual(rec["wallet"], {"balance": 10.3, "at": self.NOW})
+        self.assertLessEqual(rec["wallet"]["at"], rec["at"])
+
+    def test_begin_without_a_balance_reading_records_no_baseline(self):
+        self.balance_down = True
+        with self.patched():
+            transit.begin(WALLET, 25.0, 1.0, now=lambda: self.NOW)
+        [rec] = transit._read()["records"][WALLET.lower()]
+        self.assertNotIn("wallet", rec)
 
     def test_the_baseline_is_the_first_reading_even_once_a_later_one_holds_the_landed_money(self):
         self.withdrawal()
@@ -1133,7 +1168,7 @@ class Moves(unittest.TestCase):
         self.balance, self.clock = 34.8, self.NOW + 60
         out = self.close_out()
         self.assertEqual((out["moves"][0]["wallet"], out["landing"]["balance"]), (self.FIRST, 34.8))
-        self.assertEqual(transit._read()["records"][WALLET.lower()][0]["wallet"], {"balance": 10.3, "at": self.NOW})
+        self.assertEqual(transit._read()["records"][WALLET.lower()][0]["wallet"], {"balance": 10.3, "at": self.NOW - 601})
 
     def test_in_transit_leaves_out_delivered_moves_and_the_withdraw_step_matches_it(self):
         self.withdrawal()
@@ -1195,6 +1230,25 @@ class ReadOrder(unittest.TestCase):
                 mock.patch.object(venue.transit, "in_transit", moving):
             out = venue.precheck(WALLET, now=lambda: self.NOW)
         self.assertEqual((out["freeUsd"], out["inTransitUsd"]), (25.0, 25.0))
+
+    def test_the_portfolio_stamps_checked_at_after_both_reads_and_the_delivered_moves_precede_it(self):
+        moving = lambda address, now, account=True, deadline=None: {
+            "usd": 25.0, "unreadable": None,
+            "items": [{"kind": "deposit", "amountUsd": 25.0, "at": self.NOW - 60, "deliveredAt": self.NOW - 30}]}
+        view = lambda *a, **k: {"account": {"exists": True, "freeForNewPutsUsd": 25.0, "positions": [],
+                                            "openOrders": [], "usdc": 25.0, "worthUsd": 25.0, "accounts": []}}
+        with mock.patch.object(portfolio, "read_only", lambda: None), \
+                mock.patch.object(portfolio, "_login", lambda a: None), \
+                mock.patch.object(portfolio.account, "derive_subaccount_ids", lambda a, h=None: [7]), \
+                mock.patch.object(portfolio.account, "read_derive", view), \
+                mock.patch.object(portfolio, "venue_inputs", lambda *a: ([], [])), \
+                mock.patch.object(portfolio.time, "time", lambda: self.NOW + 5), \
+                mock.patch.object(venue.transit, "in_transit", moving):
+            out = portfolio.read(WALLET)
+        self.assertEqual(out["checkedAt"], venue._iso(self.NOW + 5))
+        [move] = out["closeOut"]["moves"]
+        self.assertLessEqual(move["deliveredAt"], out["checkedAt"])
+        self.assertEqual((out["closeOut"]["freeUsd"], out["closeOut"]["inTransitUsd"]), (25.0, 0))
 
     def test_the_portfolio_reads_money_in_transit_before_the_account(self):
         moving, view = self.credited_between_reads()

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.1
+
+- **A withdrawal's wallet baseline is read before the money moves.** `withdraw` reads the wallet's USDC on Ethereum before it sends the withdrawal to Derive and stores that reading on the record as the move's `wallet` baseline, with `at` no later than `startedAt`. A reading taken later (the one a close-out makes while the money is in transit) is only a fallback and is never stored or sent as a baseline when it is later than `startedAt`: the move is then sent without `wallet`. When the first read fails, no baseline is stored.
+
+- **A deposit or withdrawal refreshes Platforms at once, in chat too.** After a `deposit` or `withdraw` is accepted, the row is refreshed with no delay, in a chat run as well as in the background run that finishes a card. Other commands keep the 15 s delayed refresh in the background run.
+
+- **The portfolio read says when it was checked.** The `done` envelope carries `checkedAt`, stamped after the money in transit and the account were both read. Moves read as delivered were read before the account, so they are already in `freeUsd`; a move that lands between the two reads still shows as in transit.
+
 ## 0.2.0
 
 - **Every movement is listed once, in `moves`.** `closeOut` and `venue.py precheck` carry `moves`, one entry per unfinished movement with a stable `id`: a withdrawal is `dir: "out"` with `usd`, `startedAt`, `maxFeeUsd` ($1), `txHash` once known and `wallet` (the first reading of the wallet's USDC on Ethereum taken after the withdrawal's state was checked, stored on its record and sent unchanged afterwards, delivered included; left out alone while no reading has succeeded); a deposit Derive lists as pending is `dir: "in"` with `usd`, `startedAt`, `txHash` and `tradeId` when it was sent with `acp trade`. A withdrawal proven landed, and a deposit Derive credited (even one it credited before the skill saw it pending), is kept listed with `deliveredAt` (the payout block's time; the credit's applied-action time) and its `usd` for 30 minutes, then dropped. `inTransitUsd` is the sum of `moves.usd` without `deliveredAt`, and `landing` is sent only while that is above 0, so an older server that ignores `moves` never counts landed money twice; the `withdraw` step's usd matches it. `depositTo` names Derive's deposit address from the deposit plan. A duty's own deposit notes its `acp trade` id with the new `derive.py deposit-sent`. `landing` is still sent, deprecated.

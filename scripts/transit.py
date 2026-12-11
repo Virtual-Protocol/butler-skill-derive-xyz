@@ -157,8 +157,15 @@ def begin(wallet, amount_usd, max_fee_usd, now=time.time):
         block = _latest(now() + RECORD_BLOCK_SEC, now)
     except (Failed, rail.Unreadable, ValueError, TypeError):
         block = None
+    read_at = int(now())
+    try:
+        balance = round(wallet_usdc(wallet, now() + RECORD_BLOCK_SEC, now), 6)
+    except (Failed, rail.Refused, rail.Unreadable, ValueError, TypeError):
+        balance = None
     rec = {"id": uuid.uuid4().hex, "amountUsd": float(amount_usd), "maxFeeUsd": float(max_fee_usd),
            "at": int(now()), "operationId": None, "block": block, "scanned": None}
+    if balance is not None:
+        rec["wallet"] = {"balance": balance, "at": min(read_at, rec["at"])}
     try:
         _update(lambda d: d["records"].setdefault(wallet.lower(), []).append(rec))
     except OSError as exc:
@@ -627,7 +634,7 @@ def _item(r, tx=None):
 def note_baseline(address, rid, balance, at):
     def change(d):
         for r in d["records"].get(address.lower(), []):
-            if r["id"] == rid and not isinstance(r.get("wallet"), dict):
+            if r["id"] == rid and not isinstance(r.get("wallet"), dict) and int(at) <= r["at"]:
                 r["wallet"] = {"balance": balance, "at": int(at)}
     try:
         _update(change)

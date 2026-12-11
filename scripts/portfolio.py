@@ -425,6 +425,7 @@ def _read(address):
         import venue
         moving = venue.moving_now(address, True, deadline=started + READ_BUDGET_SECONDS)
         body = account.read_derive(address, ids, universes=False)
+        checked_at = time.time()
     except derive.DeriveError as exc:
         text = str(exc)
         if derive.throttled(exc):
@@ -449,7 +450,7 @@ def _read(address):
     notices, awake = notices_of(view, settlements, spots, now, preview,
                                 lambda subject: rail.placed_from_of(address, subject))
     out = {"ok": True, "status": "done", "data": to_portfolio(address, view), "notices": notices,
-           "awakeUntil": awake}
+           "awakeUntil": awake, "checkedAt": venue._iso(checked_at)}
     try:
         out["closeOut"] = venue.close_out(address, view, deadline=started + READ_BUDGET_SECONDS, moving=moving)
     except (rail.Unreadable, rail.Refused):
