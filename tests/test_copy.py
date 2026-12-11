@@ -288,10 +288,11 @@ class CopyCommand(InDuty):
             self.assertEqual(self.copy(world, copy_action(leaderFill={"priceUsd": 15.0}), key="s:" + bid)["status"],
                              status, bid)
         # A buy after a leader who paid 25 pays at most 22 (the mark plus 10%), not 26.25.
-        world = DutyWorld(subs=[sub(7, 1, 1000)])
-        self.copy(world, copy_action(side="long", leaderFill={"priceUsd": 25.0}), key="b")
-        [bought] = world.calls("private/order")
-        self.assertEqual((bought["direction"], bought["limit_price"]), ("buy", "22"))
+        for ask, status in (("22", "executed"), ("22.1", "skipped")):
+            world = DutyWorld(subs=[sub(7, 1, 1000)],
+                              ticker={"I": "3000", "M": "20", "a": ask, "b": "19", "maxp": "100", "minp": "0.1"})
+            self.assertEqual(self.copy(world, copy_action(side="long", leaderFill={"priceUsd": 25.0}),
+                                       key="b:" + ask)["status"], status, ask)
 
     def test_a_cheap_option_is_bought_across_its_spread_for_at_most_a_dollar_over_the_mark(self):
         # As on staging, 11 Dec 2026: the ask 8% over the mark, and the copy held to 5% never filled.
