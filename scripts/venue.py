@@ -188,7 +188,7 @@ def _closed_value(p):
         return None
     parts = account.derive_parts(p["instrument"]) or {}
     if parts.get("type") == "P" and p["size"] < 0:
-        return round(max(float(parts["strike"]) * -p["size"] + value, 0.0), 2)
+        return round(max(float(parts["strike"]) * -p["size"] - abs(value), 0.0), 2)
     return abs(value)
 
 

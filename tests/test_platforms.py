@@ -1053,7 +1053,7 @@ class CloseOut(unittest.TestCase):
 
     def test_a_sold_put_is_worth_its_locked_collateral_less_its_buy_back(self):
         view = self.account(free=7.43)
-        view["positions"] = [{"instrument": "ETH-20261211-1450-P", "size": -0.1, "valueUsd": -0.77,
+        view["positions"] = [{"instrument": "ETH-20261211-1450-P", "size": -0.1, "valueUsd": 0.77,
                               "markPerUnitUsd": 7.7, "entryPricePerUnitUsd": 4.86, "expirySec": self.NOW + 86400}]
         view["openOrders"] = []
         with self.patched(None):
