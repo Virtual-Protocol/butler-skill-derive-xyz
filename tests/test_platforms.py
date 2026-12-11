@@ -1360,34 +1360,86 @@ class CloseOut(unittest.TestCase):
         self.assertEqual(out["orders"][0]["key"], "o-1")
         self.assertEqual(out["held"], [])
 
-    def test_a_sold_put_is_worth_its_locked_collateral_less_its_buy_back(self):
-        view = self.account(free=7.43)
-        view["positions"] = [{"instrument": "ETH-20261211-1450-P", "size": -0.1, "valueUsd": 0.77,
-                              "markPerUnitUsd": 7.7, "entryPricePerUnitUsd": 4.86, "expirySec": self.NOW + 86400}]
-        view["openOrders"] = []
-        with self.patched(None):
-            out = venue.close_out(WALLET, view, now=lambda: self.NOW)
-        self.assertEqual(out["positions"][0]["valueUsd"], 144.23)
-        self.assertEqual(round(out["freeUsd"] + out["positions"][0]["valueUsd"], 2), 151.66)
+    STAGING_PUTS = [
+        {"instrument": "ETH-20261218-1350-P", "size": -0.1, "valueUsd": 9.4, "markPerUnitUsd": 94.0,
+         "entryPricePerUnitUsd": 70.0, "expirySec": 1_800_000_000 + 86400 * 7},
+        {"instrument": "ETH-20261218-1250-P", "size": -0.1, "valueUsd": 2.5, "markPerUnitUsd": 25.0,
+         "entryPricePerUnitUsd": 20.0, "expirySec": 1_800_000_000 + 86400 * 7}]
 
-    def test_part_collateral_puts_are_worth_only_the_usdc_behind_them(self):
-        puts = [{"instrument": "ETH-20261211-1450-P", "size": -0.1, "valueUsd": 0.77, "markPerUnitUsd": 7.7,
-                 "entryPricePerUnitUsd": 4.86, "expirySec": self.NOW + 86400},
-                {"instrument": "ETH-20261211-1000-P", "size": -0.2, "valueUsd": 0.4, "markPerUnitUsd": 2,
-                 "entryPricePerUnitUsd": 3, "expirySec": self.NOW + 86400}]
-        sub = {"usdc": 120.0, "reservedForOrdersUsd": 15.0, "positions": puts}
-        view = {"exists": True, "usdc": 120.0, "freeForNewPutsUsd": -240.0, "positions": puts, "openOrders": [],
-                "reservedForOrdersUsd": 15.0, "accounts": [sub]}
+    def staging(self, usdc=101.8, puts=None, orders=()):
+        puts = [dict(p) for p in (self.STAGING_PUTS if puts is None else puts)]
+        return {"exists": True, "usdc": usdc, "freeForNewPutsUsd": 69.46, "positions": puts,
+                "openOrders": list(orders), "accounts": [{"usdc": usdc, "positions": puts}]}
+
+    def entry(self, view):
         with self.patched(None):
             out = venue.close_out(WALLET, view, now=lambda: self.NOW)
-        first, second = (p["valueUsd"] for p in out["positions"])
-        self.assertEqual((first, second), (round(105 * 145 / 345 - 0.77, 2), round(105 * 200 / 345 - 0.4, 2)))
-        self.assertEqual(out["freeUsd"], 0)
-        self.assertAlmostEqual(out["freeUsd"] + first + second, 120 - 15 - 0.77 - 0.4, places=1)
-        view["accounts"] = [dict(sub, usdc=1000.0)]
-        with self.patched(None):
-            out = venue.close_out(WALLET, view, now=lambda: self.NOW)
-        self.assertEqual([p["valueUsd"] for p in out["positions"]], [144.23, 199.6])
+        total = out["freeUsd"] + sum(p["valueUsd"] for p in out["positions"]) + sum(
+            o["reservedUsd"] or 0 for o in out["orders"])
+        return out, round(total, 2)
+
+    def test_the_staging_account_is_worth_its_usdc_less_the_buy_backs_never_the_sum_of_collateral_shares(self):
+        out, total = self.entry(self.staging())
+        self.assertEqual(out["freeUsd"], 89.9)
+        self.assertEqual([p["valueUsd"] for p in out["positions"]], [0.0, 0.0])
+        self.assertEqual(total, 89.9)
+        self.assertLess(total, 101.8)
+        self.assertIn("buyback $9.40", out["positions"][0]["title"])
+        self.assertIn("buyback $2.50", out["positions"][1]["title"])
+        self.assertEqual(out["held"], [])
+        withdraw = {s["key"]: s for s in out["steps"]}["withdraw"]
+        self.assertEqual(withdraw["usd"], 89.9)
+
+    def test_a_rising_mark_lowers_the_total(self):
+        _, before = self.entry(self.staging())
+        worse = [dict(p, valueUsd=p["valueUsd"] * 2) for p in self.STAGING_PUTS]
+        _, after = self.entry(self.staging(puts=worse))
+        self.assertLess(after, before)
+        self.assertEqual(round(before - after, 2), 11.9)
+
+    def test_a_bought_option_adds_its_mark_value_and_a_sold_one_adds_nothing(self):
+        bought = {"instrument": "ETH-20261225-3000-P", "size": 0.5, "valueUsd": 5.0, "markPerUnitUsd": 10.0,
+                  "entryPricePerUnitUsd": 8.0, "expirySec": self.NOW + 86400 * 400}
+        out, total = self.entry(self.staging(puts=self.STAGING_PUTS + [bought]))
+        self.assertEqual([p["valueUsd"] for p in out["positions"]], [0.0, 0.0, 5.0])
+        self.assertEqual(total, 94.9)
+
+    def test_resting_orders_are_counted_once_not_in_cash_and_in_their_reserve(self):
+        order = {"orderId": "o-1", "accountId": 7, "side": "buy", "size": 1, "filledSize": 0, "status": "open",
+                 "reduceOnly": False, "instrument": "ETH-20261225-3000-C", "limitPricePerUnitUsd": 2}
+        out, total = self.entry(self.staging(orders=[order]))
+        self.assertEqual(out["orders"][0]["reservedUsd"], 2.0)
+        self.assertEqual((out["freeUsd"], total), (87.9, 89.9))
+
+    def test_an_account_whose_buy_backs_exceed_its_usdc_counts_no_cash_and_says_so(self):
+        out, total = self.entry(self.staging(usdc=8.0))
+        self.assertEqual((out["freeUsd"], total), (0, 0.0))
+        [row] = [h for h in out["held"] if h["key"] == "underwater"]
+        self.assertIn("$11.90", row["title"])
+        self.assertIn("$8.00", row["title"])
+        self.assertEqual(row["valueUsd"], 0)
+
+    def test_the_staging_entry_as_it_is_posted(self):
+        out, _ = self.entry(self.staging())
+        posted = {"freeUsd": out["freeUsd"], "positions": [{k: p[k] for k in ("key", "title", "valueUsd", "closable")}
+                                                           for p in out["positions"]]}
+        self.assertEqual(posted["freeUsd"], 89.9)
+
+    def test_withdraw_takes_the_whole_usdc_once_nothing_is_left_open(self):
+        calls = []
+        reads = iter([{"exists": True, "usdc": 101.8, "freeForNewPutsUsd": 69.46, "positions": [dict(self.STAGING_PUTS[0])],
+                       "openOrders": []},
+                      {"exists": True, "usdc": 92.4, "freeForNewPutsUsd": 30.0, "positions": [], "openOrders": []}])
+
+        def helper(address, *argv, **kw):
+            calls.append(argv[0])
+            return ({"filled_size": 0.1, "total_cost_usd": 9.4}, None) if argv[0] == "close" else ({}, None)
+
+        with mock.patch.object(venue, "_read", lambda address, before=None: next(reads)), \
+                mock.patch.object(venue, "_helper", helper), mock.patch.object(venue, "_book", self.book):
+            out = venue.withdraw(WALLET, True, now=lambda: self.NOW)
+        self.assertEqual(calls, ["close", "withdraw"])
+        self.assertEqual((out["pending"][0]["key"], out["pending"][0]["valueUsd"]), ("cash", 91.4))
 
     def test_an_empty_side_has_no_close_price_and_no_hold_when_everything_closes(self):
         view = self.account()

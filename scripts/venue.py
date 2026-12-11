@@ -145,7 +145,8 @@ STEP_LABELS = {"cancel_orders": "Cancel open orders", "close_positions": "Close 
 HELD_REASONS = ("price_too_far", "no_counterparty", "position_kept")
 
 
-def steps(out, moving, reasons):
+def steps(out, moving, reasons, cash=None):
+    cash = out["freeUsd"] if cash is None else cash
     orders, positions = out["orders"], out["positions"]
     rows = []
 
@@ -166,11 +167,11 @@ def steps(out, moving, reasons):
     leaving = [i for i in items if i.get("kind") != "deposit" and not i.get("deliveredAt")]
     arriving = sum(i.get("amountUsd") or 0 for i in items if i.get("kind") == "deposit" and not i.get("deliveredAt"))
     if leaving:
-        add("withdraw", "current", usd=round(sum(i.get("amountUsd") or 0 for i in leaving) + out["freeUsd"], 2),
+        add("withdraw", "current", usd=round(sum(i.get("amountUsd") or 0 for i in leaving) + cash, 2),
             since=_iso(min(i["at"] for i in leaving)))
-    elif out["freeUsd"] > 0 or arriving > 0:
+    elif cash > 0 or arriving > 0:
         add("withdraw", "pending" if orders or positions or arriving > 0 else "current",
-            usd=round(out["freeUsd"] + arriving, 2))
+            usd=round(cash + arriving, 2))
     elif any(h["key"] == "dust" for h in out["held"]):
         add("withdraw", "skipped", usd=0, reason="below_minimum")
     else:
@@ -229,37 +230,6 @@ def moving_now(address, has_account, now=time.time, deadline=None):
     return transit.in_transit(address, now, account=has_account, deadline=deadline)
 
 
-def _put_covers(view):
-    """The USDC each sold put has behind it, by instrument: its strike x size, or, where a subaccount
-    holds less (part collateral), that subaccount's USDC less what resting orders hold back, split across
-    its sold puts by strike x size. A view with no USDC figure leaves every put at its full cover."""
-    covers = {}
-    for a in view.get("accounts") or [view]:
-        if a.get("usdc") is None:
-            continue
-        full = {}
-        for p in a.get("positions") or []:
-            parts = account.derive_parts(p["instrument"]) or {}
-            if parts.get("type") == "P" and p["size"] < 0:
-                full[p["instrument"]] = full.get(p["instrument"], 0.0) + float(parts["strike"]) * -p["size"]
-        total = sum(full.values())
-        pool = max(float(a["usdc"]) - float(a.get("reservedForOrdersUsd") or 0), 0.0)
-        for name, need in full.items():
-            covers[name] = min(need, pool * need / total) if total > 0 else need
-    return covers
-
-
-def _closed_value(p, covers=None):
-    value = p["valueUsd"]
-    if value is None:
-        return None
-    parts = account.derive_parts(p["instrument"]) or {}
-    if parts.get("type") == "P" and p["size"] < 0:
-        cover = (covers or {}).get(p["instrument"], float(parts["strike"]) * -p["size"])
-        return round(max(cover - abs(value), 0.0), 2)
-    return abs(value)
-
-
 def close_out(address, view, now=time.time, deadline=None, moving=None):
     """What closing the wallet out of Derive faces now, from one account `view` (None: no account).
     Raises rail.Unreadable when it cannot be told: withdrawals in flight that cannot be checked, or too
@@ -293,17 +263,30 @@ def close_out(address, view, now=time.time, deadline=None, moving=None):
     positions, orders = view.get("positions") or [], view.get("openOrders") or []
     if len(positions) > ROWS_MAX or len(orders) > ROWS_MAX:
         raise rail.Unreadable("too many positions or orders to list")
-    free = float(view.get("freeForNewPutsUsd") or 0)
-    out["freeUsd"] = free if free > DUST_USD else 0
+    reserves = [account.resting_reserve([o], account.derive_parts) for o in orders]
+    reserved = sum(held for held, calls in reserves if held > 0 and not calls)
+    buyback = sum(abs(p["valueUsd"]) for p in positions if p["size"] < 0 and p["valueUsd"] is not None)
+    usdc = view.get("usdc")
+    if usdc is None:
+        cash = max(float(view.get("freeForNewPutsUsd") or 0), 0.0)
+        spare = cash
+    else:
+        cash = max(float(usdc) - buyback, 0.0)
+        spare = max(cash - reserved, 0.0)
+    out["freeUsd"] = round(spare, 2) if cash > DUST_USD else 0
     seconds = PRICE_SECONDS if deadline is None else min(PRICE_SECONDS, deadline - now())
     later, reasons = [], set()
-    covers = _put_covers(view)
     for p, row in zip(positions, _prices(positions, now, seconds)):
         if not row["closable"]:
             reasons.add(row.get("reason") or "no_counterparty")
         expiry = p.get("expirySec") or 0
+        sold = p["size"] < 0
+        title = _title(p)
+        if sold and p["valueUsd"] is not None:
+            title = "%s \u00b7 buyback $%s" % (title, account.usd2(abs(p["valueUsd"])))
         out["positions"].append({
-            "key": str(p["instrument"])[:120], "title": _title(p)[:ROW_TITLE_MAX], "valueUsd": _closed_value(p, covers),
+            "key": str(p["instrument"])[:120], "title": title[:ROW_TITLE_MAX],
+            "valueUsd": None if p["valueUsd"] is None else (0.0 if sold else abs(p["valueUsd"])),
             "size": p["size"], "fairPrice": row["fairPrice"], "fairSource": "mark" if row["fairPrice"] else None,
             "closePrice": row["closePrice"], "entryPrice": p.get("entryPricePerUnitUsd"),
             "expiresAt": _iso(expiry) if expiry else None, "closable": row["closable"]})
@@ -315,9 +298,13 @@ def close_out(address, view, now=time.time, deadline=None, moving=None):
         out["orders"].append({"key": str(o["orderId"])[:120], "title": ("%s %s %s at $%s" % (
             o["side"], account.js_str(o["size"] - o["filledSize"]), o["instrument"],
             account.usd2(o["limitPricePerUnitUsd"])))[:ROW_TITLE_MAX], "reservedUsd": round(held, 2) if held > 0 and not calls else None})
-    if 0.01 <= free <= DUST_USD:
-        out["held"].append({"key": "dust", "title": DUST_TITLE, "valueUsd": round(free, 2)})
-    out["steps"] = steps(out, moving, reasons)
+    if 0.01 <= cash <= DUST_USD:
+        out["held"].append({"key": "dust", "title": DUST_TITLE, "valueUsd": round(cash, 2)})
+    if usdc is not None and buyback > float(usdc) + 0.005:
+        out["held"].append({"key": "underwater", "valueUsd": 0, "title": (
+            "Buying back the sold options costs $%s, more than the $%s USDC held: cash counts as $0" % (
+                account.usd2(buyback), account.usd2(float(usdc))))[:ROW_TITLE_MAX]})
+    out["steps"] = steps(out, moving, reasons, cash if cash > DUST_USD else 0)
     return out
 
 
@@ -510,7 +497,9 @@ def withdraw(address, everything, now=time.time):
             raise
         out["pending"].append({"key": "cash", "title": CASH_TITLE, "valueUsd": 0, "approvalId": None})
         return out
-    free = float(view.get("freeForNewPutsUsd") or 0)
+    usdc = view.get("usdc")
+    free = float(usdc) if usdc is not None and not (view.get("positions") or []) else float(
+        view.get("freeForNewPutsUsd") or 0)
     if free < 0.01:
         return out
     if free <= DUST_USD:

@@ -208,3 +208,23 @@ it does not deliver the asset. "You now own ETH at the strike" is true only afte
 separate spot buy has filled. A bought option that ends in the money pays USDC into
 the Derive account automatically: (settle - strike) x size for a call, (strike -
 settle) x size for a put.
+
+## What the venue entry is worth (`closeOut`, `precheck`)
+
+The Butler's server adds the entry up: `freeUsd` + every position's `valueUsd` + every order's
+`reservedUsd`, and every amount is at least 0. So the entry is built so that sum is what the account
+is worth if everything were closed now, Derive's own subaccount value, and no dollar is counted twice:
+
+- A **bought** option's `valueUsd` is its mark x size.
+- A **sold** option's `valueUsd` is 0; its buy-back cost (mark x size) is taken out of cash instead, and
+  its title ends `buyback $X` so the 0 reads as what it is.
+- `freeUsd` is the subaccount's USDC, less the buy-back cost of every sold option, less what resting
+  orders reserve (their own `reservedUsd` rows carry it), never below 0. It is not Derive's margin
+  headroom (`freeForNewPutsUsd`) and not a put's share of the collateral pool.
+- When the buy-backs cost more than the USDC held, `freeUsd` is 0 and `held` carries an
+  `underwater` row saying so; the shortfall is never hidden by a negative figure.
+- What a withdrawal gathers is the raw USDC left once the options are bought back and the orders
+  cancelled; the `withdraw` step's `usd` and `withdraw --all`'s cash row use that, not `freeUsd`.
+  While an option is still open, a `--cash` withdrawal takes only Derive's headroom.
+- The portfolio's own position rows keep a sold option's signed value (negative), its "Buy back now",
+  "Collateral posted" and margin lines; their total is Derive's `subaccount_value`.

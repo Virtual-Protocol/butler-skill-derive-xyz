@@ -215,8 +215,8 @@ never files a card or writes the vault: no key is `NO_CREDENTIAL`, no account is
 `not_used`. It replaces the `options-account` duty, whose alert on a resting order left
 behind the market is gone. `icon` is `assets/icon.png`, Derive's mark on an opaque tile.
 
-On a `done` envelope it adds a top-level `closeOut` (next to `data`, never inside it): the wallet's free
-cash, `inTransitUsd`, each position with its size, Derive's mark per unit (`fairPrice`, `fairSource: "mark"`),
+On a `done` envelope it adds a top-level `closeOut` (next to `data`, never inside it): the wallet's cash
+(`freeUsd`, see "What the venue entry is worth" in `references/venue.md`), `inTransitUsd`, each position with its size, Derive's mark per unit (`fairPrice`, `fairSource: "mark"`),
 `closePrice` (the best ask for a short, the best bid for a long, `null` when that side is empty),
 `entryPrice`, `expiresAt` and `closable` (the same fair-close rule `withdraw --all` uses), the resting
 orders, `held`, and `holdUntil`, the latest expiry among options that cannot be closed now. It lists each
