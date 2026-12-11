@@ -175,6 +175,25 @@ class Platforms(td.Harness):
         plan = rail._read_watch(td.OWNER)
         self.assertEqual((plan["deposit_from"], list(plan["orders"])), (20, ["o-9"]))
 
+    def test_a_duty_trade_refreshes_its_own_wallets_row_the_butler_does_not(self):
+        refreshed = []
+        args = types.SimpleNamespace(op="open", idempotency_key="k:open", dry_run=False)
+        with mock.patch.object(rail, "_attempt", lambda run, a, an: (0, {"order_id": "o-1"}, None, False)), \
+                mock.patch.object(rail, "refresh_platforms", lambda w, delay=0: refreshed.append((w, delay))), \
+                mock.patch.dict(rail.WALLET, {"override": td.OWNER}), \
+                mock.patch.object(rail, "IN_DUTY", True), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(rail.serve(lambda a: None, args, Exception), 0)
+        self.assertEqual(refreshed, [(rail.checksummed(td.OWNER), rail.SETTLE_SEC)])
+        refreshed.clear()
+        with mock.patch.object(rail, "_attempt", lambda run, a, an: (0, {"waiting_for": "signature"}, None, False)), \
+                mock.patch.object(rail, "refresh_platforms", lambda w, delay=0: refreshed.append((w, delay))), \
+                mock.patch.object(rail, "watch", lambda out, key: out), \
+                mock.patch.object(rail, "IN_DUTY", True), \
+                contextlib.redirect_stdout(io.StringIO()):
+            rail.serve(lambda a: None, args, Exception)
+        self.assertEqual(refreshed, [])
+
     def test_outside_a_butler_nothing_is_kept_or_run(self):
         with mock.patch.object(rail.shutil, "which", lambda name: None), \
                 mock.patch.object(rail, "subprocess", types.SimpleNamespace(Popen=lambda *a, **k: 1 / 0)):

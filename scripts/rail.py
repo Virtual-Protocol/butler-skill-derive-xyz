@@ -1676,4 +1676,6 @@ def serve(run, args, anomaly):
     print(json.dumps(envelope(code, out, why), indent=2))
     if why:
         print(why, file=sys.stderr)
+    if IN_DUTY:
+        _after(args, code, out)
     return code
