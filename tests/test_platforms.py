@@ -1461,8 +1461,9 @@ class CloseOut(unittest.TestCase):
             full = venue.close_out(WALLET, view, now=lambda: self.NOW)
         self.assertEqual((pre["freeUsd"], pre["inTransitUsd"], pre["orders"]),
                          (full["freeUsd"], full["inTransitUsd"], full["orders"]))
-        self.assertEqual(pre["positions"], [{k: p[k] for k in ("key", "title", "valueUsd", "closable")}
+        self.assertEqual(pre["positions"], [{k: p[k] for k in venue.POSITION_FIELDS if p.get(k) is not None}
                                             for p in full["positions"]])
+        self.assertTrue(all("size" in p and "fairPrice" in p for p in pre["positions"]))
         self.assertEqual(set(pre), {"venue", "readable", "reason", "freeUsd", "inTransitUsd", "positions", "orders", "steps",
                                     "moves"})
         self.assertEqual(pre["moves"], full["moves"])

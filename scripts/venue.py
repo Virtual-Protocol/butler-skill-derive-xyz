@@ -325,7 +325,7 @@ def precheck(address, now=time.time):
         return _unreadable(exc)
     out = {"venue": VENUE, "readable": True, "reason": None, "freeUsd": got["freeUsd"],
            "inTransitUsd": got["inTransitUsd"],
-           "positions": [{k: p[k] for k in ("key", "title", "valueUsd", "closable")} for p in got["positions"]],
+           "positions": [{k: p[k] for k in POSITION_FIELDS if p.get(k) is not None} for p in got["positions"]],
            "orders": got["orders"], "steps": got["steps"]}
     if got["held"]:
         out["held"] = got["held"]
@@ -335,6 +335,10 @@ def precheck(address, now=time.time):
     if got.get("depositTo"):
         out["depositTo"] = got["depositTo"]
     return out
+
+
+POSITION_FIELDS = ("key", "title", "valueUsd", "closable", "size", "fairPrice", "fairSource",
+                   "closePrice", "entryPrice", "expiresAt")
 
 
 def _helper(address, *argv, timeout=40, deadline=None, now=time.time):
