@@ -297,7 +297,13 @@ nothing is recorded and the notices carry no `placedFrom`.
   after their last answer.
 - **One idempotency key per trade**: the same key never trades twice. Exit 3 or an
   unclear answer is never re-run: read the account.
-- **Full collateral.** A put's size is what the collateral fully covers.
+- **Full collateral by default.** A put's size is what the collateral fully covers. Part
+  collateral (`--collateral-pct N`) is the owner's choice after the warning that Derive may close
+  it out and that the whole Derive account it posts from is at risk: the floor is Derive's own
+  initial margin x 1.5 (`public/get_margin`, never a formula of ours; unread, refused), the whole
+  subaccount is checked against Derive's margin before the card and again before the order, IOC
+  or RFQ only, a put only, and a duty watches the margin each run and never funds itself
+  (`references/venue.md` § Margin).
 - **Book prices, bound checks.** Every book order is priced from the current book (a sale just
   under the best bid, a buy just over the best ask). The owner's bound is a check and a clamp
   only: a book that cannot meet it is refused before any card, saying what it pays against it.
@@ -332,6 +338,9 @@ depth; nothing a butler reads states these figures except the $11 minimum deposi
   $1; the `:home` trade has a $2 minimum.
 - **Reference fixture:** `ETH-20261030-2300-P` (bid 26.7, mark 28.6, index 2578.7) sells
   2.17 contracts on $5,000 for $57.94 gross, $2.18 fee, $55.76 net, about 17.8% a year.
+- **Margin** (`public/get_margin`, keyless, 2026-12-11, ETH at $1,456): a 0.1 ETH $1,500 put
+  short needs about $30 initial and $21 maintenance margin, against $150 of full cover; the
+  answers are headroom (collateral less requirement), recorded in `tests/test_quote.py`.
 
 ## Testing
 
@@ -341,6 +350,8 @@ python3 scripts/derive.py screen --collateral 5000
 python3 scripts/derive.py quote --product cash_secured_put --underlying ETH --collateral 5000
 python3 scripts/derive.py quote --product cash_secured_put --underlying ETH --collateral 5000 --risk conservative
 python3 scripts/derive.py quote --product cash_secured_put --underlying ETH --collateral 5000 --risk aggressive
+python3 scripts/derive.py quote --product cash_secured_put --underlying ETH --collateral 1500 --collateral-pct 30
+python3 scripts/derive.py minimum --underlying ETH --collateral-pct 30
 python3 scripts/derive.py quote --side buyback --instrument ETH-20261127-1500-P --size 1
 python3 scripts/make_duty.py --help
 python3 scripts/derive.py quote --side buy --product call --underlying ETH --budget 200

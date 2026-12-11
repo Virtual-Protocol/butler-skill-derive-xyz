@@ -525,7 +525,8 @@ def run(world, ticks, rule=None, keep=False, **settings):
             return {"venue": "derive", "action": "setup"}
         return {"venue": "derive", "available": True, "account": {
             "exists": world["free"] is not None, "freeForNewPutsUsd": world["free"] or 0,
-            "lockedForPutsUsd": world.get("locked", 0), "positions": list(world["positions"])}}
+            "lockedForPutsUsd": world.get("locked", 0), "positions": list(world["positions"]),
+            **world.get("margin", {})}}
 
     def trading(argv):
         """derive.py's orders, always as its own wallet: run 1 of a key files its approval
@@ -1530,6 +1531,104 @@ class RuleHooks(unittest.TestCase):
         world = {"free": 1000, "cash": 0, "px": 1480, "met": lambda w: True, "fates": ["executed"]}
         notes, _, _ = run(world, 3, rule=rule)
         self.assertEqual(count(notes, "done, sell a 0.5 ETH $1,500 put. Trade 1 of 1."), 1)
+
+
+class PartCollateralPreset(PutIncomePreset):
+    def test_the_preset_writes_full_cover_when_none_is_named(self):
+        args, _ = self.limits()
+        code, answer, err = self.run_it("--risk", "conservative", *args)
+        self.assertEqual(code, 0, err)
+        params = json.loads(answer["duty_create"]["params"])
+        self.assertEqual((params["COLLATERAL_PCT"], params["RISK"]), (100, "conservative"))
+        self.assertNotIn("flagship", make_duty.read(answer["saved"]).lower())
+
+    def test_a_share_is_custom_named_in_the_spec_and_passed_to_quote_and_open(self):
+        args, _ = self.limits()
+        base = ["--name", "Derive ETH put income", "--preset", "put-income", "--set-aside", "5000", "--need", "150",
+                "--risk", "conservative", "--collateral-pct", "30", *args]
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = make_duty.main(base + ["--spec", "weekly puts, 30% collateral, I know Derive can close it out"])
+        self.assertEqual(code, 0, err.getvalue())
+        answer = json.loads(out.getvalue())
+        params = json.loads(answer["duty_create"]["params"])
+        self.assertEqual((params["COLLATERAL_PCT"], params["RISK"]), (30, "custom"))
+        saved = make_duty.read(answer["saved"])
+        self.assertIn('part = ["--collateral-pct", "%g" % PCT] if PCT < 100 else []', saved)
+        self.assertIn('"--max-delta", "%g" % ODDS, *part)', saved)
+        self.assertIn('"--max-collateral", "%g" % q["collateral"]["amount"], *part]', saved)
+        code, _, err = self.run_it("--risk", "conservative", "--collateral-pct", "30", *args)
+        self.assertEqual(code, 2)
+        self.assertIn('"30%"', err)
+        code, _, err = self.run_it("--risk", "conservative", "--collateral-pct", "0", *args)
+        self.assertEqual(code, 2)
+
+    def test_a_rule_of_its_own_must_pass_the_share_on_its_open(self):
+        rule = os.path.join(self.home.name, "rule.py")
+        with open(rule, "w") as f:
+            f.write(RULE)
+        base = ["--name", "ETH puts", "--spec", "sell a put at 40% collateral", "--wallet-label", "eth-puts",
+                "--set-aside", "1000", "--need", "750", "--rule", rule]
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = make_duty.main(base + ["--collateral-pct", "40"])
+        self.assertEqual(code, 2)
+        self.assertIn("without --collateral-pct", err.getvalue())
+        with open(rule, "w") as f:
+            f.write(RULE.replace('str(q["collateral"]["amount"])]', 'str(q["collateral"]["amount"]), "--collateral-pct", "40"]'))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = make_duty.main(base + ["--collateral-pct", "40"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(json.loads(out.getvalue())["duty_create"]["params"])["COLLATERAL_PCT"], 40)
+
+
+class MarginWatch(unittest.TestCase):
+    PART = {"COLLATERAL_PCT": 30, "RISK": "custom"}
+
+    def held(self, **more):
+        return {"t0": friday(0) - 3 * 86400, "free": 10, "cash": 0, "locked": 1498, "positions": [short(0)],
+                "state0": seeded(0), "quote": offer(1), "spot": 2000, **more}
+
+    def test_full_cover_reads_and_does_as_before(self):
+        world = self.held()
+        notes, statuses, commands = put_income(world, 3)
+        self.assertTrue(all("--collateral-pct" not in r for r in world["reads"]))
+        self.assertNotIn("margin_low", statuses)
+
+    def test_under_derives_margin_it_says_so_once_and_never_funds_itself(self):
+        world = self.held(margin={"usdc": 1500, "marginHeadroomUsd": -40.0, "underLiquidation": False})
+        notes, statuses, commands = put_income(world, 4, **self.PART)
+        self.assertTrue(all(r[r.index("--collateral-pct") + 1] == "30" for r in world["reads"]))
+        self.assertEqual(count(notes, "under Derive's margin"), 1)
+        self.assertIn("Top it up by $810", next(n for n in notes if "under Derive's margin" in n))
+        self.assertIn("margin_low", statuses)
+        self.assertEqual(commands, [])
+        world["margin"]["marginHeadroomUsd"] = 5.0
+        put_income(world, 1, keep=True, **self.PART)
+        world["margin"]["marginHeadroomUsd"] = -40.0
+        notes, _, _ = put_income(world, 1, keep=True, **self.PART)
+        self.assertEqual(count(notes, "under Derive's margin"), 1)
+
+    def test_an_unread_margin_with_a_put_open_is_said_once_and_trades_nothing(self):
+        world = self.held(margin={"usdc": 1500})
+        notes, statuses, commands = put_income(world, 3, **self.PART)
+        self.assertEqual(count(notes, "did not give its margin"), 1)
+        self.assertEqual(opens(commands), [])
+
+    def test_a_close_out_is_said_once_then_it_finishes_and_never_settles_it(self):
+        world = self.held(margin={"usdc": 1500, "marginHeadroomUsd": 50.0, "underLiquidation": False},
+                          fates=["executed"], settle={option(0): "1480"},
+                          script={2: {"positions": [], "free": 1300, "locked": 0},
+                                  4: {"t0": friday(0) + 3600 - 4 * TICK}})
+        notes, statuses, commands = put_income(world, 9, **self.PART)
+        self.assertEqual(count(notes, "closed out"), 1)
+        self.assertIn("closed_out", statuses)
+        self.assertEqual(kinds(commands)[:1], ["withdraw"])
+        self.assertEqual(opens(commands), [])
+        self.assertEqual(count(notes, "settled at"), 0)
+        self.assertEqual(world["state"]["pi"]["closed_out"], 1)
+        self.assertNotIn(option(0), world["state"]["pi"]["open"])
 
 
 @unittest.skipUnless(os.environ.get("DERIVE_LIVE") == "1", "DERIVE_LIVE=1 reads Derive's public API")

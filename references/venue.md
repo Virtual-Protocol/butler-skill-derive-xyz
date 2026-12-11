@@ -135,7 +135,8 @@ gtc` or `post-only` leaves an open or a buy resting at the owner's price
 so a quote here is the worst case.
 
 - **open** (sell): refused before any card unless free USDC covers every open put plus
-  this one; priced from the best bid. A bid that cannot meet the minimum net premium at
+  this one (at part collateral, each at that share, and Derive's margin, § Margin); priced
+  from the best bid. A bid that cannot meet the minimum net premium at
   the fee ceiling is refused before any card, saying what the book pays against it.
 - **buy**: refused before any card unless free USDC across the owner's Derive accounts
   covers `--max-cost`; priced from the best ask, never above (max cost - fee ceiling) /
@@ -157,10 +158,33 @@ so a quote here is the worst case.
 
 ## Margin
 
-Derive is a **margin venue**: it would carry a put on a fraction of its strike.
-Full collateralisation is Butler's rule - the helper sizes to what the collateral
-fully covers, and `derive.py` refuses an open that free USDC does not cover for every
-open put plus the new one.
+Derive is a **margin venue**: it would carry a put on a fraction of its strike. Full
+collateral is the default - the helper sizes to what the collateral fully covers, and
+`derive.py` refuses an open that free USDC does not cover for every open put plus the new
+one. **Part collateral** (`--collateral-pct N`, 1 to 99) is the owner's choice after the
+warning (`selling.md` § Part collateral):
+
+- The floor is Derive's own: the USDC posted must be at least Derive's initial margin for
+  that put x 1.5 (`MARGIN_BUFFER`, `quote.py`), read from `public/get_margin`. There is no
+  formula of ours behind it: margin unread, anything under 100 is refused.
+- Before the card (and again before the order goes, in run 2), `derive.py` asks Derive for
+  the whole subaccount the put lands in - its USDC once funded plus this sale's premium, every
+  position it holds, and the new short - and refuses unless the headroom after it is at least
+  0.5 x its whole initial margin. Unread: exit 1; too thin: exit 2; nothing is filed.
+- Part collateral is an immediate order or an RFQ only, a put only: no resting or market
+  order (its margin is checked against the book now), no call.
+- How `public/get_margin` answers (live 2026-12-11, keyless, `margin_type: "SM"`): each
+  `*_initial_margin` / `*_maintenance_margin` is **headroom**, the collateral's value less
+  the requirement, under 0 when short. $1,000 alone reads 1000; with a 0.1 ETH $1,500 put
+  short (`simulated_position_changes`), `post_initial_margin` 970.03 and
+  `post_maintenance_margin` 978.77 (requirement about $30 and $21, ETH at $1,456); $20 under
+  that put reads -9.97 and `is_valid_trade: false`. `pre_*` is the state before the changes.
+
+Not verified live (no key was used): that `private/get_subaccount`'s `initial_margin`,
+`maintenance_margin` and `is_under_liquidation` use the same headroom meaning (`account
+--collateral-pct` reads them; missing, they are `null`); when Derive starts a liquidation
+against that headroom; whether the margin engine credits a sale's premium the way the
+preflight assumes; and positions other than options (a perp) are left out of the preflight.
 
 ## Settlement
 

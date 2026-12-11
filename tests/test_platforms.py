@@ -1370,6 +1370,25 @@ class CloseOut(unittest.TestCase):
         self.assertEqual(out["positions"][0]["valueUsd"], 144.23)
         self.assertEqual(round(out["freeUsd"] + out["positions"][0]["valueUsd"], 2), 151.66)
 
+    def test_part_collateral_puts_are_worth_only_the_usdc_behind_them(self):
+        puts = [{"instrument": "ETH-20261211-1450-P", "size": -0.1, "valueUsd": 0.77, "markPerUnitUsd": 7.7,
+                 "entryPricePerUnitUsd": 4.86, "expirySec": self.NOW + 86400},
+                {"instrument": "ETH-20261211-1000-P", "size": -0.2, "valueUsd": 0.4, "markPerUnitUsd": 2,
+                 "entryPricePerUnitUsd": 3, "expirySec": self.NOW + 86400}]
+        sub = {"usdc": 120.0, "reservedForOrdersUsd": 15.0, "positions": puts}
+        view = {"exists": True, "usdc": 120.0, "freeForNewPutsUsd": -240.0, "positions": puts, "openOrders": [],
+                "reservedForOrdersUsd": 15.0, "accounts": [sub]}
+        with self.patched(None):
+            out = venue.close_out(WALLET, view, now=lambda: self.NOW)
+        first, second = (p["valueUsd"] for p in out["positions"])
+        self.assertEqual((first, second), (round(105 * 145 / 345 - 0.77, 2), round(105 * 200 / 345 - 0.4, 2)))
+        self.assertEqual(out["freeUsd"], 0)
+        self.assertAlmostEqual(out["freeUsd"] + first + second, 120 - 15 - 0.77 - 0.4, places=1)
+        view["accounts"] = [dict(sub, usdc=1000.0)]
+        with self.patched(None):
+            out = venue.close_out(WALLET, view, now=lambda: self.NOW)
+        self.assertEqual([p["valueUsd"] for p in out["positions"]], [144.23, 199.6])
+
     def test_an_empty_side_has_no_close_price_and_no_hold_when_everything_closes(self):
         view = self.account()
         view["positions"] = view["positions"][:1]

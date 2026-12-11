@@ -322,5 +322,52 @@ class Compact(unittest.TestCase):
         self.assertEqual(len(rows), 3)
         self.assertTrue(all(line.strip().startswith("{") for line in rows))
 
+
+class PartCollateral(Case):
+    def margins(self):
+        self.world.subaccounts[10].update(initial_margin="250", maintenance_margin="300", is_under_liquidation=False)
+
+    def test_at_a_share_puts_lock_that_share_and_free_is_capped_by_derives_headroom(self):
+        self.margins()
+        a = account.read_derive(WALLET, pct=30)["account"]
+        p, s = a["accounts"]
+        self.assertEqual((p["lockedForPutsUsd"], p["freeForNewPutsUsd"]), (48, 250))
+        self.assertEqual({k: p[k] for k in ("collateralPct", "fullCoverUsd", "marginHeadroomUsd",
+                                            "maintenanceHeadroomUsd", "underLiquidation")},
+                         {"collateralPct": 30, "fullCoverUsd": 160, "marginHeadroomUsd": 250,
+                          "maintenanceHeadroomUsd": 300, "underLiquidation": False})
+        self.assertEqual((s["freeForNewPutsUsd"], s["marginHeadroomUsd"], s["underLiquidation"]), (20.55, None, None))
+        self.assertEqual((a["collateralPct"], a["fullCoverUsd"], a["marginHeadroomUsd"], a["underLiquidation"]),
+                         (30, 160, None, None))
+        self.world.subaccounts[11]["initial_margin"] = "-5"
+        self.world.subaccounts[10]["is_under_liquidation"] = True
+        a = account.read_derive(WALLET, pct=30)["account"]
+        self.assertEqual((a["marginHeadroomUsd"], a["underLiquidation"]), (245, True))
+        self.assertEqual(a["accounts"][1]["freeForNewPutsUsd"], -5)
+
+    def test_full_cover_reads_exactly_as_before(self):
+        self.margins()
+        self.assertEqual(account.read_derive(WALLET), account.read_derive(WALLET, pct=100))
+        a = account.read_derive(WALLET)["account"]
+        for view in [a] + a["accounts"]:
+            self.assertFalse({"collateralPct", "fullCoverUsd", "marginHeadroomUsd", "underLiquidation"} & set(view))
+        self.assertEqual(a["accounts"][0]["freeForNewPutsUsd"], 186.5)
+
+    def test_the_two_views_free_the_same_usdc(self):
+        for raw in (self.world.subaccounts[10], self.world.subaccounts[11]):
+            mine = derive.subaccount_view({**raw, "open_orders": raw.get("open_orders") or []})
+            theirs = account.derive_subaccount_view({**raw, "open_orders": raw.get("open_orders") or []})
+            self.assertEqual((mine["free_usd"], mine["locked_for_puts_usd"]),
+                             (theirs["freeForNewPutsUsd"], theirs["lockedForPutsUsd"]))
+
+    def test_the_command_takes_the_share(self):
+        self.margins()
+        code, body, err = self.run_main("--collateral-pct", "30", "--full")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(body["account"]["collateralPct"], 30)
+        code, _, err = self.run_main("--collateral-pct", "0")
+        self.assertEqual(code, 2)
+        self.assertIn("1% to 100%", err)
+
 if __name__ == "__main__":
     unittest.main()

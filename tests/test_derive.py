@@ -1120,5 +1120,123 @@ class TradingKey(Harness):
         self.assertFalse([a for a in world.filed if kind_of(a) == "approval"])
 
 
+class MarginWorld(World):
+    """Derive's margin engine, faked as the live one answers (headroom: collateral less requirement):
+    `per` of initial margin per contract short, and `extra` more for each other position held."""
+
+    def __init__(self, *a, per=200.0, extra=0.0, down=False, **k):
+        super().__init__(*a, **k)
+        self.per, self.extra, self.down = per, extra, down
+
+    def d_public_get_margin(self, p):
+        if self.down:
+            return urllib.error.HTTPError("https://api.derive.xyz", 503, "down", {}, io.BytesIO(b""))
+        held = float(p["simulated_collaterals"][0]["amount"])
+        short = sum(abs(float(x["amount"])) for x in p.get("simulated_position_changes", []))
+        need = self.per * short + self.extra * len(p["simulated_positions"])
+        return {"post_initial_margin": str(held - need), "post_maintenance_margin": str(held - need * 0.7),
+                "is_valid_trade": held >= need}
+
+
+OPEN_PART = ["open", "--instrument", PUT, "--size", "0.1", "--min-premium", "1.2", "--max-collateral", "90",
+             "--collateral-pct", "30", "--idempotency-key", "ot:derive:2:open"]
+
+
+class PartCollateral(Harness):
+    def test_chat_may_post_part_collateral_after_the_whole_account_warning(self):
+        call = {"instrument_name": "ETH-20261225-3500-C", "amount": "1", "average_price": "5", "mark_price": "5"}
+        world = MarginWorld(subs=[sub(7, 1, 1000, positions=[call])])
+        code, out, err = self.run_cli(world, *OPEN_PART)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["waiting_for"], "approval")
+        rows = rows_of(world.card())
+        self.assertEqual(rows["Collateral"], "$90.00 USDC posted, 30% of $300.00; Derive may close it out")
+        self.assertLessEqual(len(rows["Collateral"]), 80)
+        self.assertIn("everything in your Derive PRIME account, not just the $90.00", out["disclosure"])
+        self.assertIn("$1,000.00 there now", out["disclosure"])
+        alone, whole = world.calls("public/get_margin")[-2:]
+        self.assertEqual((alone["simulated_collaterals"][0]["amount"], alone["simulated_positions"]), ("90.000000", []))
+        self.assertEqual(whole["simulated_collaterals"][0]["amount"], "1001.900000")
+        self.assertEqual(whole["simulated_positions"], [{"instrument_name": "ETH-20261225-3500-C", "amount": "1.00000000"}])
+        self.assertEqual(whole["simulated_position_changes"], [{"instrument_name": PUT, "amount": "-0.10000000"}])
+        world.sign()
+        code, out, err = self.run_cli(world, *OPEN_PART)
+        self.assertEqual(code, 0, err)
+        self.assertEqual((out["collateral"], out["collateral_pct"]), ("$90.00 USDC", 30))
+        self.assertEqual(len(world.calls("private/order")), 1)
+
+    def test_the_share_is_bound_into_the_approval_and_capped_by_max_collateral(self):
+        world = MarginWorld()
+        code, _, err = self.run_cli(world, *[a if a != "90" else "89" for a in OPEN_PART])
+        self.assertEqual(code, 2)
+        self.assertIn("above the approved 89", err)
+        args = types.SimpleNamespace(instrument=PUT, size=0.1, order="ioc", op="open", min_premium=1.2,
+                                     max_collateral=90, min_price=None, collateral_pct=30.0)
+        intent, _ = derive.trade_intent(args)
+        self.assertEqual(intent["collateral_pct"], 30)
+        full, _ = derive.trade_intent(types.SimpleNamespace(**{**vars(args), "collateral_pct": None}))
+        self.assertNotIn("collateral_pct", full)
+        self.assertEqual(derive.trade_intent(types.SimpleNamespace(**{**vars(args), "collateral_pct": 100.0}))[0], full)
+        self.run_cli(world, *OPEN)
+        code, _, err = self.run_cli(world, *OPEN[:-1], "ot:derive:1:open", "--collateral-pct", "30")
+        self.assertEqual(code, 2)
+        self.assertIn("used for another trade", err)
+
+    def test_an_unread_margin_exits_one_and_too_thin_exits_two_before_any_card(self):
+        world = MarginWorld(down=True)
+        code, _, err = self.run_cli(world, *OPEN_PART)
+        self.assertEqual(code, 1, err)
+        self.assertIn("margin could not be read", err)
+        self.assertEqual(world.filed, [])
+        world = MarginWorld(per=700)
+        code, _, err = self.run_cli(world, *OPEN_PART)
+        self.assertEqual(code, 2)
+        self.assertIn("1.5x", err)
+        self.assertEqual(world.filed, [])
+        call = {"instrument_name": "ETH-20261225-3500-C", "amount": "1", "average_price": "5", "mark_price": "5"}
+        world = MarginWorld(subs=[sub(7, 1, 1000, positions=[call])], extra=990)
+        code, _, err = self.run_cli(world, *OPEN_PART)
+        self.assertEqual(code, 2)
+        self.assertIn("cushion part collateral keeps", err)
+        self.assertEqual(world.filed, [])
+        self.assertEqual(self.run_cli(MarginWorld(down=True), *OPEN)[0], 0)
+
+    def test_run_two_checks_the_margin_again_and_sends_nothing_when_thin(self):
+        world = MarginWorld()
+        self.run_cli(world, *OPEN_PART)
+        world.sign()
+        world.per = 700
+        code, _, err = self.run_cli(world, *OPEN_PART)
+        self.assertEqual(code, 2)
+        self.assertIn("Nothing was sold", err)
+        self.assertEqual(world.calls("private/order"), [])
+
+    def test_resting_market_rfq_and_call_rules(self):
+        world = MarginWorld()
+        for order, extra in (("gtc", ["--min-price", "20"]), ("post-only", ["--min-price", "20"]), ("market", [])):
+            argv = [a for a in OPEN_PART if a not in ("--min-premium", "1.2")] + ["--order", order] + extra
+            code, _, err = self.run_cli(world, *argv)
+            self.assertEqual(code, 2, order)
+            self.assertIn("immediate order (ioc) or an RFQ", err)
+        call = ["open", "--instrument", "ETH-20261225-3500-C", "--size", "0.1", "--min-premium", "1",
+                "--max-collateral", "1", "--collateral-pct", "30", "--idempotency-key", "c:open"]
+        code, _, err = self.run_cli(world, *call)
+        self.assertEqual(code, 2)
+        self.assertIn("part collateral is for a put", err)
+        code, _, err = self.run_cli(world, *OPEN_PART[:-4], "--collateral-pct", "0", "--idempotency-key", "z:open")
+        self.assertEqual(code, 2)
+        self.assertEqual(world.filed, [])
+
+    def test_a_buy_back_pays_from_what_is_really_there(self):
+        other = {"instrument": "ETH-20261225-2000-P", "type": "P", "strike": 2000, "size": -0.1}
+        mine = {"instrument": PUT, "type": "P", "strike": 3000, "size": -0.1}
+        parts = derive.parse_option(PUT)
+        full = {"usdc": 1000, "positions": [other, mine], "reserved_for_orders_usd": 0}
+        self.assertEqual(derive.buyback_frees(full, PUT, parts, 0.1), 300)
+        part = {"usdc": 290, "positions": [other, mine], "reserved_for_orders_usd": 10}
+        self.assertEqual(derive.buyback_frees(part, PUT, parts, 0.1), 80)
+        self.assertEqual(derive.buyback_frees({**part, "usdc": 100}, PUT, parts, 0.1), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

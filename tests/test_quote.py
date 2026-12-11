@@ -696,5 +696,118 @@ class Moneyness(unittest.TestCase):
         self.assertEqual(quote.moneyness("C", 1900, 2000), (-5.0, "itm"))
 
 
+#: Derive's public/get_margin, live 2026-12-11 (ETH at $1,456): $1,000 of USDC alone, then with one
+#: 0.1 ETH $1,500 put short, and $20 under that put. Each margin is headroom: collateral less requirement.
+LIVE_MARGIN_ALONE = {"subaccount_id": 0, "pre_initial_margin": "1000", "pre_maintenance_margin": "1000",
+                     "post_initial_margin": "1000", "post_maintenance_margin": "1000", "is_valid_trade": True}
+LIVE_MARGIN_SHORT_PUT = {"subaccount_id": 0, "pre_initial_margin": "1000", "pre_maintenance_margin": "1000",
+                         "post_initial_margin": "970.033489322335", "post_maintenance_margin": "978.770407108589",
+                         "is_valid_trade": True}
+LIVE_MARGIN_THIN = {"subaccount_id": 0, "pre_initial_margin": "-9.966510677665",
+                    "pre_maintenance_margin": "-1.229592891411", "post_initial_margin": "-9.966510677665",
+                    "post_maintenance_margin": "-1.229592891411", "is_valid_trade": False}
+ETH_1500 = (inst("ETH-20261218-1500-P", 1500, 0.01, 0.01), ticker(1456.2, 80.3, 50, 82.1, 50, 81))
+
+
+def engine(initial_per, maintenance_per=None, calls=None):
+    """A get_margin answer from requirements per contract, as the live one scales."""
+    def post(method, params):
+        if calls is not None:
+            calls.append((method, params))
+        assert method == "public/get_margin", method
+        held = float(params["simulated_collaterals"][0]["amount"])
+        size = sum(abs(float(p["amount"])) for p in params["simulated_positions"] +
+                   params.get("simulated_position_changes", []))
+        return {"post_initial_margin": str(held - initial_per * size),
+                "post_maintenance_margin": str(held - (maintenance_per or initial_per) * size)}
+    return post
+
+
+class PartCollateral(unittest.TestCase):
+    def setUp(self):
+        self.q = helper("quote")
+        self.q.load_chain = lambda *a, **k: (int(time.time()) + 7 * 86400, [ETH_1500[0]],
+                                             {ETH_1500[0]["instrument_name"]: ETH_1500[1]})
+        self.q.post = engine(299.56, 212.19)
+
+    def test_the_live_answer_reads_as_headroom(self):
+        self.q.post = lambda method, params: LIVE_MARGIN_SHORT_PUT
+        m = self.q.margin_of(1000, [], {"instrument": "ETH-20261218-1500-P", "size": -0.1})
+        self.assertEqual(m, {"initial_usd": 29.97, "maintenance_usd": 21.23, "headroom_usd": 970.03,
+                             "maintenance_headroom_usd": 978.77})
+        self.q.post = lambda method, params: LIVE_MARGIN_ALONE
+        self.assertEqual(self.q.margin_of(1000, [])["initial_usd"], 0)
+        self.q.post = lambda method, params: LIVE_MARGIN_THIN
+        self.assertLess(self.q.margin_of(20, [{"instrument": "ETH-20261218-1500-P", "size": -0.1}])["headroom_usd"], 0)
+
+    def test_full_cover_is_unchanged(self):
+        self.q.post = lambda *a: self.fail("full cover never reads the margin")
+        self.assertEqual(self.q.build_quote("cash_secured_put", "ETH", 1000, strike=1500),
+                         self.q.build_quote("cash_secured_put", "ETH", 1000, strike=1500, collateral_pct=100))
+
+    def test_thirty_percent_sizes_on_the_posted_usdc_and_keeps_the_yearly_rate_on_full_cover(self):
+        full = self.q.build_quote("cash_secured_put", "ETH", 1000, strike=1500)
+        q = self.q.build_quote("cash_secured_put", "ETH", 1000, strike=1500, collateral_pct=30)
+        self.assertTrue(q["tradeable"], q["reasons"])
+        self.assertEqual(q["size"], 2.22)
+        self.assertEqual(q["collateral"], {"asset": "USDC", "amount": 999, "usd": 999, "pct": 30, "full_usd": 3330})
+        self.assertAlmostEqual(q["apr_pct"] / q["apr_on_collateral_pct"], 999 / 3330, places=3)
+        self.assertEqual(q["margin"]["initial_usd"], 665.02)
+        self.assertEqual((q["margin"]["min_collateral_usd"], q["margin"]["min_collateral_pct"], q["margin"]["buffer"]),
+                         (997.53, 30, 1.5))
+        self.assertEqual(q["margin"]["wipeout_price"], round(1500 - (999 + q["net_premium_usd"]) / 2.22, 2))
+        self.assertEqual(q["bad_case"]["over_collateral_usd"], round(max(q["bad_case"]["loss_usd"] - 999, 0), 2))
+        self.assertNotIn("over_collateral_usd", full["bad_case"])
+        self.assertNotIn("worked", q)
+        self.assertIn("worked", full)
+        self.assertNotIn("margin", full)
+
+    def test_under_the_margin_floor_is_refused_and_never_waivable(self):
+        q = self.q.build_quote("cash_secured_put", "ETH", 1000, strike=1500, collateral_pct=25, waived=("spread", "fees"))
+        self.assertFalse(q["tradeable"])
+        self.assertFalse(q["waivable"])
+        self.assertIn("collateral too thin", q["reasons"][0])
+        self.assertIn("1.5x", q["reasons"][0])
+
+    def test_an_unread_margin_refuses_anything_under_full_cover(self):
+        def down(method, params):
+            raise self.q.TransportError("HTTP 503")
+        self.q.post = down
+        q = self.q.build_quote("cash_secured_put", "ETH", 1000, strike=1500, collateral_pct=30)
+        self.assertFalse(q["tradeable"] or q["waivable"])
+        self.assertIn("margin could not be read", q["reasons"][0])
+        self.assertTrue(self.q.build_quote("cash_secured_put", "ETH", 1000, strike=1500)["tradeable"])
+
+    def test_the_minimum_at_part_collateral_is_the_greater_of_its_share_and_the_margin_floor(self):
+        m = self.q.build_minimum("ETH", strike=1500, collateral_pct=10)
+        self.assertEqual((m["full_collateral_usd"], m["min_collateral_usd"], m["min_collateral_pct"]),
+                         (15, 4.5, 30))
+        self.assertEqual(self.q.build_minimum("ETH", strike=1500)["min_collateral_usd"], 15)
+        self.assertNotIn("min_collateral_pct", self.q.build_minimum("ETH", strike=1500))
+        m = self.q.build_minimum("ETH", strike=1500, collateral_pct=50)
+        self.assertEqual(m["min_collateral_usd"], 7.5)
+
+    def test_part_collateral_makes_the_rule_custom_and_takes_only_a_put_sale(self):
+        self.assertEqual(self.q.put_income_rule("conservative")["risk"], "conservative")
+        self.assertEqual(self.q.put_income_rule("conservative", collateral_pct=100)["risk"], "conservative")
+        rule = self.q.put_income_rule("conservative", collateral_pct=30)
+        self.assertEqual((rule["risk"], rule["collateral_pct"], rule["based_on"]), ("custom", 30, "conservative"))
+        with self.assertRaisesRegex(ValueError, "1% to 100%"):
+            self.q.put_income_rule("conservative", collateral_pct=0)
+        with self.assertRaises(self.q.VenueError):
+            self.q.build_quote("covered_call", "ETH", 1000, collateral_pct=30)
+        h = risk_helper(30)
+        h.post = engine(50)
+        code, q, err = run_cli(h, *PUT_ARGS, "--risk", "conservative", "--collateral-pct", "30")
+        self.assertEqual(code, 0, err)
+        self.assertEqual((q["strategy"]["risk"], q["strategy"]["collateral_pct"]), ("custom", 30))
+        code, _, err = run_cli(h, "quote", "--side", "buy", "--product", "put", "--underlying", "ETH",
+                               "--size", "1", "--collateral-pct", "30")
+        self.assertEqual(code, 2)
+        self.assertIn("--collateral-pct", err)
+        code, _, err = run_cli(h, *PUT_ARGS, "--collateral-pct", "101")
+        self.assertEqual(code, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

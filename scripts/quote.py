@@ -165,12 +165,18 @@ OWN_LIMITS = {
                               "that fits; higher is a put at or in the money"),
     "min_apr_pct": (1, 100, "the yearly floor is 1% to 100%: lower sells a put that pays next to nothing "
                             "after fees; higher, a put rarely pays it"),
+    "collateral_pct": (1, 100, "the collateral is 1% to 100% of the strike times the size: 100 is full cover; "
+                               "under it, Derive's own margin floor applies too"),
 }
+#: Part collateral (a put posted with under its full strike x size) must hold at least Derive's
+#: initial margin for it times this, read from Derive's own margin engine (public/get_margin).
+MARGIN_BUFFER = 1.5
+FULL_COVER_PCT = 100
 
 
-def put_income_rule(risk, min_below_pct=None, max_delta=None, min_apr_pct=None, roll=None):
+def put_income_rule(risk, min_below_pct=None, max_delta=None, min_apr_pct=None, roll=None, collateral_pct=None):
     base = STRATEGIES[risk]
-    rule = dict(base, risk=risk, based_on=risk, roll=roll or base["tenor"])
+    rule = dict(base, risk=risk, based_on=risk, roll=roll or base["tenor"], collateral_pct=FULL_COVER_PCT)
     if rule["roll"] not in ROLL_PERIODS:
         raise ValueError("the roll is daily, weekly or monthly, got %s" % rule["roll"])
     named = {"min_below_pct": min_below_pct, "max_delta": max_delta, "min_apr_pct": min_apr_pct}
@@ -183,7 +189,20 @@ def put_income_rule(risk, min_below_pct=None, max_delta=None, min_apr_pct=None, 
         rule[key] = int(value) if float(value).is_integer() and key != "max_delta" else value
         if rule[key] != base[key]:
             rule["risk"] = "custom"
+    if collateral_pct is not None:
+        rule["collateral_pct"] = checked_pct(collateral_pct)
+        if rule["collateral_pct"] != FULL_COVER_PCT:
+            rule["risk"] = "custom"
     return rule
+
+
+def checked_pct(value):
+    """--collateral-pct as a number from 1 to 100 (100: full cover), or ValueError saying the bounds."""
+    low, high, why = OWN_LIMITS["collateral_pct"]
+    value = float(value)
+    if not (math.isfinite(value) and low <= value <= high):
+        raise ValueError("%s, got %s" % (why, plain(value)))
+    return int(value) if value.is_integer() else value
 
 
 class VenueError(Exception):
@@ -230,6 +249,52 @@ def num(x):
     except (TypeError, ValueError):
         return 0.0
     return v if math.isfinite(v) else 0.0
+
+
+class MarginUnread(VenueError):
+    pass
+
+
+def margin_leg(name, amount):
+    return {"instrument_name": str(name), "amount": "%.8f" % float(amount)}
+
+
+def margin_of(collaterals_usd, positions, new_leg=None):
+    """Derive's own standard-margin figures for a subaccount holding `collaterals_usd` of USDC and
+    `positions` ({"instrument", "size"}, a short negative), after `new_leg` ({"instrument", "size"}) if
+    given, from public/get_margin. Derive answers each margin as headroom: the collateral's value less
+    the requirement, below 0 when short (live 2026-12-11: $1,000 alone reads 1000; with a 0.1 ETH
+    $1,500 put short, 970.04 initial and 978.78 maintenance). So the requirement is the collateral
+    less it. {initial_usd, maintenance_usd, headroom_usd, maintenance_headroom_usd}, or MarginUnread."""
+    params = {"margin_type": "SM",
+              "simulated_collaterals": [{"asset_name": "USDC", "amount": "%.6f" % max(float(collaterals_usd), 0.0)}],
+              "simulated_positions": [margin_leg(p.get("instrument") or p.get("instrument_name"),
+                                                 p.get("size", p.get("amount")))
+                                      for p in positions or [] if float(p.get("size", p.get("amount")) or 0)]}
+    if new_leg:
+        params["simulated_position_changes"] = [margin_leg(new_leg["instrument"], new_leg["size"])]
+    try:
+        r = post("public/get_margin", params)
+    except Exception as exc:  # noqa: BLE001 - any failure is an unread margin
+        raise MarginUnread("Derive's margin could not be read (%s)" % exc)
+    try:
+        initial, maintenance = float(r["post_initial_margin"]), float(r["post_maintenance_margin"])
+    except (TypeError, KeyError, ValueError):
+        raise MarginUnread("Derive's margin answer had no post_initial_margin or post_maintenance_margin")
+    if not (math.isfinite(initial) and math.isfinite(maintenance)):
+        raise MarginUnread("Derive's margin answer was not a number")
+    held = max(float(collaterals_usd), 0.0)
+    return {"initial_usd": rnd(held - initial, 2), "maintenance_usd": rnd(held - maintenance, 2),
+            "headroom_usd": rnd(initial, 2), "maintenance_headroom_usd": rnd(maintenance, 2)}
+
+
+def posted_usd(strike, size, pct):
+    """The USDC a put posts at `pct` of its full strike x size, up to the cent."""
+    return ceil_cent(strike * size * pct / 100.0)
+
+
+def margin_floor_usd(initial_usd):
+    return ceil_cent(max(initial_usd, 0.0) * MARGIN_BUFFER)
 
 
 def moneyness(opt_type, strike, spot):
@@ -614,10 +679,14 @@ def offer_rfq(q):
 
 
 def build_quote(product, underlying, collateral_usd, tenor="monthly",
-                otm_pct=10.0, target_delta=None, on=None, strike=None, waived=(), max_delta=None, roll=None):
+                otm_pct=10.0, target_delta=None, on=None, strike=None, waived=(), max_delta=None, roll=None,
+                collateral_pct=FULL_COVER_PCT):
     if product not in ("cash_secured_put", "covered_call"):
         raise VenueError("unknown product %r" % product)
     opt_type = "P" if product == "cash_secured_put" else "C"
+    part = opt_type == "P" and collateral_pct != FULL_COVER_PCT
+    if opt_type == "C" and collateral_pct != FULL_COVER_PCT:
+        raise VenueError("part collateral is for a put; a covered call holds the asset in full")
     underlying = underlying.strip().upper()
     now = time.time()
 
@@ -632,14 +701,16 @@ def build_quote(product, underlying, collateral_usd, tenor="monthly",
     step = num(inst.get("amount_step"))
     min_amt = num(inst.get("minimum_amount"))
 
-    # Size is whatever the collateral FULLY covers, never more. Derive is a
-    # margin venue and will happily carry an uncollateralised short.
+    # Size is whatever the collateral covers at the owner's share of the strike (all of it by
+    # default), never more. Derive is a margin venue and will carry an uncollateralised short.
     per_unit = strike if opt_type == "P" else spot
-    size = round(math.floor(collateral_usd / per_unit / step + 1e-9) * step, 8) if step > 0 else 0.0
+    per_posted = per_unit * collateral_pct / 100.0 if part else per_unit
+    size = round(math.floor(collateral_usd / per_posted / step + 1e-9) * step, 8) if step > 0 else 0.0
     bid, bid_sz, mark = num(t.get("b")), num(t.get("B")), num(t.get("M"))
     bid_iv, mark_iv = num(op.get("bi")), num(op.get("i"))
     dte = (expiry - now) / 86400.0
     locked_usd = rnd(size * per_unit, 2)
+    posted = posted_usd(strike, size, collateral_pct) if part else locked_usd
 
     q = {
         "product": product,
@@ -661,8 +732,9 @@ def build_quote(product, underlying, collateral_usd, tenor="monthly",
         # put, units of the asset for a call. usd is its dollar value.
         "collateral": {
             "asset": "USDC" if opt_type == "P" else underlying,
-            "amount": locked_usd if opt_type == "P" else size,
-            "usd": locked_usd,
+            "amount": posted if opt_type == "P" else size,
+            "usd": posted,
+            **({"pct": collateral_pct, "full_usd": locked_usd} if part else {}),
         },
         "tradeable": False,
         "reasons": [],
@@ -674,7 +746,7 @@ def build_quote(product, underlying, collateral_usd, tenor="monthly",
     if size < min_amt or size <= 0:
         q["reasons"].append(
             "collateral too small: %s's minimum is %s contracts, which needs about $%s"
-            % (V["name"], plain(min_amt), "{:,}".format(int(math.floor(min_amt * per_unit + 0.5)))))
+            % (V["name"], plain(min_amt), "{:,}".format(int(math.floor(min_amt * per_posted + 0.5)))))
         return q
     if bid <= 0 or bid_iv <= 0:
         q["reasons"].append("no live bid on %s - nobody is buying this option right now"
@@ -704,11 +776,13 @@ def build_quote(product, underlying, collateral_usd, tenor="monthly",
         "valid_until": iso(now + QUOTE_TTL_SEC),
     })
     q.update(sale_market(inst, t, size, bid, venue_fee, net, "selling"))
-    if opt_type == "P":
+    if opt_type == "P" and not part:
         q.update(worked("open", inst["instrument_name"], inst, size, bid, fee, mark, strike * size,
                         other=num(t.get("a")), index=spot, venue_fee=venue_fee))
     if dte > 0 and locked_usd > 0:
         q["apr_pct"] = rnd(net / locked_usd * (365 / dte) * 100, 2)
+        if part and posted > 0:
+            q["apr_on_collateral_pct"] = rnd(net / posted * (365 / dte) * 100, 2)
     if opt_type == "P":
         low = spot * (1 - BAD_CASE_FALL)
         q["bad_case"] = {
@@ -716,6 +790,9 @@ def build_quote(product, underlying, collateral_usd, tenor="monthly",
             "price": rnd(low, 6),
             "loss_usd": rnd(max(strike - low, 0.0) * size - net, 2),
         }
+        if part:
+            q["bad_case"]["over_collateral_usd"] = rnd(max(q["bad_case"]["loss_usd"] - posted, 0.0), 2)
+            part_margin(q, inst["instrument_name"], strike, size, posted, locked_usd, net)
 
     if bid_sz < size:
         q["warnings"].append(
@@ -730,7 +807,31 @@ def build_quote(product, underlying, collateral_usd, tenor="monthly",
     return settle(q, waived)
 
 
-def build_minimum(underlying, tenor="monthly", otm_pct=10.0, on=None, strike=None, max_delta=None, roll=None):
+def part_margin(q, name, strike, size, posted, full, net):
+    """A part-collateral put's margin block, from Derive's own engine, and the refusal when the posted
+    USDC is under its initial margin times MARGIN_BUFFER or the margin cannot be read. Never waivable."""
+    try:
+        m = margin_of(posted, [], {"instrument": name, "size": -size})
+    except MarginUnread as exc:
+        q["reasons"].append("%s, so a put under full collateral is refused; at 100%% it needs $%s"
+                            % (exc, "{:,.2f}".format(full)))
+        return
+    floor = margin_floor_usd(m["initial_usd"])
+    q["margin"] = {"initial_usd": m["initial_usd"], "maintenance_usd": m["maintenance_usd"],
+                   "min_collateral_usd": floor,
+                   "min_collateral_pct": int(math.ceil(floor / full * 100 - 1e-9)) if full > 0 else 100,
+                   "buffer": MARGIN_BUFFER,
+                   "wipeout_price": rnd(strike - (posted + net) / size, 2) if size > 0 else None}
+    if posted + 1e-9 < floor:
+        q["reasons"].append(
+            "collateral too thin: Derive's initial margin for this put is $%s, and part collateral must hold "
+            "%sx that, $%s (%d%% of the full $%s); $%s posted is under it"
+            % ("{:,.2f}".format(m["initial_usd"]), plain(MARGIN_BUFFER), "{:,.2f}".format(floor),
+               q["margin"]["min_collateral_pct"], "{:,.2f}".format(full), "{:,.2f}".format(posted)))
+
+
+def build_minimum(underlying, tenor="monthly", otm_pct=10.0, on=None, strike=None, max_delta=None, roll=None,
+                  collateral_pct=FULL_COVER_PCT):
     """The smallest cash-secured put the venue takes, before the owner names an amount:
     the rule's strike (or theirs) and the day's lowest, each with the USDC it locks.
     No premium and no APR: nothing is priced for the owner until they name one."""
@@ -753,6 +854,21 @@ def build_minimum(underlying, tenor="monthly", otm_pct=10.0, on=None, strike=Non
     low = min(chain, key=lambda i: num(i["option_details"]["strike"]))
     if num(low["option_details"]["strike"]) < out["strike"]:
         out["lowest_strike"] = least(low)
+    if collateral_pct != FULL_COVER_PCT:
+        full = out["min_collateral_usd"]
+        posted = posted_usd(out["strike"], out["min_size"], collateral_pct)
+        out.update(collateral_pct=collateral_pct, full_collateral_usd=full)
+        try:
+            m = margin_of(full, [], {"instrument": out["instrument"], "size": -out["min_size"]})
+        except MarginUnread as exc:
+            out.update(min_collateral_usd=full, min_collateral_pct=FULL_COVER_PCT,
+                       margin_error="%s, so a put under full collateral is refused" % exc)
+            return out
+        least_usd = max(posted, margin_floor_usd(m["initial_usd"]))
+        out.update(min_collateral_usd=least_usd,
+                   min_collateral_pct=int(math.ceil(least_usd / full * 100 - 1e-9)) if full > 0 else FULL_COVER_PCT,
+                   margin={"initial_usd": m["initial_usd"], "maintenance_usd": m["maintenance_usd"],
+                           "buffer": MARGIN_BUFFER})
     return out
 
 
@@ -1189,6 +1305,11 @@ def apply_risk(p, a, flags):
     own = (a.min_below_pct, a.max_delta, a.min_apr_pct)
     if a.roll is not None and (a.tenor is not None or a.expiry is not None):
         p.error("--roll sets the expiry itself: leave out --tenor and --expiry")
+    named_pct = a.collateral_pct
+    try:
+        a.collateral_pct = FULL_COVER_PCT if named_pct is None else checked_pct(named_pct)
+    except ValueError as exc:
+        p.error(str(exc))
     if a.risk is None:
         if a.min_below_pct is not None or a.min_apr_pct is not None:
             p.error("--min-below-pct and --min-apr-pct go with --risk: the version they change")
@@ -1200,7 +1321,7 @@ def apply_risk(p, a, flags):
                 "owner's own numbers go in --min-below-pct, --max-delta and --min-apr-pct"
                 % ", ".join("--" + f for f in clash))
     try:
-        a.rule = put_income_rule(a.risk, *own, roll=a.roll)
+        a.rule = put_income_rule(a.risk, *own, roll=a.roll, collateral_pct=named_pct)
     except ValueError as exc:
         p.error(str(exc))
     a.tenor, a.otm_pct, a.max_delta = a.rule["tenor"], float(a.rule["min_below_pct"]), a.rule["max_delta"]
@@ -1213,6 +1334,8 @@ def run_quote(p, a):
             p.error("--risk goes with quote --side sell --product cash_secured_put")
     if a.roll is not None and (a.side != "sell" or a.product != "cash_secured_put"):
         p.error("--roll goes with quote --side sell --product cash_secured_put")
+    if a.collateral_pct is not None and (a.side != "sell" or a.product != "cash_secured_put"):
+        p.error("--collateral-pct goes with quote --side sell --product cash_secured_put")
     apply_risk(p, a, ("tenor", "otm-pct", "delta", "strike"))
     out = offer_rfq(build_asked_quote(p, a))
     if a.rule is not None:
@@ -1222,6 +1345,8 @@ def run_quote(p, a):
                            "tenor": chosen["tenor"], "roll": chosen["roll"], "min_below_pct": chosen["min_below_pct"],
                            "max_delta": chosen["max_delta"], "min_apr_pct": chosen["min_apr_pct"],
                            "below_floor": apr is not None and apr < chosen["min_apr_pct"]}
+        if chosen["collateral_pct"] != FULL_COVER_PCT:
+            out["strategy"]["collateral_pct"] = chosen["collateral_pct"]
     return out
 
 
@@ -1256,7 +1381,7 @@ def build_asked_quote(p, a):
     if a.max_delta is not None and (a.delta is not None or a.strike is not None):
         p.error("--max-delta goes with --otm-pct, never with --delta or --strike")
     return build_quote(a.product, a.underlying, a.collateral, a.tenor or "monthly", otm, a.delta, a.expiry,
-                       a.strike, a.waive, a.max_delta, a.roll)
+                       a.strike, a.waive, a.max_delta, a.roll, collateral_pct=a.collateral_pct)
 
 
 def main(argv=None):
@@ -1326,6 +1451,10 @@ def main(argv=None):
         sp.add_argument("--min-apr-pct", type=float, default=None,
                         help="with --risk: the owner's own yearly floor, in %% (%g to %g)"
                              % OWN_LIMITS["min_apr_pct"][:2])
+        sp.add_argument("--collateral-pct", type=float, default=None,
+                        help="sell a put: the USDC posted as a share of strike x size, %g to %g (100, full "
+                             "cover, when left out); under 100, at least Derive's margin x %g"
+                             % (OWN_LIMITS["collateral_pct"][:2] + (MARGIN_BUFFER,)))
     for sp in (q, m, c):
         sp.add_argument("--expiry", type=utc_day, default=None,
                         help="YYYY-MM-DD (UTC): that day's expiry instead of the tenor's")
@@ -1346,7 +1475,7 @@ def main(argv=None):
             p.error("minimum --max-delta goes with --risk: the version it changes")
         apply_risk(p, a, ("tenor", "strike"))
         out = build_minimum(a.underlying, a.tenor or "monthly", a.otm_pct, on=a.expiry, strike=a.strike,
-                            max_delta=a.max_delta, roll=a.roll)
+                            max_delta=a.max_delta, roll=a.roll, collateral_pct=a.collateral_pct)
     elif a.underlying:
         out = chain_rows(a.underlying, a.tenor, a.type, a.expiry)
     else:

@@ -229,13 +229,34 @@ def moving_now(address, has_account, now=time.time, deadline=None):
     return transit.in_transit(address, now, account=has_account, deadline=deadline)
 
 
-def _closed_value(p):
+def _put_covers(view):
+    """The USDC each sold put has behind it, by instrument: its strike x size, or, where a subaccount
+    holds less (part collateral), that subaccount's USDC less what resting orders hold back, split across
+    its sold puts by strike x size. A view with no USDC figure leaves every put at its full cover."""
+    covers = {}
+    for a in view.get("accounts") or [view]:
+        if a.get("usdc") is None:
+            continue
+        full = {}
+        for p in a.get("positions") or []:
+            parts = account.derive_parts(p["instrument"]) or {}
+            if parts.get("type") == "P" and p["size"] < 0:
+                full[p["instrument"]] = full.get(p["instrument"], 0.0) + float(parts["strike"]) * -p["size"]
+        total = sum(full.values())
+        pool = max(float(a["usdc"]) - float(a.get("reservedForOrdersUsd") or 0), 0.0)
+        for name, need in full.items():
+            covers[name] = min(need, pool * need / total) if total > 0 else need
+    return covers
+
+
+def _closed_value(p, covers=None):
     value = p["valueUsd"]
     if value is None:
         return None
     parts = account.derive_parts(p["instrument"]) or {}
     if parts.get("type") == "P" and p["size"] < 0:
-        return round(max(float(parts["strike"]) * -p["size"] - abs(value), 0.0), 2)
+        cover = (covers or {}).get(p["instrument"], float(parts["strike"]) * -p["size"])
+        return round(max(cover - abs(value), 0.0), 2)
     return abs(value)
 
 
@@ -276,12 +297,13 @@ def close_out(address, view, now=time.time, deadline=None, moving=None):
     out["freeUsd"] = free if free > DUST_USD else 0
     seconds = PRICE_SECONDS if deadline is None else min(PRICE_SECONDS, deadline - now())
     later, reasons = [], set()
+    covers = _put_covers(view)
     for p, row in zip(positions, _prices(positions, now, seconds)):
         if not row["closable"]:
             reasons.add(row.get("reason") or "no_counterparty")
         expiry = p.get("expirySec") or 0
         out["positions"].append({
-            "key": str(p["instrument"])[:120], "title": _title(p)[:ROW_TITLE_MAX], "valueUsd": _closed_value(p),
+            "key": str(p["instrument"])[:120], "title": _title(p)[:ROW_TITLE_MAX], "valueUsd": _closed_value(p, covers),
             "size": p["size"], "fairPrice": row["fairPrice"], "fairSource": "mark" if row["fairPrice"] else None,
             "closePrice": row["closePrice"], "entryPrice": p.get("entryPricePerUnitUsd"),
             "expiresAt": _iso(expiry) if expiry else None, "closable": row["closable"]})

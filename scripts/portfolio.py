@@ -279,7 +279,7 @@ def heads_up_of(rec, spot, now):
     return ("heads_up_call_under" if spot <= strike else "heads_up_call_above"), v
 
 
-def outcome_of(rec, settled, pnl):
+def outcome_of(rec, settled, pnl, cash=None):
     size, call, strike = abs(rec["size"]), rec["kind"] == "C", rec["strike"]
     owed = intrinsic(rec, settled)
     bought = rec["size"] > 0
@@ -293,7 +293,8 @@ def outcome_of(rec, settled, pnl):
             return "settled_bought_paid", {**v, "paid": money(owed)}
         return "settled_bought_worthless", v
     if not call and settled >= strike:
-        return "settled_put_kept", {**v, "collateral": money(strike * size)}
+        freed = strike * size if cash is None else min(strike * size, max(cash, 0.0))
+        return "settled_put_kept", {**v, "collateral": money(freed)}
     if not call:
         return "settled_put_assigned", {**v, "size": fmt(size), "owe": money(owed)}
     if settled <= strike:
@@ -325,6 +326,14 @@ def held_of(view):
     return held
 
 
+def cash_of(view, sub):
+    """The USDC the subaccount holds now, or None when unread: a part-collateral put frees only that."""
+    for a in view.get("accounts") or []:
+        if a.get("subaccountId") == sub:
+            return a.get("usdc")
+    return None
+
+
 def notices_of(view, settlements, spots, now, preview=False, placed=None):
     """(notices, awakeUntil) for what the account held and settled. `settlements` is None when
     Derive's history could not be read (only the settled notices are then dropped); `spots` maps an
@@ -346,7 +355,7 @@ def notices_of(view, settlements, spots, now, preview=False, placed=None):
         age = now - row["expirySec"]
         if not rec or not row.get("price") or not 0 <= age <= SETTLED_SPAN_SECONDS:
             continue
-        kind, values = outcome_of(rec, row["price"], row.get("pnl"))
+        kind, values = outcome_of(rec, row["price"], row.get("pnl"), cash_of(view, row["subaccountId"]))
         n = notice("%ssettled:%s:%s" % (prefix, row["subaccountId"], row["instrument"]), row["instrument"], "settled", kind,
                    values, row["expirySec"] + SETTLED_SPAN_SECONDS, placed)
         if n:

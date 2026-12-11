@@ -236,8 +236,8 @@ duty tries again on its next trigger. Say first that makers may not quote a smal
 
 ## Topping it up
 
-On a short note, in chat: say what it is short and ask if they want to top it up, and by
-how much. Nothing moves without their yes. Then `bevo-wallet fund --wallet "<label>"
+On a short note, or a `margin_low` one, in chat: say what it is short and ask if they want to
+top it up, and by how much (a margin top-up: the $N the note named). Nothing moves without their yes. Then `bevo-wallet fund --wallet "<label>"
 --amount <usd>`, at least $11 (the venue's minimum deposit: less never reaches the venue),
 one card from the AI Wallet; the duty moves it to the venue on its next run.
 
@@ -446,6 +446,29 @@ Ask the owner for the most they will pay (a ceiling at or above `total_cost_usd`
 yes, `duty_update` the params with `CLOSE_INSTRUMENT` set to the instrument and
 `CLOSE_MAX_COST` to that ceiling, every other setting unchanged. The duty buys the put back
 at no more than the ceiling and then sells no new put until the next expiry window.
+
+**Part collateral.** Only when the owner asks to post less than strike x size; never offer it.
+Before the quote, the warning `selling.md` § Part collateral gives, in their words: Derive may
+close a put out at a loss before expiry, and the duty's whole Derive account is at risk, not
+just the share posted (in a duty that is the duty's own account, never the AI Wallet's). Then
+add `--collateral-pct N` to the quote, to `minimum` and to `make_duty.py`; `strategy.risk` is
+then `custom` ("your own limits, based on ..."). The offer adds three bullets from the quote:
+**Posted** (`collateral.amount`, N% of `collateral.full_usd`), **Derive closes it out below**
+(`margin.wipeout_price`) and the yearly figure on the full cover (`apr_pct`). `<THE OFFER>` must
+name the share as "N%" (`make_duty.py` refuses it otherwise) and say Derive may close it out.
+The floor is Derive's own (initial margin x 1.5, `venue.md` § Margin): under it, or Derive's
+margin unread, the quote refuses and nothing waives it; 100% always works. Every put-income duty
+carries `COLLATERAL_PCT` (100 unless they named one), an ordinary setting like the others; a rule
+of your own posting part collateral passes `--collateral-pct` to its quote and open, and the
+duty's `--spec` names the share.
+
+While a part-collateral put is open the duty reads Derive's margin every run (`account
+--collateral-pct`). Under Derive's initial margin it says once per episode: top it up by $N
+(enough to reach 1.5x Derive's margin, at least $11), or buy it back; status `margin_low`, no new
+put. A top-up is the owner's card (§ Topping it up); the duty never funds itself. Derive closing a
+put out (its account under liquidation, or a put shrunk or gone before expiry without the duty's
+own close) is said once, the put is booked as closed out and never settled later, and the duty
+finishes: what is left goes home. Its margin unread with such a put open: one note, no new put.
 
 **A newer table.** Never for a duty whose `RISK` is `custom`. When a running duty's pinned numbers (`MIN_BELOW_PCT`, `MAX_DELTA`,
 `MIN_APR_PCT`) differ from the installed `STRATEGIES`, say so, name both, and offer to

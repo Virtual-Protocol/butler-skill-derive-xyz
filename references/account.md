@@ -37,6 +37,7 @@ assets`, and never report an unreadable account as empty.
 | `positions[].expiresIn` | "in 10 days": never work a date out yourself. |
 | `account.openOrders` | Resting orders (`references/resting.md`): `orderId`, `side`, `size`, `limitPricePerUnitUsd`, `filledSize`. What they hold back is out of `freeForNewPutsUsd` already. |
 | `ethereum.usdc` | USDC already in the owner's wallet on Ethereum, such as a withdrawal that has arrived. |
+| `collateralPct`, `fullCoverUsd`, `marginHeadroomUsd`, `maintenanceHeadroomUsd`, `underLiquidation` | Only with `account --collateral-pct N` (puts posted on part collateral, `selling.md` § Part collateral), on the account and each subaccount: `lockedForPutsUsd` is then N% of each sold put's strike x size (`fullCoverUsd` is the full), `freeForNewPutsUsd` never more than Derive's initial-margin headroom; the headrooms are Derive's own (under 0: under its margin), `null` when Derive sent none. Without the flag nothing changes. |
 
 ## A check
 

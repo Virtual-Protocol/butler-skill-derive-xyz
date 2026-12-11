@@ -1,7 +1,7 @@
 # Selling a put for income
 
 A note is one **cash-secured put**, sold short and **fully collateralised** in USDC
-(strike x size): the owner agrees to buy the asset at a lower price if it falls
+(strike x size; part collateral only on the owner's ask, § Part collateral): the owner agrees to buy the asset at a lower price if it falls
 there, and keeps the premium either way.
 
 This is not lending and not a vault. The owner is **selling someone else insurance**
@@ -143,6 +143,34 @@ end the offer with it, as written (`references/helper.md`).
 
 An owner who hears "16% a year" without hearing that the spread took part of the
 premium has been told half of it.
+
+## Part collateral
+
+Only when the owner asks to post less than strike x size ("30% collateral", "leverage").
+Never offer it, never suggest a share. It is their choice once they have heard this, in
+their words, before any quote at that share:
+
+- **Derive may close it out.** Under its margin, Derive closes the put at a loss before
+  expiry; nothing waits for settlement.
+- **The worst case is the whole Derive account, not the posted amount.** In chat the put
+  posts from the AI Wallet's Derive account: a close-out can take the cover of every other
+  put there and all its free USDC. Say it in those words.
+- **The income looks bigger than it is.** `apr_on_collateral_pct` is on the posted USDC;
+  `apr_pct` (on the full strike x size) is the one to compare.
+
+Then quote with `--collateral-pct N`. `collateral` gains `pct` and `full_usd`; `margin` gives
+Derive's `initial_usd` and `maintenance_usd`, `min_collateral_usd` / `min_collateral_pct`
+(Derive's initial margin x `buffer`, 1.5) and `wipeout_price` (where the loss eats the posted
+USDC and the premium); `bad_case.over_collateral_usd` is how much of the 25%-fall loss is past
+what was posted. Under the floor, or Derive's margin unread, `reasons` refuses it: nothing
+waives it; say the floor's figures and that 100% always works. No order manager, no resting
+or market order. `minimum --collateral-pct N` gives the least to post at that share.
+
+File with `--collateral-pct <collateral.pct>` (SKILL.md step 5). Run 1 checks the whole
+subaccount against Derive's margin and answers `disclosure`: say it as written before they
+approve; the card's Collateral row reads "posted, N% of $X; Derive may close it out".
+`account --collateral-pct N` reads their puts at that share, with `marginHeadroomUsd`,
+`maintenanceHeadroomUsd` and `underLiquidation`.
 
 ## Settlement and delivery
 

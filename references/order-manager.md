@@ -10,6 +10,9 @@ It is the owner's choice, never Butler's: offer it only when they ask for a bett
 price or to take their time ("get me a better price", "work the order", "don't just pay
 the ask", "no rush"): a cash-secured put sold or an option bought.
 
+Full cover only: a put posted on part collateral (`--collateral-pct` under 100) carries no
+`worked` and is never worked; offer the order book or an RFQ.
+
 ## What is different, said before the yes
 
 1. **It trades from a wallet of its own.** The money leaves their AI Wallet on one

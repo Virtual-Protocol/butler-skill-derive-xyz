@@ -1,7 +1,7 @@
 ---
 name: derive-xyz
 description: Options on Derive (derive.xyz), only when the owner names Derive - sell a put for income, buy a call or put, close early, deposit, check, withdraw. No venue named is not this.
-version: 0.2.1
+version: 0.3.0
 metadata: {"butler":{"moneyMoving":true,"keywords":["derive","derive.xyz","derive options","options on derive","sell a put on derive","buy a call on derive","buy a put on derive","my derive account","my derive positions","derive balance","free usdc on derive","deposit to derive","deposit into derive","withdraw from derive","close my derive option","buy back my derive put","sell my derive call back","derive limit order","cancel my derive order","derive rfq","put income on derive","weekly puts on derive","what does derive list","steady income on derive","auto-roll on derive","sell a put every week on derive","derive order manager"],"requires":{"bins":["python3","node","bevo-read","bevo-wallet","acp"]},"venue":{"id":"derive-xyz","precheck":["python3","scripts/venue.py","precheck"],"withdraw":["python3","scripts/venue.py","withdraw"]},"portfolio":{"script":"scripts/portfolio.py","site":"https://www.derive.xyz","name":"Derive","chains":["evm"],"icon":"assets/icon.png"},"templates":["derive-put-delivery","derive-order-manager"]}}
 ---
 
@@ -29,7 +29,8 @@ write, copy or edit a script, or trim its output. Read a reference only when a s
 
 **Nothing changes at Derive without a card the owner signs** (step 8).
 
-Not this skill: covered calls, spreads, leverage.
+Not this skill: covered calls, spreads. A put on part collateral only when they ask for it,
+after the warning in `references/selling.md` § Part collateral.
 
 ## Before you start
 
@@ -108,6 +109,7 @@ ask, and file nothing this turn.
    python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" close --instrument <instrument> --size <size> --max-cost <AGREED_CEILING> --idempotency-key <KEY>:close
    ```
 
+   Part collateral: add `--collateral-pct <collateral.pct>` and say its `disclosure` first.
    One bound per close. At their price: `references/resting.md`; RFQ: `references/rfq.md`;
    order manager: `references/order-manager.md`. It files the approval card (step 8); the first trade on Derive
    adds the trading key's two cards, once. Say its `card_line`.

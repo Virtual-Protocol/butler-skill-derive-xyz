@@ -641,6 +641,11 @@ WORDS = {
         "pay_max": "At most {usd}, fees included",
         "pay_price": "${price} per contract or less, before fees (up to {usd})",
         "coll_usdc": "{usd} USDC locked until it settles", "coll_asset": "{size} {asset} held until it settles",
+        "coll_margin": "{usd} USDC posted, {pct}% of {full}; Derive may close it out",
+        "part_risk": ("Part collateral: {usd} posted is {pct}% of the {full} this put could cost. If {asset} falls, "
+                      "Derive may close it out at a loss, and the loss can take everything in your Derive {name} "
+                      "account, not just the {usd}: the cover of its other puts and all its free USDC "
+                      "({held} there now). Your choice; say it back before you approve."),
         "platform_fee": "{usd} (Virtuals)",
         "account_sub": "Derive subaccount {id} ({name})", "account_new": "A new Derive {name} subaccount",
         "account_id": "Derive subaccount {id}",
@@ -701,6 +706,11 @@ WORDS = {
         "pay_max": "수수료 포함 최대 {usd}",
         "pay_price": "계약당 ${price} 이하, 수수료 전 (최대 {usd})",
         "coll_usdc": "{usd} USDC, 정산 시까지 묶임", "coll_asset": "{asset} {size}, 정산 시까지 보유",
+        "coll_margin": "{usd} USDC 담보, {full}의 {pct}%; Derive가 강제 청산할 수 있음",
+        "part_risk": ("부분 담보: {usd}는 이 풋이 최대로 잃을 수 있는 {full}의 {pct}%예요. {asset} 가격이 내려가면 "
+                      "Derive가 손실을 확정하며 강제 청산할 수 있고, 손실은 {usd}에 그치지 않고 Derive {name} 계정 "
+                      "전체에 미칠 수 있어요: 다른 풋의 담보와 모든 자유 USDC(현재 {held}). 선택은 본인이에요; "
+                      "승인 전에 다시 확인해 주세요."),
         "platform_fee": "{usd} (Virtuals)",
         "account_sub": "Derive 하위 계정 {id} ({name})", "account_new": "새 Derive {name} 하위 계정",
         "account_id": "Derive 하위 계정 {id}",
@@ -760,6 +770,10 @@ WORDS = {
         "pay_max": "含费最多 {usd}",
         "pay_price": "每张不高于 ${price}，未含费（最多 {usd}）",
         "coll_usdc": "{usd} USDC，锁定至结算", "coll_asset": "{size} {asset}，持有至结算",
+        "coll_margin": "已存 {usd} USDC，为 {full} 的 {pct}%；Derive 可能强制平仓",
+        "part_risk": ("部分抵押：{usd} 只是这张看跌期权最多可能亏损的 {full} 的 {pct}%。若 {asset} 下跌，"
+                      "Derive 可能亏损平仓，亏损可以拿走你 Derive {name} 账户里的一切，而不只是 {usd}："
+                      "其他看跌期权的抵押和全部可用 USDC（现有 {held}）。由你决定；批准前请先复述确认。"),
         "platform_fee": "{usd}（Virtuals）",
         "account_sub": "Derive 子账户 {id}（{name}）", "account_new": "新的 Derive {name} 子账户",
         "account_id": "Derive 子账户 {id}",

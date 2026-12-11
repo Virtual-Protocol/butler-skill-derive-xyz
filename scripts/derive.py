@@ -19,6 +19,7 @@ Money, each behind the owner's approval card:
     python3 derive.py open  --instrument ETH-20261225-3000-P --size 0.1 --min-premium 1.2 --max-collateral 300 --idempotency-key K
     python3 derive.py open  --instrument ... --size 0.1 --max-collateral 300 --order market --idempotency-key K
     python3 derive.py open  --instrument ... --size 0.1 --max-collateral 300 --order gtc --min-price 14 --idempotency-key K
+    python3 derive.py open  --instrument ... --size 0.1 --min-premium 1.2 --max-collateral 90 --collateral-pct 30 --idempotency-key K
     python3 derive.py buy   --instrument ETH-20261225-3600-C --size 0.1 --max-cost 5 [--order ioc|gtc|post-only|rfq|market] --idempotency-key K
     python3 derive.py close --instrument ... --size 0.1 (--min-proceeds 1 | --max-cost 5) [--order ioc|rfq|market] --idempotency-key K
     python3 derive.py cancel --order-id <id> [--subaccount <n>] --idempotency-key K
@@ -438,6 +439,23 @@ def resting_reserve(orders, parse=None):
     return round(usd * 1e6) / 1e6, calls
 
 
+FULL_COVER_PCT = 100
+
+
+def puts_free(usdc, positions, reserve, pct=FULL_COVER_PCT, headroom=None):
+    """(locked for sold puts, free for new ones) in one subaccount, as account.py and derive.py both
+    read it: each sold put locks strike x size, or `pct` of it when the owner posts part collateral,
+    and free is the rest less what resting orders hold back, in whole cents down. At part collateral,
+    free is never more than Derive's own initial-margin headroom (`headroom`, when read)."""
+    locked = sum(p["strike"] * -p["size"] for p in positions if p["type"] == "P" and p["size"] < 0)
+    if pct != FULL_COVER_PCT:
+        locked = locked * pct / 100.0
+    free = down_to_cent(usdc - locked - reserve)
+    if pct != FULL_COVER_PCT and headroom is not None:
+        free = min(free, down_to_cent(headroom))
+    return locked, free
+
+
 def subaccount_view(sub):
     sid = int(sub["subaccount_id"])
     positions = []
@@ -456,7 +474,6 @@ def subaccount_view(sub):
         return 0.0
 
     usdc = collateral("USDC")
-    locked = sum(p["strike"] * -p["size"] for p in positions if p["type"] == "P" and p["size"] < 0)
     assets = {}
     for p in positions:
         if p["type"] == "C" and p["size"] < 0:
@@ -465,13 +482,14 @@ def subaccount_view(sub):
     orders = [o for o in (order_view(r, sid) for r in sub.get("open_orders") or [])
               if o["status"] == "open" and parse_option(o["instrument"])]
     reserve, calls = resting_reserve(orders)
+    locked, free = puts_free(usdc, positions, reserve)
     for asset, units in calls.items():
         held = assets.setdefault(asset, {"held": collateral(asset), "locked_for_calls": 0.0})
         held["locked_for_calls"] += units
     rid = sub.get("risk_universe_id")
     return {"exists": True, "subaccount_id": sid, "manager_id": int(num(sub.get("manager_id"))),
             "risk_universe_id": None if rid is None else int(num(rid)), "usdc": usdc,
-            "locked_for_puts_usd": locked, "free_usd": down_to_cent(usdc - locked - reserve), "assets": assets,
+            "locked_for_puts_usd": locked, "free_usd": free, "assets": assets,
             "positions": positions, "reserved_for_orders_usd": reserve, "open_orders": orders}
 
 
@@ -510,21 +528,74 @@ def position_in(view, instrument):
     return next((p for p in view["positions"] if p["instrument"] == instrument), None)
 
 
-def collateral_refusal(view, kind, underlying, strike, size):
-    """Why a new short would not be fully collateralised alongside every note already open, or None."""
+def free_at(view, pct):
+    """Free USDC across a view (an account or one subaccount) with every sold put held at `pct`."""
+    if pct == FULL_COVER_PCT:
+        return view["free_usd"]
+    if "accounts" in view:
+        return round(sum(free_at(a, pct) for a in view["accounts"]), 2)
+    return puts_free(view.get("usdc", view["free_usd"]), view.get("positions") or [],
+                     view.get("reserved_for_orders_usd") or 0.0, pct)[1]
+
+
+def posted_usd(strike, size, pct):
+    """What a put posts: strike x size, or `pct` of it up to the cent (quote.py's own figure)."""
+    return strike * size if pct == FULL_COVER_PCT else up_to_cent(strike * size * pct / 100.0)
+
+
+def collateral_refusal(view, kind, underlying, strike, size, pct=FULL_COVER_PCT):
+    """Why a new short would not be collateralised (fully, or at `pct` of a put's strike x size)
+    alongside every note already open, or None."""
     if not view or not view.get("exists"):
         return "there is no Derive account yet; deposit USDC first"
     if kind == "P":
-        need = strike * size
-        if need > view["free_usd"] + 1e-6:
+        need = posted_usd(strike, size, pct)
+        free = free_at(view, pct)
+        if need > free + 1e-6:
+            if pct != FULL_COVER_PCT:
+                return ("this note posts $%.2f of USDC (%s%% of its strike), but only $%.2f is free after the "
+                        "notes already open" % (need, pct, max(0, free)))
             return ("this note needs $%.2f of USDC fully set aside, but only $%.2f is free after the notes "
-                    "already open" % (need, max(0, view["free_usd"])))
+                    "already open" % (need, max(0, free)))
         return None
     held = view["assets"].get(underlying, {"held": 0.0, "locked_for_calls": 0.0})
     free = held["held"] - held["locked_for_calls"]
     if size > free + 1e-9:
         return "this note needs %s %s set aside, but only %s is free in the Derive account" % (
             size, underlying, max(0, free))
+    return None
+
+
+def quote_helper():
+    import quote
+    return quote
+
+
+def margin_refusal(sub, name, strike, size, bid, posted):
+    """Why a part-collateral sale must not go ahead by Derive's own margin engine, or None: the put alone
+    must hold its posted USDC at or over Derive's initial margin x MARGIN_BUFFER, and the subaccount it
+    lands in (`sub`, as it will be once funded: its USDC, every position it holds, plus this sale's premium
+    at `bid`) must keep (MARGIN_BUFFER - 1) x its whole initial margin as headroom after it. Derive's margin
+    unread raises Unreadable: a put under full collateral is never sold without it."""
+    q = quote_helper()
+    leg = {"instrument": name, "size": -size}
+    held = [{"instrument": p["instrument"], "size": p["size"]} for p in (sub or {}).get("positions") or []
+            if p.get("size")]
+    usdc = (sub or {}).get("usdc") or 0.0
+    try:
+        alone, after = rail.parallel(lambda: q.margin_of(posted, [], leg),
+                                     lambda: q.margin_of(usdc + max(bid, 0.0) * size, held, leg))
+    except q.MarginUnread as exc:
+        raise Unreadable("%s; a put under full collateral is never sold without it. Nothing was sold." % exc)
+    floor = q.margin_floor_usd(alone["initial_usd"])
+    if posted + 1e-6 < floor:
+        return ("Derive's initial margin for this put is %s, and part collateral must post %sx that, %s; the "
+                "%s approved is under it" % (money(alone["initial_usd"]), q.MARGIN_BUFFER, money(floor), money(posted)))
+    cushion = (q.MARGIN_BUFFER - 1) * max(after["initial_usd"], 0.0)
+    if after["headroom_usd"] + 1e-6 < cushion:
+        return ("after this sale the Derive account it lands in would hold %s over Derive's initial margin of %s, "
+                "under the %s cushion part collateral keeps" % (money(after["headroom_usd"]),
+                                                               money(after["initial_usd"]), money(cushion)))
     return None
 
 
@@ -1027,6 +1098,19 @@ def trade_intent(args):
     if not resting and price is not None:
         raise Refused("--min-price and --max-price price a resting order; add --order gtc or --order post-only")
     intent = {"op": args.op, "instrument": name, "size": args.size, "order": args.order}
+    pct = getattr(args, "collateral_pct", None)
+    if pct is not None:
+        try:
+            pct = quote_helper().checked_pct(pct)
+        except ValueError as exc:
+            raise Refused(str(exc))
+    if pct is not None and pct != FULL_COVER_PCT:
+        if parts["type"] != "P":
+            raise Refused("part collateral is for a put; a call is sold against the asset in full")
+        if args.order not in ("ioc", "rfq"):
+            raise Refused("part collateral takes an immediate order (ioc) or an RFQ, never a resting or market "
+                          "order: its margin is checked against the book now. Nothing was filed")
+        intent["collateral_pct"] = pct
     if args.op == "open":
         if not resting and not market and args.min_premium is None:
             raise Refused("open takes --min-premium: the least you receive after fees")
@@ -1050,6 +1134,16 @@ def trade_intent(args):
     return intent, parts
 
 
+def buyback_frees(holder, name, parts, size):
+    """The USDC a put's buy-back frees to pay for itself: its strike x size, never more than the holding
+    subaccount's USDC less every other sold put's full cover and what resting orders hold back (a
+    part-collateral put frees only what is really there)."""
+    others = sum(p["strike"] * -p["size"] for p in holder.get("positions") or []
+                 if p["type"] == "P" and p["size"] < 0 and p["instrument"] != name)
+    there = (holder.get("usdc") or 0.0) - others - (holder.get("reserved_for_orders_usd") or 0.0)
+    return min(parts["strike"] * size, max(there, 0.0))
+
+
 def plan_trade(trader, intent, parts, label):
     """Run 1: read the account and work out exactly what run 2 will do. The approval rows and the payload."""
     name, size, route = intent["instrument"], intent["size"], intent["order"]
@@ -1064,10 +1158,11 @@ def plan_trade(trader, intent, parts, label):
     target, need, move_cap, sub_id, creates = None, None, 0.0, None, False
     rows = []
     if intent["op"] == "open":
-        side, lock = "sell", parts["strike"] * size if parts["type"] == "P" else size
+        pct = intent.get("collateral_pct", FULL_COVER_PCT)
+        side, lock = "sell", posted_usd(parts["strike"], size, pct) if parts["type"] == "P" else size
         if lock > intent["max_collateral"] + 1e-6:
             raise NotFilled("the note locks %s, above the approved %s" % (lock, intent["max_collateral"]))
-        refusal = collateral_refusal(account, parts["type"], parts["underlying"], parts["strike"], size)
+        refusal = collateral_refusal(account, parts["type"], parts["underlying"], parts["strike"], size, pct)
         if refusal:
             raise NotFilled("%s. Nothing was sold." % refusal)
         target = universe
@@ -1075,6 +1170,13 @@ def plan_trade(trader, intent, parts, label):
             # A put's collateral is USDC, moved in first; funding leaves the subaccount holding the lock free.
             need = lock
             move_cap, creates, sub_id = plan_funding(account, target, need)
+            if pct != FULL_COVER_PCT:
+                landed = next((a for a in account["accounts"] if a["manager_id"] == universe["manager_id"]), None)
+                after = {"usdc": (landed["usdc"] if landed else 0.0) + move_cap,
+                         "positions": landed["positions"] if landed else []}
+                refusal = margin_refusal(after, name, parts["strike"], size, num(ticker.get("b")), lock)
+                if refusal:
+                    raise NotFilled("%s. Nothing was sold." % refusal)
         else:
             # A call's collateral is the asset itself, which never moves: the subaccount must hold it.
             sub = next((a for a in account["accounts"] if a["manager_id"] == universe["manager_id"]), None)
@@ -1089,7 +1191,9 @@ def plan_trade(trader, intent, parts, label):
         rows = [("Action", rail.say("act_open", amount=plan["amount"], name=name,
                                     kind=rail.say("put" if parts["type"] == "P" else "call"))),
                 ("Venue", "Derive"), ("Order", describe_order(plan, route)), ("You receive", bound),
-                ("Collateral", rail.say("coll_usdc", usd=money(lock)) if parts["type"] == "P"
+                ("Collateral", rail.say("coll_usdc", usd=money(lock)) if parts["type"] == "P" and pct == FULL_COVER_PCT
+                 else rail.say("coll_margin", usd=money(lock), pct=pct, full=money(parts["strike"] * size))
+                 if parts["type"] == "P"
                  else rail.say("coll_asset", size=size, asset=parts["underlying"]))]
     elif intent["op"] == "buy":
         side = "buy"
@@ -1114,7 +1218,7 @@ def plan_trade(trader, intent, parts, label):
                                 "Nothing was done." % name)
             if size > -held + 1e-9:
                 raise NotFilled("only %s %s is sold; nothing was bought back" % (-held, name))
-            frees = parts["strike"] * size if parts["type"] == "P" else 0
+            frees = buyback_frees(holder, name, parts, size) if parts["type"] == "P" else 0
             # The put's own collateral is freed as it fills, so it may pay; any more is moved into the
             # holding subaccount from the owner's others, never taken from another note's collateral.
             need = max(0.0, intent["max_cost"] - frees)
@@ -1148,6 +1252,11 @@ def plan_trade(trader, intent, parts, label):
     payload = {"intent": intent, "plan": plan, "route": route, "side": side, "subaccount_id": sub_id,
                "target": target, "need": need, "move_cap": move_cap, "creates": creates, "label": label,
                "expiry_sec": parts["expiry_sec"]}
+    if intent.get("collateral_pct", FULL_COVER_PCT) != FULL_COVER_PCT and not rail.IN_DUTY:
+        landed = next((a for a in account["accounts"] if a["manager_id"] == universe["manager_id"]), None)
+        payload["disclosure"] = rail.say(
+            "part_risk", usd=money(need), pct=intent["collateral_pct"], full=money(parts["strike"] * size),
+            asset=parts["underlying"], name=universe["name"], held=money((landed["usdc"] if landed else 0.0) + move_cap))
     return rows, payload
 
 
@@ -1178,8 +1287,13 @@ def execute_trade(trader, state):
         raise NotFilled("Derive has no %s subaccount to trade in. %s" % (p["target"]["name"], none))
     sub = next((a for a in account["accounts"] if a["subaccount_id"] == sub_id), None)
     if intent["op"] == "open":
-        refusal = collateral_refusal(account, parts["type"], parts["underlying"], parts["strike"], size) or \
-            collateral_refusal(sub, parts["type"], parts["underlying"], parts["strike"], size)
+        pct = intent.get("collateral_pct", FULL_COVER_PCT)
+        refusal = collateral_refusal(account, parts["type"], parts["underlying"], parts["strike"], size, pct) or \
+            collateral_refusal(sub, parts["type"], parts["underlying"], parts["strike"], size, pct)
+        if not refusal and pct != FULL_COVER_PCT:
+            ticker = public("public/get_ticker", {"instrument_name": name}) or {}
+            refusal = margin_refusal(sub, name, parts["strike"], size, num(ticker.get("b")),
+                                     posted_usd(parts["strike"], size, pct))
         if refusal:
             raise NotFilled("%s. Nothing was sold." % refusal)
     if intent["op"] == "close":
@@ -1250,8 +1364,11 @@ def execute_trade(trader, state):
         elif route in ("ioc", "market", "rfq") and floor is not None and gross - fee + 0.01 < floor * (filled / size):
             problem = "sold for $%.2f net, under the approved minimum" % (gross - fee)
         if intent["op"] == "open":
-            out["collateral"] = ("%s USDC" % money(parts["strike"] * filled) if parts["type"] == "P"
+            pct = intent.get("collateral_pct", FULL_COVER_PCT)
+            out["collateral"] = ("%s USDC" % money(posted_usd(parts["strike"], filled, pct)) if parts["type"] == "P"
                                  else "%s %s" % (filled, parts["underlying"]))
+            if pct != FULL_COVER_PCT:
+                out["collateral_pct"] = pct
     else:
         out["total_cost_usd"] = round(gross + fee, 2)
         if book_route and filled > 0 and gross / filled > num(plan["limit_price"]) + 1e-6:
@@ -1292,7 +1409,8 @@ def trade(args):
     status, value = rail.approve(rows, args.idempotency_key, wallet, payload,
                                   purpose=rail.say("purpose_" + intent["op"]))
     if status == "waiting":
-        return {"venue": "derive", **value}
+        told = (payload or (state or {}).get("payload") or {}).get("disclosure")
+        return {"venue": "derive", **value, **({"disclosure": told} if told else {})}
     if status == "done":
         return {**value["outcome"], "already_done": True}
     if status == "executing":
@@ -1626,6 +1744,9 @@ def main(argv=None):
             p.add_argument("--min-premium", type=float, help="IOC/RFQ/market: the least received, after fees")
             p.add_argument("--max-collateral", type=float, required=True)
             p.add_argument("--min-price", type=float, help="GTC/post-only: the price per contract, before fees")
+            p.add_argument("--collateral-pct", type=float, default=None,
+                           help="a put: USDC posted as a share of strike x size, 1 to 100 (100 when left out); "
+                                "under 100, IOC or RFQ only, at least Derive's margin x 1.5")
         if op == "buy":
             p.add_argument("--max-cost", type=float, help="IOC/RFQ: the most paid, fees included")
             p.add_argument("--max-price", type=float, help="GTC/post-only: the price per contract, before fees")
