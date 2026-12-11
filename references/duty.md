@@ -456,8 +456,9 @@ then `custom` ("your own limits, based on ..."). The offer adds three bullets fr
 **Posted** (`collateral.amount`, N% of `collateral.full_usd`), **Derive closes it out below**
 (`margin.wipeout_price`) and the yearly figure on the full cover (`apr_pct`). `<THE OFFER>` must
 name the share as "N%" (`make_duty.py` refuses it otherwise) and say Derive may close it out.
-The floor is Derive's own (initial margin x 1.5, `venue.md` § Margin): under it, or Derive's
-margin unread, the quote refuses and nothing waives it; 100% always works. Every put-income duty
+The 1.5x floor is our suggestion on Derive's initial margin (`venue.md` § Margin): under it, or
+with Derive's margin unread, the quote and the open only warn (say it; 100% always works) and
+Derive decides on the order. Every put-income duty
 carries `COLLATERAL_PCT` (100 unless they named one), an ordinary setting like the others; a rule
 of your own posting part collateral passes `--collateral-pct` to its quote and open, and the
 duty's `--spec` names the share.
@@ -468,7 +469,9 @@ While a part-collateral put is open the duty reads Derive's margin every run (`a
 put. A top-up is the owner's card (§ Topping it up); the duty never funds itself. Derive closing a
 put out (its account under liquidation, or a put shrunk or gone before expiry without the duty's
 own close) is said once, the put is booked as closed out and never settled later, and the duty
-finishes: what is left goes home. Its margin unread with such a put open: one note, no new put.
+finishes: what is left goes home. Its margin unread with such a put open: one note, no new put
+(the duty's own pacing; an order the owner asks for is never refused on it). A buy-back is never
+refused for collateral: its only bound is the `--max-cost` ceiling, and Derive decides.
 
 **A newer table.** Never for a duty whose `RISK` is `custom`. When a running duty's pinned numbers (`MIN_BELOW_PCT`, `MAX_DELTA`,
 `MIN_APR_PCT`) differ from the installed `STRATEGIES`, say so, name both, and offer to

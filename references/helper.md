@@ -114,8 +114,8 @@ expiry (or `--expiry`). It prices nothing. Fields: `instrument`, `strike`, `min_
 `expiry`, `settlement` (`cash`), and `lowest_strike`, the same three for the day's
 lowest strike, or `null` when the put is that one. Puts only. With `--collateral-pct N`
 (under 100): `collateral_pct`, `full_collateral_usd` (`min_size` x `strike`), `min_collateral_usd`
-(the larger of N% of it and Derive's initial margin x 1.5), `min_collateral_pct` and `margin`;
-Derive's margin unread, `margin_error` and `min_collateral_pct` 100.
+(the larger of N% of it and our suggested Derive's initial margin x 1.5), `min_collateral_pct`
+and `margin`; Derive's margin unread, `margin_error` and the N% share itself.
 
 ## The sell quote, field by field
 
@@ -151,8 +151,8 @@ over 10% warns, over 20% is the `spread` safeguard, and neither applies when it 
 under $1 in all. Fees over 15% of the premium warn, over 30% are the `fees` safeguard.
 A premium under $1, or a best bid smaller than the note, only warns. Size is always what
 the collateral **fully** covers, rounded down to Derive's step, or at `--collateral-pct N`
-what it covers at N% of the strike; part collateral under Derive's margin floor, or with
-the margin unread, is a refusal in `reasons`, never a safeguard. No `worked` then.
+what it covers at N% of the strike; part collateral under our suggested margin floor, or
+with the margin unread, only warns (`warnings`): Derive decides on the order. No `worked` then.
 
 ## The buy quote, field by field
 

@@ -104,8 +104,8 @@ class Platforms(td.Harness):
         self.assertEqual(self.synced_now(), [(0, self.sync())])
 
     def test_a_refused_trade_refreshes_nothing_and_says_so_on_stdout(self):
-        world = td.World(subs=[td.sub(7, 1, 10)])
-        code, out, err = self.run_cli(world, *td.OPEN)
+        world = td.World()
+        code, out, err = self.run_cli(world, *[a if a != "300" else "299" for a in td.OPEN])
         self.assertEqual(code, 2)
         self.assertEqual((out["ok"], out["error"]["code"]), (False, "refused"))
         self.assertIn(out["error"]["message"], err)
@@ -1482,6 +1482,33 @@ class CloseOut(unittest.TestCase):
         self.assertEqual({d["label"]: d["value"] for d in pos["details"]}, {
             "Expires": "11 Dec 2026 08:00 UTC", "Premium received": "$0.49 ($4.86/ETH × 0.1)",
             "Buy back now": "$0.56 ($5.63/ETH × 0.1)", "Full collateral needed": "$145.00 ($1,450 × 0.1)"})
+
+    def test_a_put_under_full_cover_shows_the_usdc_derive_holds_for_it(self):
+        row = {"instrument_name": "ETH-20261225-1200-P", "amount": "-0.13", "average_price": "14", "mark_price": "14"}
+        p = account.describe_position(row, account.derive_parts(row["instrument_name"]))
+        out = portfolio.to_portfolio(WALLET, {"exists": True, "usdc": 97.58, "worthUsd": 95.76, "accounts": [
+            {"subaccountId": 7, "usdc": 97.58, "reservedForOrdersUsd": 0.0, "positions": [p]}]})
+        details = {d["label"]: d["value"] for d in out["positions"][0]["details"]}
+        self.assertEqual(details["Collateral posted"], "$97.58 (63% of $156)")
+        self.assertNotIn("Full collateral needed", details)
+
+    def test_three_puts_at_mixed_shares_post_no_more_than_the_usdc_held(self):
+        rows = [("ETH-20261225-1200-P", "-0.13", 40), ("ETH-20261225-1150-P", "-0.1", 19),
+                ("ETH-20261225-1000-P", "-0.2", 100)]
+        usdc = round(sum(int(name.split("-")[2]) * -float(size) * pct / 100 for name, size, pct in rows), 2)
+        positions = [account.describe_position({"instrument_name": name, "amount": size, "average_price": "5",
+                                                "mark_price": "5"}, account.derive_parts(name))
+                     for name, size, _ in rows]
+        out = portfolio.to_portfolio(WALLET, {"exists": True, "usdc": usdc, "worthUsd": usdc, "accounts": [
+            {"subaccountId": 7, "usdc": usdc, "reservedForOrdersUsd": 0.0, "positions": positions}]})
+        posted = [float(d["value"].split(" ")[0].lstrip("$").replace(",", "")) for pos in out["positions"]
+                  for d in pos["details"] if d["label"] == "Collateral posted"]
+        self.assertEqual(len(posted), 3)
+        self.assertLessEqual(sum(posted), usdc)
+        covered = portfolio.to_portfolio(WALLET, {"exists": True, "usdc": 1000, "worthUsd": 1000, "accounts": [
+            {"subaccountId": 7, "usdc": 1000, "reservedForOrdersUsd": 0.0, "positions": positions}]})
+        self.assertEqual([d["label"] for pos in covered["positions"] for d in pos["details"]
+                          if "ollateral" in d["label"]], ["Full collateral needed"] * 3)
 
     def test_a_never_used_wallet_reads_not_used_without_a_close_out_or_any_price_read(self):
         with mock.patch.object(portfolio, "read_only", lambda: None), \

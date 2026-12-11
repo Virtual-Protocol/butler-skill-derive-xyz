@@ -762,20 +762,19 @@ class PartCollateral(unittest.TestCase):
         self.assertIn("worked", full)
         self.assertNotIn("margin", full)
 
-    def test_under_the_margin_floor_is_refused_and_never_waivable(self):
+    def test_under_the_margin_floor_only_warns(self):
         q = self.q.build_quote("cash_secured_put", "ETH", 1000, strike=1500, collateral_pct=25, waived=("spread", "fees"))
-        self.assertFalse(q["tradeable"])
-        self.assertFalse(q["waivable"])
-        self.assertIn("collateral too thin", q["reasons"][0])
-        self.assertIn("1.5x", q["reasons"][0])
+        self.assertEqual(q["reasons"], [])
+        warning = next(w for w in q["warnings"] if "suggested buffer" in w)
+        self.assertIn("1.5x", warning)
 
-    def test_an_unread_margin_refuses_anything_under_full_cover(self):
+    def test_an_unread_margin_only_warns(self):
         def down(method, params):
             raise self.q.TransportError("HTTP 503")
         self.q.post = down
         q = self.q.build_quote("cash_secured_put", "ETH", 1000, strike=1500, collateral_pct=30)
-        self.assertFalse(q["tradeable"] or q["waivable"])
-        self.assertIn("margin could not be read", q["reasons"][0])
+        self.assertEqual(q["reasons"], [])
+        self.assertTrue(any("margin could not be read" in w and "Derive decides" in w for w in q["warnings"]))
         self.assertTrue(self.q.build_quote("cash_secured_put", "ETH", 1000, strike=1500)["tradeable"])
 
     def test_the_minimum_at_part_collateral_is_the_greater_of_its_share_and_the_margin_floor(self):

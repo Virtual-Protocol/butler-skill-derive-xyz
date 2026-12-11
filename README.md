@@ -299,11 +299,16 @@ nothing is recorded and the notices carry no `placedFrom`.
   unclear answer is never re-run: read the account.
 - **Full collateral by default.** A put's size is what the collateral fully covers. Part
   collateral (`--collateral-pct N`) is the owner's choice after the warning that Derive may close
-  it out and that the whole Derive account it posts from is at risk: the floor is Derive's own
-  initial margin x 1.5 (`public/get_margin`, never a formula of ours; unread, refused), the whole
-  subaccount is checked against Derive's margin before the card and again before the order, IOC
-  or RFQ only, a put only, and a duty watches the margin each run and never funds itself
-  (`references/venue.md` § Margin).
+  it out and that the whole Derive account it posts from is at risk; IOC or RFQ only, a put only,
+  and a duty watches the margin each run and never funds itself.
+- **Derive decides, the skill warns.** No order is refused on a free-USDC or collateral figure
+  of ours. Where a trade or withdrawal would leave a subaccount under full cover (or posts part
+  collateral), `derive.py` asks Derive's margin engine (`public/get_margin`) for the whole
+  subaccount after it and attaches `margin`: the initial and maintenance margin, the share of
+  USDC used, about where Derive could start closing positions, and warnings (over Derive's
+  margin; under our suggested 1.5x buffer or 0.5x cushion). Margin unread: it says so and the
+  order still goes. A buy-back's only bound is its ceiling. A Derive rejection is reported with
+  Derive's reason (`references/venue.md` § Margin).
 - **Book prices, bound checks.** Every book order is priced from the current book (a sale just
   under the best bid, a buy just over the best ask). The owner's bound is a check and a clamp
   only: a book that cannot meet it is refused before any card, saying what it pays against it.

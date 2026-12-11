@@ -341,7 +341,7 @@ def derive_subaccount_view(sub, now_ms=None, pct=derive.FULL_COVER_PCT):
         held = assets.setdefault(asset, {"held": collateral(asset), "lockedForCalls": 0.0})
         held["lockedForCalls"] += units
     part = pct != derive.FULL_COVER_PCT
-    headroom = margin_figure(sub, "initial_margin") if part else None
+    headroom = margin_figure(sub, "initial_margin")
     # Whole cents, rounded down: a transfer between subaccounts moves whole cents, so free is what a
     # withdrawal can gather.
     locked, free = derive.puts_free(usdc, positions, reserve, pct, headroom)

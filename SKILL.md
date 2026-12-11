@@ -110,6 +110,10 @@ ask, and file nothing this turn.
    ```
 
    Part collateral: add `--collateral-pct <collateral.pct>` and say its `disclosure` first.
+   An answer with `margin` (Derive's margin after the trade, `references/venue.md` § Margin):
+   say its `text` as written before they approve; it never stops the order. Derive decides:
+   no check of ours refuses one on free USDC or collateral, and a buy-back's only bound is
+   its ceiling. A Derive rejection: give Derive's reason as written.
    One bound per close. At their price: `references/resting.md`; RFQ: `references/rfq.md`;
    order manager: `references/order-manager.md`. It files the approval card (step 8); the first trade on Derive
    adds the trading key's two cards, once. Say its `card_line`.
@@ -118,8 +122,8 @@ ask, and file nothing this turn.
    Asked later, run **the same command again** for the fill, maybe partial, and say what
    it reports (`references/helper.md` § After the card). Exit 2: nothing traded; say why. Exit 3: it may have traded: never re-run; read step 1, tell them.
 
-7. [FIXED] Withdraw only when asked, only free USDC: `--amount` at most this turn's
-   `freeForNewPutsUsd`, or `--all` for all of it ("everything", "all my money"); never
+7. [FIXED] Withdraw only when asked: `--amount` (past this turn's `freeForNewPutsUsd`, say
+   the `margin` it answers first; Derive decides), or `--all` for all the free USDC ("everything", "all my money"); never
    both. It lands on Ethereum in about 20 minutes, less Derive's fee of up to $1 (say so
    first); `:home` brings it to Base once it is in `ethereum.usdc`:
 

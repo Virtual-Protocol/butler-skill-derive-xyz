@@ -808,13 +808,14 @@ def build_quote(product, underlying, collateral_usd, tenor="monthly",
 
 
 def part_margin(q, name, strike, size, posted, full, net):
-    """A part-collateral put's margin block, from Derive's own engine, and the refusal when the posted
-    USDC is under its initial margin times MARGIN_BUFFER or the margin cannot be read. Never waivable."""
+    """A part-collateral put's margin block, from Derive's own engine, and a warning when the posted USDC
+    is under our suggested MARGIN_BUFFER x its initial margin or the margin cannot be read. Derive decides
+    on the order: neither refuses it."""
     try:
         m = margin_of(posted, [], {"instrument": name, "size": -size})
     except MarginUnread as exc:
-        q["reasons"].append("%s, so a put under full collateral is refused; at 100%% it needs $%s"
-                            % (exc, "{:,.2f}".format(full)))
+        q["warnings"].append("%s, so the margin is unknown; Derive decides on the order (at 100%% it needs $%s)"
+                             % (exc, "{:,.2f}".format(full)))
         return
     floor = margin_floor_usd(m["initial_usd"])
     q["margin"] = {"initial_usd": m["initial_usd"], "maintenance_usd": m["maintenance_usd"],
@@ -823,8 +824,8 @@ def part_margin(q, name, strike, size, posted, full, net):
                    "buffer": MARGIN_BUFFER,
                    "wipeout_price": rnd(strike - (posted + net) / size, 2) if size > 0 else None}
     if posted + 1e-9 < floor:
-        q["reasons"].append(
-            "collateral too thin: Derive's initial margin for this put is $%s, and part collateral must hold "
+        q["warnings"].append(
+            "under our suggested buffer: Derive's initial margin for this put is $%s, and we suggest posting "
             "%sx that, $%s (%d%% of the full $%s); $%s posted is under it"
             % ("{:,.2f}".format(m["initial_usd"]), plain(MARGIN_BUFFER), "{:,.2f}".format(floor),
                q["margin"]["min_collateral_pct"], "{:,.2f}".format(full), "{:,.2f}".format(posted)))
@@ -861,8 +862,8 @@ def build_minimum(underlying, tenor="monthly", otm_pct=10.0, on=None, strike=Non
         try:
             m = margin_of(full, [], {"instrument": out["instrument"], "size": -out["min_size"]})
         except MarginUnread as exc:
-            out.update(min_collateral_usd=full, min_collateral_pct=FULL_COVER_PCT,
-                       margin_error="%s, so a put under full collateral is refused" % exc)
+            out.update(min_collateral_usd=posted, min_collateral_pct=collateral_pct,
+                       margin_error="%s, so the margin is unknown; Derive decides on the order" % exc)
             return out
         least_usd = max(posted, margin_floor_usd(m["initial_usd"]))
         out.update(min_collateral_usd=least_usd,

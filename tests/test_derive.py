@@ -559,16 +559,22 @@ class TwoRuns(Harness):
 
 
 class Bounds(Harness):
-    def test_collateral_above_the_approved_maximum_or_the_free_usdc_files_nothing(self):
+    def test_collateral_above_the_approved_maximum_files_nothing_and_short_usdc_only_warns(self):
         world = World()
         code, _, err = self.run_cli(world, *[a if a != "300" else "299" for a in OPEN])
         self.assertEqual(code, 2)
         self.assertIn("above the approved", err)
-        world = World(subs=[sub(7, 1, 200)])
-        code, _, err = self.run_cli(world, *OPEN)
-        self.assertEqual(code, 2)
-        self.assertIn("only $200.00 is free", err)
         self.assertEqual(world.filed, [])
+        world = MarginWorld(subs=[sub(7, 1, 200)])
+        code, out, err = self.run_cli(world, *OPEN)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["waiting_for"], "approval")
+        self.assertEqual(out["margin"]["initial_margin_usd"], 20.0)
+        self.assertIn("Derive's margin after this: initial $20.00", out["margin"]["text"])
+        world = World()
+        code, out, err = self.run_cli(world, *OPEN[:-1], "ot:derive:9:open")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("margin", out)
 
     def test_a_buy_ceiling_rounds_down_and_the_price_band_refuses(self):
         world = World()
@@ -746,7 +752,7 @@ class Funding(Harness):
         self.assertEqual(world.calls("private/order")[0]["subaccount_id"], 51)
         self.assertEqual(out["moved_first"], {"usd": 15.0, "created_subaccount": True, "account": "ALT"})
 
-    def test_only_the_gap_moves_and_a_shortfall_files_nothing(self):
+    def test_only_the_gap_moves_and_a_shortfall_moves_what_there_is(self):
         world = World(subs=[sub(7, 1, 1000), sub(9, 3, 4)])
         args = ["open", "--instrument", SOL_PUT, "--size", "0.1", "--min-premium", "0.1", "--max-collateral", "15",
                 "--idempotency-key", "k:sol2"]
@@ -760,8 +766,14 @@ class Funding(Harness):
         code, _, err = self.run_cli(world, "buy", "--instrument", SOL_PUT, "--size", "0.1", "--max-cost", "15",
                                     "--idempotency-key", "k:sol3")
         self.assertEqual(code, 2)
-        self.assertIn("have only $5.00 free", err)
+        self.assertIn("takes Derive's $5.01 minimum", err)
         self.assertEqual(world.filed, [])
+        world = World(subs=[sub(7, 1, 1000), sub(9, 3, 4)])
+        world.subs[7]["positions"] = [{"instrument_name": PUT, "amount": "-0.33", "average_price": "20"}]
+        args = ["buy", "--instrument", SOL_PUT, "--size", "0.1", "--max-cost", "15", "--idempotency-key", "k:sol5"]
+        code, out, err = self.run_cli(world, *args)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(rows_of(world.card())["Moves first"], "Up to $10.00 USDC into it from your other Derive accounts")
 
     def test_a_gap_grown_past_the_approved_move_trades_nothing(self):
         world = World(subs=[sub(7, 1, 1000), sub(9, 3, 4)])
@@ -953,11 +965,14 @@ class Withdraw(Harness):
         [rec] = derive.transit._read()["records"][OWNER.lower()]
         self.assertIn("wallet", rec)
 
-    def test_a_withdrawal_signed_by_another_wallet_or_over_the_free_usdc_is_refused(self):
+    def test_a_withdrawal_signed_by_another_wallet_is_refused_and_one_over_the_cover_only_warns(self):
+        held = {"instrument_name": PUT, "amount": "-0.1", "average_price": "20"}
+        world = MarginWorld(subs=[sub(7, 1, 310, positions=[held])])
+        code, out, err = self.run_cli(world, "withdraw", "--amount", "25", "--idempotency-key", "k:w2")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["margin"]["usdc"], 285.0)
+        self.assertIn("against $285.00 of USDC", out["margin"]["text"])
         world = World(subs=[sub(7, 1, 10)])
-        code, _, err = self.run_cli(world, "withdraw", "--amount", "25", "--idempotency-key", "k:w2")
-        self.assertEqual(code, 2)
-        self.assertIn("free to withdraw", err)
         args = ["withdraw", "--amount", "5", "--idempotency-key", "k:w3"]
         self.run_cli(world, *args)
         world.sign(world.card("sign-message"))
@@ -1154,7 +1169,7 @@ class PartCollateral(Harness):
         self.assertLessEqual(len(rows["Collateral"]), 80)
         self.assertIn("everything in your Derive PRIME account, not just the $90.00", out["disclosure"])
         self.assertIn("$1,000.00 there now", out["disclosure"])
-        alone, whole = world.calls("public/get_margin")[-2:]
+        whole, alone = world.calls("public/get_margin")[-2:]
         self.assertEqual((alone["simulated_collaterals"][0]["amount"], alone["simulated_positions"]), ("90.000000", []))
         self.assertEqual(whole["simulated_collaterals"][0]["amount"], "1001.900000")
         self.assertEqual(whole["simulated_positions"], [{"instrument_name": "ETH-20261225-3500-C", "amount": "1.00000000"}])
@@ -1163,6 +1178,7 @@ class PartCollateral(Harness):
         code, out, err = self.run_cli(world, *OPEN_PART)
         self.assertEqual(code, 0, err)
         self.assertEqual((out["collateral"], out["collateral_pct"]), ("$90.00 USDC", 30))
+        self.assertEqual(out["margin"]["warnings"], [])
         self.assertEqual(len(world.calls("private/order")), 1)
 
     def test_the_share_is_bound_into_the_approval_and_capped_by_max_collateral(self):
@@ -1182,34 +1198,37 @@ class PartCollateral(Harness):
         self.assertEqual(code, 2)
         self.assertIn("used for another trade", err)
 
-    def test_an_unread_margin_exits_one_and_too_thin_exits_two_before_any_card(self):
+    def test_an_unread_or_thin_margin_only_warns_and_the_order_goes(self):
         world = MarginWorld(down=True)
-        code, _, err = self.run_cli(world, *OPEN_PART)
-        self.assertEqual(code, 1, err)
-        self.assertIn("margin could not be read", err)
-        self.assertEqual(world.filed, [])
+        code, out, err = self.run_cli(world, *OPEN_PART)
+        self.assertEqual(code, 0, err)
+        self.assertTrue(out["margin"]["unknown"])
+        self.assertIn("margin could not be read", out["margin"]["text"])
+        self.assertIn("Derive decides", out["margin"]["text"])
         world = MarginWorld(per=700)
-        code, _, err = self.run_cli(world, *OPEN_PART)
-        self.assertEqual(code, 2)
-        self.assertIn("1.5x", err)
-        self.assertEqual(world.filed, [])
+        code, out, err = self.run_cli(world, *OPEN_PART[:-1], "k:thin:open")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(any("1.5x" in w for w in out["margin"]["warnings"]))
         call = {"instrument_name": "ETH-20261225-3500-C", "amount": "1", "average_price": "5", "mark_price": "5"}
         world = MarginWorld(subs=[sub(7, 1, 1000, positions=[call])], extra=990)
-        code, _, err = self.run_cli(world, *OPEN_PART)
-        self.assertEqual(code, 2)
-        self.assertIn("cushion part collateral keeps", err)
-        self.assertEqual(world.filed, [])
+        code, out, err = self.run_cli(world, *OPEN_PART[:-1], "k:cushion:open")
+        self.assertEqual(code, 0, err)
+        self.assertIn("may reject the order", out["margin"]["text"])
+        world.sign()
+        code, out, err = self.run_cli(world, *OPEN_PART[:-1], "k:cushion:open")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(world.calls("private/order")), 1)
         self.assertEqual(self.run_cli(MarginWorld(down=True), *OPEN)[0], 0)
 
-    def test_run_two_checks_the_margin_again_and_sends_nothing_when_thin(self):
+    def test_run_two_carries_the_margin_again_and_sends_the_order(self):
         world = MarginWorld()
         self.run_cli(world, *OPEN_PART)
         world.sign()
         world.per = 700
-        code, _, err = self.run_cli(world, *OPEN_PART)
-        self.assertEqual(code, 2)
-        self.assertIn("Nothing was sold", err)
-        self.assertEqual(world.calls("private/order"), [])
+        code, out, err = self.run_cli(world, *OPEN_PART)
+        self.assertEqual(code, 0, err)
+        self.assertTrue(any("1.5x" in w for w in out["margin"]["warnings"]))
+        self.assertEqual(len(world.calls("private/order")), 1)
 
     def test_resting_market_rfq_and_call_rules(self):
         world = MarginWorld()
@@ -1227,15 +1246,79 @@ class PartCollateral(Harness):
         self.assertEqual(code, 2)
         self.assertEqual(world.filed, [])
 
-    def test_a_buy_back_pays_from_what_is_really_there(self):
-        other = {"instrument": "ETH-20261225-2000-P", "type": "P", "strike": 2000, "size": -0.1}
-        mine = {"instrument": PUT, "type": "P", "strike": 3000, "size": -0.1}
-        parts = derive.parse_option(PUT)
-        full = {"usdc": 1000, "positions": [other, mine], "reserved_for_orders_usd": 0}
-        self.assertEqual(derive.buyback_frees(full, PUT, parts, 0.1), 300)
-        part = {"usdc": 290, "positions": [other, mine], "reserved_for_orders_usd": 10}
-        self.assertEqual(derive.buyback_frees(part, PUT, parts, 0.1), 80)
-        self.assertEqual(derive.buyback_frees({**part, "usdc": 100}, PUT, parts, 0.1), 0)
+    def test_the_staging_buy_back_of_a_put_at_40_percent_goes(self):
+        world = MarginWorld(subs=[staging_sub()], per=150)
+        code, out, err = self.run_cli(world, *BUY_BACK)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["waiting_for"], "approval")
+        rows = rows_of(world.card())
+        self.assertNotIn("Moves first", rows)
+        self.assertNotIn("margin", out)
+        world.sign()
+        code, out, err = self.run_cli(world, *BUY_BACK)
+        self.assertEqual(code, 0, err)
+        [order] = world.calls("private/order")
+        self.assertEqual((order["instrument_name"], order["direction"], order["reduce_only"]), (STAGING_PUT, "buy", True))
+        self.assertEqual(world.calls("private/transfer_spot"), [])
+
+    def test_a_buy_back_with_derive_s_margin_unread_still_goes(self):
+        world = MarginWorld(subs=[staging_sub(headroom=None)], down=True)
+        part = [a if a != "0.13" else "0.05" for a in BUY_BACK]
+        code, out, err = self.run_cli(world, *part)
+        self.assertEqual(code, 0, err)
+        self.assertTrue(out["margin"]["unknown"])
+        self.assertNotIn("Moves first", rows_of(world.card()))
+        world.sign()
+        code, out, err = self.run_cli(world, *part)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(world.calls("private/order")), 1)
+
+    def test_a_second_put_at_19_percent_opens_where_derive_s_headroom_covers_it(self):
+        world = MarginWorld(subs=[staging_sub()], per=60)
+        args = ["open", "--instrument", "ETH-20261225-1150-P", "--size", "0.1", "--min-premium", "0.5",
+                "--max-collateral", "22", "--collateral-pct", "19", "--idempotency-key", "k:second:open"]
+        code, out, err = self.run_cli(world, *args)
+        self.assertEqual(code, 0, err)
+        rows = rows_of(world.card())
+        self.assertEqual(rows["Collateral"], "$21.85 USDC posted, 19% of $115.00; Derive may close it out")
+        self.assertNotIn("Moves first", rows)
+        self.assertEqual(out["margin"]["warnings"], [])
+        world.sign()
+        code, out, err = self.run_cli(world, *args)
+        self.assertEqual(code, 0, err)
+        self.assertEqual((out["collateral"], out["collateral_pct"]), ("$21.85 USDC", 19))
+        self.assertEqual(world.calls("private/transfer_spot"), [])
+
+    def test_free_under_full_cover_is_derive_s_headroom_when_read(self):
+        view = derive.subaccount_view(staging_sub())
+        self.assertEqual(view["free_usd"], 75.2)
+        self.assertEqual(derive.subaccount_view(staging_sub(headroom=None))["free_usd"], -58.42)
+        full = derive.subaccount_view(sub(7, 1, 1000, positions=[{"instrument_name": PUT, "amount": "-0.1"}]))
+        self.assertEqual(full["free_usd"], 700)
+        self.assertEqual(derive.subaccount_view({**sub(7, 1, 1000, positions=[{"instrument_name": PUT,
+                                                                             "amount": "-0.1"}]),
+                                                 "initial_margin": "950"})["free_usd"], 700)
+
+    def test_where_derive_could_start_closing_puts(self):
+        puts = [{"type": "P", "underlying": "ETH", "strike": 1200, "size": -0.13},
+                {"type": "P", "underlying": "ETH", "strike": 1150, "size": -0.1}]
+        self.assertAlmostEqual(derive.closing_price(puts, 23.0, "ETH"), 1078.26, places=2)
+        self.assertIsNone(derive.closing_price(puts, 300.0, "ETH"))
+        self.assertIsNone(derive.closing_price(puts, 23.0, "BTC"))
+
+
+STAGING_PUT = "ETH-20261225-1200-P"
+BUY_BACK = ["close", "--instrument", STAGING_PUT, "--size", "0.13", "--max-cost", "5", "--idempotency-key",
+            "k:staging:close"]
+
+
+def staging_sub(headroom="75.20"):
+    """Duty 65537c5d's Derive account on staging: 97.58 USDC, one put 0.13 ETH $1,200 sold at 40%."""
+    put = {"instrument_name": STAGING_PUT, "amount": "-0.13", "average_price": "14", "mark_price": "14"}
+    out = sub(7, 1, "97.58", positions=[put])
+    if headroom is not None:
+        out["initial_margin"] = headroom
+    return out
 
 
 if __name__ == "__main__":

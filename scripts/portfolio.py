@@ -150,7 +150,22 @@ def _money(n):
     return "$" + account.usd2(n) if n is not None else None
 
 
-def _position(p, sub_id):
+def posted_of(sub):
+    """What each sold put in a subaccount has posted, from Derive's own figures: where its USDC (less what
+    resting orders hold back) is short of every put's strike x size, that USDC shared by strike x size;
+    nothing where it covers them all or is unread."""
+    puts = [p for p in sub.get("positions") or [] if p.get("type") == "P" and p["size"] < 0]
+    full = sum(float(p["strike"]) * -p["size"] for p in puts)
+    usdc = sub.get("usdc")
+    if not puts or usdc is None:
+        return {}
+    cash = max(float(usdc) - float(sub.get("reservedForOrdersUsd") or 0), 0.0)
+    if cash + 1e-6 >= full:
+        return {}
+    return {p["instrument"]: int(cash * float(p["strike"]) * -p["size"] / full * 100) / 100 for p in puts}
+
+
+def _position(p, sub_id, posted=None):
     held = p["size"]
     units = abs(held)
     unit = str(p["underlying"])
@@ -162,9 +177,13 @@ def _position(p, sub_id):
     if sold:
         details.append(("Premium received", _with(_money(p["costUsd"]), per(p["entryPricePerUnitUsd"]))))
         details.append(("Buy back now", _with(_money(p["valueUsd"]), per(p["markPerUnitUsd"]))))
-        if kind == "put":
+        full = float(p["strike"]) * units
+        if kind == "put" and posted is not None and full > 0:
+            details.append(("Collateral posted", "%s (%d%% of %s)" % (
+                _money(posted), round(posted / full * 100), account.dollars(full))))
+        elif kind == "put":
             details.append(("Full collateral needed", "%s (%s × %s)" % (
-                _money(float(p["strike"]) * units), account.dollars(p["strike"]), account.js_str(units))))
+                _money(full), account.dollars(p["strike"]), account.js_str(units))))
     else:
         details.append(("Paid", _with(_money(p["costUsd"]), per(p["entryPricePerUnitUsd"]))))
         details.append(("Worth now", _with(_money(p["valueUsd"]), per(p["markPerUnitUsd"]))))
@@ -197,7 +216,8 @@ def to_portfolio(wallet, view, as_of=None):
     """The account as `portfolio/v1`. `valueUsd` is Derive's own worth of every subaccount: its
     collateral plus its positions at mark, a sold option counted against it."""
     subs = view.get("accounts") or []
-    positions = [_position(p, a["subaccountId"]) for a in subs for p in a["positions"]]
+    positions = [_position(p, a["subaccountId"], posted_of(a).get(p["instrument"])) for a in subs
+                 for p in a["positions"]]
     orders = [_order(o) for o in view.get("openOrders") or []]
     worth = view.get("worthUsd")
     if worth is None:

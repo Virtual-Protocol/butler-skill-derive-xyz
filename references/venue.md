@@ -134,43 +134,55 @@ gtc` or `post-only` leaves an open or a buy resting at the owner's price
 (`references/rfq.md`) is used only when the owner asks; it often prices better for size,
 so a quote here is the worst case.
 
-- **open** (sell): refused before any card unless free USDC covers every open put plus
-  this one (at part collateral, each at that share, and Derive's margin, § Margin); priced
-  from the best bid. A bid that cannot meet the minimum net premium at
-  the fee ceiling is refused before any card, saying what the book pays against it.
-- **buy**: refused before any card unless free USDC across the owner's Derive accounts
-  covers `--max-cost`; priced from the best ask, never above (max cost - fee ceiling) /
-  size per contract. An ask past that is refused. After the fill, premium plus fee must be
-  within the max cost.
+- **No cash or collateral check of ours.** The skill never refuses an order on its own
+  free-USDC or collateral arithmetic: Derive decides, and a Derive rejection is reported with
+  Derive's reason. Where a trade leaves a subaccount under full cover (or posts part
+  collateral), the card's run answers `margin` (§ Margin): a warning to say, never a stop.
+- **open** (sell): priced from the best bid. A bid that cannot meet the minimum net premium
+  at the fee ceiling is refused before any card, saying what the book pays against it. The
+  USDC a put posts (`--max-collateral` caps it) is moved in first from the owner's other
+  accounts, as much as they hold free.
+- **buy**: priced from the best ask, never above (max cost - fee ceiling) / size per
+  contract. An ask past that is refused. `--max-cost` is moved in first, as much as the
+  other accounts hold free. After the fill, premium plus fee must be within the max cost.
 - **market order** (`--order market`, the owner's choice in chat, never in a duty): Derive's
   `order_type: "market"`, reaching further past the book than an IOC limit; `limit_price`
   is its worst price. A price band that refuses the book's own price refuses the order.
 - **close**: never more than the account holds, always `reduce_only`, so the venue
   itself refuses to turn a close into a new position. With `--min-proceeds` it sells
   back a **bought** option, priced as a sale (no floor with `--order market`). With
-  `--max-cost` it buys back a **sold** note, priced as a buy; it may be paid
-  from free USDC plus, for a put, the USDC that put itself locks, never another note's
-  collateral. The bound must match the position, or nothing is done.
+  `--max-cost` it buys back a **sold** note, priced as a buy, with no check of ours beyond
+  that ceiling: closing a short reduces risk, and Derive decides. The bound must match the
+  position, or nothing is done.
 - A price outside Derive's own band for the option is refused before any card.
-- Run 2 checks again before sending: a position or free USDC that changed since the card
-  trades nothing, and says so (exit 2). A fill outside the approved bound, or an order
+- Run 2 checks again before sending: a position that changed since the card trades nothing,
+  and says so (exit 2); a funding move that would pass the approved "Moves first" does too. A fill outside the approved bound, or an order
   whose outcome is unknown, is exit 3: never re-run; read the account.
 
 ## Margin
 
 Derive is a **margin venue**: it would carry a put on a fraction of its strike. Full
-collateral is the default - the helper sizes to what the collateral fully covers, and
-`derive.py` refuses an open that free USDC does not cover for every open put plus the new
-one. **Part collateral** (`--collateral-pct N`, 1 to 99) is the owner's choice after the
-warning (`selling.md` § Part collateral):
+collateral is the default - the helper sizes to what the collateral fully covers. **Part
+collateral** (`--collateral-pct N`, 1 to 99) is the owner's choice after the warning
+(`selling.md` § Part collateral). Derive decides on every order; nothing below refuses one:
 
-- The floor is Derive's own: the USDC posted must be at least Derive's initial margin for
-  that put x 1.5 (`MARGIN_BUFFER`, `quote.py`), read from `public/get_margin`. There is no
-  formula of ours behind it: margin unread, anything under 100 is refused.
-- Before the card (and again before the order goes, in run 2), `derive.py` asks Derive for
-  the whole subaccount the put lands in - its USDC once funded plus this sale's premium, every
-  position it holds, and the new short - and refuses unless the headroom after it is at least
-  0.5 x its whole initial margin. Unread: exit 1; too thin: exit 2; nothing is filed.
+- Before the card (and again before the order goes, in run 2), when the subaccount the trade
+  lands in would be under full cover after it, or the put posts part collateral, `derive.py`
+  asks Derive (`public/get_margin`) for that whole subaccount after the trade - its USDC once
+  funded (plus a sale's premium, less a buy-back's `--max-cost`, less a withdrawal), every
+  position it holds, and the change - and answers `margin`: `initial_margin_usd`,
+  `maintenance_margin_usd`, `usdc`, `usage_pct` (initial margin over that USDC),
+  `closes_below_usd` (about where Derive could start closing positions: the price at which its
+  sold puts, at least strike less price each, would use up the maintenance headroom),
+  `warnings` and `text`. Say `text` as written. Unread, `margin` is `{unknown: true, text}`:
+  the order still goes.
+- `warnings` name: over Derive's maintenance margin (it may close positions out at a loss);
+  over its initial margin (it may reject the order); headroom under our suggested cushion
+  (0.5 x the initial margin); a part-collateral put posting under our suggested buffer
+  (`MARGIN_BUFFER`, 1.5 x Derive's initial margin for the put alone). Suggestions, not stops.
+- Free USDC (`free_usd`, `freeForNewPutsUsd`) under full cover is Derive's own initial-margin
+  headroom when `private/get_subaccount` gives it, never strike x size of puts that posted
+  less; it only sizes what funding moves out of an account.
 - Part collateral is an immediate order or an RFQ only, a put only: no resting or market
   order (its margin is checked against the book now), no call.
 - How `public/get_margin` answers (live 2026-12-11, keyless, `margin_type: "SM"`): each

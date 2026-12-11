@@ -162,13 +162,17 @@ Then quote with `--collateral-pct N`. `collateral` gains `pct` and `full_usd`; `
 Derive's `initial_usd` and `maintenance_usd`, `min_collateral_usd` / `min_collateral_pct`
 (Derive's initial margin x `buffer`, 1.5) and `wipeout_price` (where the loss eats the posted
 USDC and the premium); `bad_case.over_collateral_usd` is how much of the 25%-fall loss is past
-what was posted. Under the floor, or Derive's margin unread, `reasons` refuses it: nothing
-waives it; say the floor's figures and that 100% always works. No order manager, no resting
-or market order. `minimum --collateral-pct N` gives the least to post at that share.
+what was posted. Under that suggested floor, or with Derive's margin unread, the quote only
+warns (`warnings`): say it, and that 100% always works; the choice stays theirs and Derive
+decides on the order. No order manager, no resting or market order. `minimum
+--collateral-pct N` gives the least we suggest posting at that share.
 
-File with `--collateral-pct <collateral.pct>` (SKILL.md step 5). Run 1 checks the whole
-subaccount against Derive's margin and answers `disclosure`: say it as written before they
-approve; the card's Collateral row reads "posted, N% of $X; Derive may close it out".
+File with `--collateral-pct <collateral.pct>` (SKILL.md step 5). Run 1 answers `disclosure`
+and `margin` (Derive's margin for the whole subaccount after the sale, `venue.md` § Margin):
+say both as written before they approve; neither stops the order. The card's Collateral row
+reads "posted, N% of $X; Derive may close it out". On the position card a put under full
+cover reads "Collateral posted $P (N% of $X)": the USDC Derive holds in that subaccount, shared
+across its puts by strike x size.
 `account --collateral-pct N` reads their puts at that share, with `marginHeadroomUsd`,
 `maintenanceHeadroomUsd` and `underLiquidation`.
 
