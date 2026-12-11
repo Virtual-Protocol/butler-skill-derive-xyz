@@ -125,6 +125,7 @@ def quote(*args):
 
 ACCOUNT = {}  # the last account read: locked collateral comes back when a put settles
 READ = {}  # this run's account read, shared by the program and the rule
+KEY_WAIT_TRIES, KEY_WAIT_SECONDS = 8, 30
 
 
 def read_account():
@@ -212,11 +213,22 @@ def move_in(free):
             "--token-out", "usdc", "--chain-out", str(plan["chain_out"])]
     if plan.get("recipient"):
         argv += ["--recipient", plan["recipient"]]
-    bevo.run(argv + ["--slippage", plan["slippage"], "--idempotency-key", key, "--json"], timeout=170)
+    sent = bevo.run(argv + ["--slippage", plan["slippage"], "--idempotency-key", key, "--json"], timeout=170)
     S["deposits"], S["deposit_at"], S["free_before"] = n + 1, time.time(), free
     S["deposited"] = S.get("deposited", 0) + amount  # what a loss is counted from
     bevo.status("moving", amount=amount, venue=WHERE)
+    if sent.exit_code == 0 and not ACCOUNT.get("exists"):
+        key_on_landing()
     return True
+
+
+def key_on_landing():
+    for _ in range(KEY_WAIT_TRIES):
+        time.sleep(KEY_WAIT_SECONDS)
+        READ.pop("account", None)
+        account = read_account()
+        if account and account.get("exists"):
+            return
 
 
 def short(free, met, seen):

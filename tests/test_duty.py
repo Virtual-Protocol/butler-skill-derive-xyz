@@ -519,6 +519,8 @@ def run(world, ticks, rule=None, keep=False, **settings):
     def account_py(args):
         """derive.py account: its account, as the venue answers it."""
         world.setdefault("reads", []).append(args)
+        if world.get("on_read"):
+            world["on_read"](world)
         if world.get("login_needed"):
             return {"venue": "derive", "action": "setup"}
         return {"venue": "derive", "available": True, "account": {
@@ -688,6 +690,16 @@ class OwnWallet(unittest.TestCase):
         run(filled, 3)
         self.assertGreater(filled["state"]["traded_at"], 0)
 
+
+    def test_its_trading_key_is_set_up_in_the_run_that_deposits(self):
+        def opens(w):
+            if w["cash"] == 0 and w["free"] is None and len(w["reads"]) >= 3:
+                w["free"], w["login_needed"] = 0.0, True
+        world = {"free": None, "cash": 1020, "px": 1800, "met": lambda w: False, "on_read": opens}
+        _, statuses, commands = run(world, 1)
+        self.assertEqual(kinds(commands), ["deposit"])
+        self.assertEqual(world.get("logins"), [True])
+        self.assertIn("moving", statuses)
 
     def test_never_deposits_in_the_run_that_trades(self):
         world = {"free": None, "cash": 1020, "px": 1480, "fates": ["executed"], "met": lambda w: True}
