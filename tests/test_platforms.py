@@ -1155,12 +1155,11 @@ class Moves(unittest.TestCase):
         self.assertEqual(rec["wallet"], {"balance": 10.3, "at": self.NOW})
         self.assertLessEqual(rec["wallet"]["at"], rec["at"])
 
-    def test_begin_without_a_balance_reading_records_no_baseline(self):
+    def test_begin_without_a_balance_reading_starts_nothing(self):
         self.balance_down = True
-        with self.patched():
+        with self.patched(), self.assertRaisesRegex(rail.Unreadable, "nothing was withdrawn"):
             transit.begin(WALLET, 25.0, 1.0, now=lambda: self.NOW)
-        [rec] = transit._read()["records"][WALLET.lower()]
-        self.assertNotIn("wallet", rec)
+        self.assertEqual(transit._read()["records"].get(WALLET.lower(), []), [])
 
     def test_the_baseline_is_the_first_reading_even_once_a_later_one_holds_the_landed_money(self):
         self.withdrawal()

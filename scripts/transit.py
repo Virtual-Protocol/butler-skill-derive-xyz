@@ -162,10 +162,13 @@ def begin(wallet, amount_usd, max_fee_usd, now=time.time):
         balance = round(wallet_usdc(wallet, now() + RECORD_BLOCK_SEC, now), 6)
     except (Failed, rail.Refused, rail.Unreadable, ValueError, TypeError):
         balance = None
+    if balance is None:
+        # Without its baseline the landed money would count twice; the same key tries again.
+        raise rail.Unreadable("the wallet's USDC on Ethereum could not be read before the withdrawal, so nothing "
+                              "was withdrawn; run the same command again")
     rec = {"id": uuid.uuid4().hex, "amountUsd": float(amount_usd), "maxFeeUsd": float(max_fee_usd),
            "at": int(now()), "operationId": None, "block": block, "scanned": None}
-    if balance is not None:
-        rec["wallet"] = {"balance": balance, "at": min(read_at, rec["at"])}
+    rec["wallet"] = {"balance": balance, "at": min(read_at, rec["at"])}
     try:
         _update(lambda d: d["records"].setdefault(wallet.lower(), []).append(rec))
     except OSError as exc:

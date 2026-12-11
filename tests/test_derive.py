@@ -932,6 +932,27 @@ class Withdraw(Harness):
         self.assertTrue(again["already_done"])
         self.assertEqual(len(world.calls("private/withdraw")), 1)
 
+    def test_no_withdrawal_is_sent_without_the_wallets_balance_before_it_and_the_same_key_tries_again(self):
+        world = World(subs=[sub(7, 1, 30)])
+        args = ["withdraw", "--all", "--idempotency-key", "k:all"]
+        self.run_cli(world, *args)
+        world.sign(world.card("sign-message"))
+        world.sign(world.card("sign-typed-data"))
+
+        def down(*a, **k):
+            raise venue.Unreadable("could not reach ethereum-rpc.publicnode.com")
+        with mock.patch.object(derive.transit, "_chain", down):
+            code, _, err = self.run_cli(world, *args)
+        self.assertEqual(code, 1)
+        self.assertIn("could not be read before the withdrawal", err)
+        self.assertEqual(world.calls("private/withdraw"), [])
+        self.assertEqual(derive.transit._read()["records"], {})
+        code, out, err = self.run_cli(world, *args)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(world.calls("private/withdraw")), 1)
+        [rec] = derive.transit._read()["records"][OWNER.lower()]
+        self.assertIn("wallet", rec)
+
     def test_a_withdrawal_signed_by_another_wallet_or_over_the_free_usdc_is_refused(self):
         world = World(subs=[sub(7, 1, 10)])
         code, _, err = self.run_cli(world, "withdraw", "--amount", "25", "--idempotency-key", "k:w2")
