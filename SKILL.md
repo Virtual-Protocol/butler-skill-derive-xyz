@@ -1,7 +1,7 @@
 ---
 name: derive-xyz
 description: Options on Derive (derive.xyz), only when the owner names Derive - sell a put for income, buy a call or put, close early, deposit, check, withdraw. No venue named is not this.
-version: 0.2.0
+version: 0.2.1
 metadata: {"butler":{"moneyMoving":true,"keywords":["derive","derive.xyz","derive options","options on derive","sell a put on derive","buy a call on derive","buy a put on derive","my derive account","my derive positions","derive balance","free usdc on derive","deposit to derive","deposit into derive","withdraw from derive","close my derive option","buy back my derive put","sell my derive call back","derive limit order","cancel my derive order","derive rfq","put income on derive","weekly puts on derive","what does derive list","steady income on derive","auto-roll on derive","sell a put every week on derive","derive order manager"],"requires":{"bins":["python3","node","bevo-read","bevo-wallet","acp"]},"venue":{"id":"derive-xyz","precheck":["python3","scripts/venue.py","precheck"],"withdraw":["python3","scripts/venue.py","withdraw"]},"portfolio":{"script":"scripts/portfolio.py","site":"https://www.derive.xyz","name":"Derive","chains":["evm"],"icon":"assets/icon.png"},"templates":["derive-put-delivery","derive-order-manager"],"copy":{"schema":1,"markets":["options"],"entry":"scripts/derive.py","setup":["python3","scripts/derive.py","copy-setup"],"copy":["python3","scripts/derive.py","copy"],"watch":["python3","scripts/derive.py","copy-watch"],"grant":["python3","scripts/derive.py","copy-grant"],"hosts":["api.derive.xyz"],"minDepositUsd":11,"signalExpirySec":120}}}
 ---
 

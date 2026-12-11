@@ -7,7 +7,7 @@ withdraw), and duties that trade options by themselves. This README is for the p
 maintaining the repo. A butler receives `SKILL.md`, `references/**/*.md`,
 `scripts/**/*.py` and `scripts/**/*.mjs`.
 
-- **Version:** 0.2.0 (`SKILL.md`). What changed in each release: `CHANGELOG.md`.
+- **Version:** 0.2.1 (`SKILL.md`). What changed in each release: `CHANGELOG.md`.
 - **Registry name:** `derive-xyz`. Not listed in the hub's `skills.json` yet.
 - **Split from** `options-trading` 2.19.0, which served Derive, Paradex and Rysk from one
   skill. Paradex and Rysk become `paradex-trade` and `rysk-finance`. This skill fires only

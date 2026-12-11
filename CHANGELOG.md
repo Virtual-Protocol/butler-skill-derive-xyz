@@ -1,14 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.2.1
 
 - **Copy trading** (`metadata.butler.copy`, `references/duty.md` § Copy trading): another owner's copy
   duty can follow a duty that trades options here. Minimum $11, Derive's own minimum deposit.
   - `copy-setup` funds the copy and sets up its trading key, resumable under its key; `--usd N` moves at
     most $N in all. It is ready once $10 shows on Derive and nothing more can be deposited.
   - `copy` sizes one copied action on the copy's whole cash and places it once, labelled with the
-    action's key and signed by the trading key alone. Opens are held to 5% off the leader and the mark,
-    closes to the teardown's fair-close edge.
+    action's key and signed by the trading key alone. Opens are held to 5% off the leader and to the
+    teardown's fair-close edge (10% off the mark, or $1 for the whole order if that is more), closes to
+    that edge.
   - `copy-watch` reads, for the platform's verifier, what a wallet holds and did: equity, positions,
     deposits and withdrawals (`withdrawnUsd` net of Derive's fee), and each fill with its mark, fee and
     price verdict. `copy-grant` makes the read-only key it reads with. That key never sees Butler's

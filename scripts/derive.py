@@ -1403,7 +1403,7 @@ def direct_trade(trader, args, intent, parts, state):
 COPY_SCHEMA = 1
 COPY_VENUE = "derive-xyz"
 COPY_MARKET = "options"
-#: How far a copy's price may stray from the leader's fill, and from Derive's mark.
+#: How far a copy's price may stray from the leader's fill.
 COPY_BAND = 0.05
 #: A fill this much worse than Derive's mark, and by more than OFF_MARK_MIN_USD, is off the mark: a
 #: leader's open is not copied, and a copy's difference is booked as taken out (the server only reads
@@ -1911,14 +1911,7 @@ def copy_order(action, trader, key):
         return None, "price_unknown"
     step, least = num(inst.get("amount_step")), num(inst.get("minimum_amount"))
     sell = (verb == "open" and side == "short") or (verb == "close" and side == "long")
-    if verb == "open":
-        # Held to the leader's price and to Derive's mark, each 5% off, whichever guards the copy more:
-        # a leader who crossed a wide spread is still followed, never at more than the mark allows.
-        lead = leader_price * (1 - COPY_BAND) if sell else leader_price * (1 + COPY_BAND)
-        near = mark * (1 - COPY_BAND) if sell else mark * (1 + COPY_BAND)
-        bound = max(lead, near) if sell else min(lead, near)
-    else:
-        bound = None  # held to the market now, once the size is known
+    import venue
     account = read_account(trader)
     free = account["free_usd"] if account["exists"] else 0.0
     ns = argparse.Namespace(instrument=name, order="ioc", idempotency_key=key + ":trade", direct=True,
@@ -1939,7 +1932,6 @@ def copy_order(action, trader, key):
         ceiling = fee_ceiling_usd(inst, index, mark, n)
         # The teardown's fair-close edge, wherever the leader filled, and never under a tick off the mark: a
         # close skipped because a cheap option's bound rounds to no price leaves the copy holding.
-        import venue
         tick = num(inst.get("tick_size"))
         bound = max(tick, min(venue.fair_edge(n, mark), mark - tick)) if sell \
             else max(venue.fair_edge(-n, mark), mark + tick)
@@ -1957,17 +1949,25 @@ def copy_order(action, trader, key):
             return None, "opposite_held"  # it would net as a close nobody asked for
         book = action.get("book") if isinstance(action.get("book"), dict) else {}
         fixed = fee_ceiling_usd(inst, index, mark, 0)
-        per_unit = parts["strike"] if sell else bound * (1 + rate) + fee_ceiling_usd(inst, index, mark, 1) - fixed
 
-        def contracts(cash):
+        def contracts(cash, price):
+            per_unit = parts["strike"] if sell else price * (1 + rate) + fee_ceiling_usd(inst, index, mark, 1) - fixed
             return floor_to_step(max(0.0, cash - (0 if sell else fixed)) / per_unit, step)
 
         # The share is of the copy's whole cash: Derive's free USDC plus `book.cashUsd`, the server's
         # count of the copy wallet and its other skills' free cash. Only what is at Derive can be
         # spent, fees included.
         spend = fraction * (max(0.0, num(book.get("cashUsd"))) + free)
-        n = contracts(min(spend, free))
-        wanted = contracts(spend)
+        # Held to 5% off the leader's price and to the teardown's fair-close edge off Derive's mark,
+        # whichever guards the copy more: a leader who crossed a wide spread is still followed, and a
+        # cheap option, whose spread is often wider than 5%, still fills. The edge's dollars are for the
+        # whole order, so it is taken at the most contracts this could be, the ones the mark would buy.
+        lead = leader_price * (1 - COPY_BAND) if sell else leader_price * (1 + COPY_BAND)
+        most = contracts(min(spend, free), min(lead, mark))
+        edge = venue.fair_edge(most if sell else -most, mark) if most > 0 else mark
+        bound = max(lead, edge) if sell else min(lead, edge)
+        n = contracts(min(spend, free), bound)
+        wanted = contracts(spend, bound)
         if n + 1e-9 < least:
             return None, "venue_cash_short" if wanted + 1e-9 >= least else "below_minimum"
         ceiling = fee_ceiling_usd(inst, index, mark, n)

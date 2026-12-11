@@ -490,8 +490,9 @@ JSON line with `ok`.
   leader's price less 5%.
 - **Bought option:** contracts = what spend buys at the leader's price plus 5%, Derive's fee
   included, down to the step.
-- **An open's price** is held to 5% off the leader's and to 5% off Derive's mark, whichever is
-  better for the copy: a buy pays at most the lower of the two, a sale takes at least the higher.
+- **An open's price** is held to 5% off the leader's and to 10% off Derive's mark or $1 for the whole
+  order if that is more (the teardown's fair-close edge), whichever is better for the copy: a buy pays
+  at most the lower of the two, a sale takes at least the higher.
   What the book does not take at that price is not filled. An open against the side the copy
   already holds in that option is skipped (`opposite_held`).
 - **Close:** `positionFraction` of what the copy holds in that option on the same side (all
