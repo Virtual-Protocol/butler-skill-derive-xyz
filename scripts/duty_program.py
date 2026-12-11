@@ -130,6 +130,7 @@ def quote(*args):
 ACCOUNT = {}  # the last account read: locked collateral comes back when a put settles
 READ = {}  # this run's account read, shared by the program and the rule
 KEY_WAIT_TRIES, KEY_WAIT_SECONDS = 8, 30
+BRIDGE_TRIES, BRIDGE_SECONDS = 9, 10
 
 
 def read_account():
@@ -195,6 +196,11 @@ def deposit(amount, key):
     if args is None:
         return "unclear", "its wallet is unread"
     code, answer, why = script(DERIVE_PY, *args)
+    for _ in range(BRIDGE_TRIES):  # seconds away, so not left to the next run; "waiting" is the owner's card
+        if code != 0 or answer.get("stage") != "bridging":
+            break
+        time.sleep(BRIDGE_SECONDS)
+        code, answer, why = script(DERIVE_PY, *args)
     if code == 2:
         return "refused", why or answer.get("card_line") or "it could not work out where to deposit"
     if code != 0:

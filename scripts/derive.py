@@ -1429,10 +1429,10 @@ COPY_EXIT_HOLD_SEC = 600
 #: Below this a withdrawal is not worth Derive's fee of up to $1.
 COPY_DUST_USD = 1.0
 COPY_RUNS, COPY_RUN_WAIT_SEC = 4, 2
-#: How long one copy-setup run waits for a sent deposit to show on Derive, reading it every
-#: COPY_LANDING_POLL_SEC. The copy program kills a skill command at 600 s, and a read can take its own
-#: time on top.
-COPY_LANDING_WAIT_SEC = 150
+#: How long one copy-setup run follows its deposit, from the bridge until Derive shows the cash, looking
+#: every COPY_LANDING_POLL_SEC. The copy program kills a skill command at 600 s, and a read can take its
+#: own time on top.
+COPY_LANDING_WAIT_SEC = 240
 COPY_LANDING_POLL_SEC = 10
 #: What copy-setup's `stages` may name, each the time it was first reached.
 COPY_STAGES = ("cash", "bridge", "bridged", "sent", "credited", "key", "ready")
@@ -1712,9 +1712,10 @@ def copy_setup(args):
     keeps the budget of its first run: a rerun with another `--usd`, or none, still runs with that one
     (said on stderr), so a key never moves more than it was first allowed.
 
-    Once a deposit is sent, the run reads Derive again every COPY_LANDING_POLL_SEC until it shows the
-    cash, then sets the key up and answers ready, for at most COPY_LANDING_WAIT_SEC. Each read is a
-    whole rerun under the same key, so it files nothing a rerun would not."""
+    Once a deposit is filed, the run goes on every COPY_LANDING_POLL_SEC until its bridge has landed, the
+    send to Derive has gone and Derive shows the cash, then sets the key up and answers ready, for at
+    most COPY_LANDING_WAIT_SEC. Each pass is a whole rerun under the same key, so it files nothing a
+    rerun would not."""
     wallet = copy_wallet()
     key = args.idempotency_key
     budget = budget_of(getattr(args, "usd", None))
@@ -1733,7 +1734,7 @@ def copy_setup(args):
 
 
 def setup_once(wallet, key, budget=None):
-    """One pass of copy_setup: (its answer, whether a sent deposit is still landing)."""
+    """One pass of copy_setup: (its answer, whether a deposit is still on its way)."""
     link = CopyState("wallet", wallet.lower())
     if link.data.get("setup") != key:
         link.data["setup"] = key
@@ -1824,7 +1825,7 @@ def setup_once(wallet, key, budget=None):
                          "account": account["exists"]}
             stage(st, "sent")
         st.save()
-        return setting_up, s.get("pending") is None
+        return setting_up, True
 
     if s.get("pending"):
         return deposit(s["pending"]["amount"], s["pending"]["key"])

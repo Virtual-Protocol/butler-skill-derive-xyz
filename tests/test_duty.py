@@ -735,6 +735,20 @@ class CopyTrading(unittest.TestCase):
 
 
 class TwoStepDeposit(unittest.TestCase):
+    #: Runs of `deposit` one check makes while its bridge is landing.
+    ONE_CHECK = 10
+
+    def test_one_check_takes_a_deposit_through_its_bridge_and_a_slow_one_goes_on_at_the_next(self):
+        for bridge_runs, checks in ((3, 1), (self.ONE_CHECK, 2)):
+            world = {"free": None, "cash": 1020, "px": 1480, "met": lambda w: False, "bridge_runs": bridge_runs}
+            run(world, 1)
+            self.assertEqual("deposit_pending" in world["state"], checks == 2)
+            if checks == 2:
+                run(world, 1, keep=True)
+            self.assertEqual(world["deposit_keys"], ["deposit:svc:0"] * (bridge_runs + 1))
+            self.assertNotIn("deposit_pending", world["state"])
+            self.assertEqual(len(world["deposited"]), 1)
+
     def test_the_same_key_is_run_until_the_bridge_has_landed_then_trades(self):
         world = {"free": None, "cash": 0, "px": 1480, "fates": ["executed"], "met": lambda w: True,
                  "bridge_runs": 2, "script": {1: {"cash": 1020}}}
@@ -753,7 +767,8 @@ class TwoStepDeposit(unittest.TestCase):
                 w["sent_reads"] = w.get("sent_reads", 0) + 1
                 if w["sent_reads"] >= 3:
                     w["free"], w["login_needed"] = 0.0, True
-        world = {"free": None, "cash": 1020, "px": 1800, "met": lambda w: False, "on_read": opens, "bridge_runs": 1}
+        world = {"free": None, "cash": 1020, "px": 1800, "met": lambda w: False, "on_read": opens,
+                 "bridge_runs": self.ONE_CHECK}
         run(world, 1)
         self.assertEqual((world.get("logins"), world["state"]["deposit_pending"]["key"]), (None, "deposit:svc:0"))
         run(world, 1, keep=True)
@@ -762,17 +777,17 @@ class TwoStepDeposit(unittest.TestCase):
     def test_an_unclear_run_keeps_the_same_key_until_it_is_sent(self):
         for code in (1, 3):
             world = {"free": None, "cash": 0, "px": 1480, "fates": ["executed"], "met": lambda w: True,
-                     "bridge_runs": 1, "deposit_codes": [], "script": {1: {"cash": 1020}, 2: {"deposit_codes": [code]}}}
+                     "bridge_runs": self.ONE_CHECK, "deposit_codes": [], "script": {1: {"cash": 1020}, 2: {"deposit_codes": [code]}}}
             notes, _, commands = run(world, 10)
-            self.assertEqual(world["deposit_keys"], ["deposit:svc:0"] * 3, code)
+            self.assertEqual(world["deposit_keys"], ["deposit:svc:0"] * (self.ONE_CHECK + 2), code)
             self.assertEqual(kinds(commands), ["deposit", "open"], code)
             self.assertEqual(world["state"]["deposited"], 1020, code)
 
     def test_a_refused_step_drops_it_and_takes_it_off_what_was_deposited(self):
         world = {"free": None, "cash": 0, "px": 1480, "fates": [], "met": lambda w: False,
-                 "bridge_runs": 1, "deposit_codes": [], "script": {1: {"cash": 1020}, 2: {"deposit_codes": [2]}}}
+                 "bridge_runs": self.ONE_CHECK, "deposit_codes": [], "script": {1: {"cash": 1020}, 2: {"deposit_codes": [2]}}}
         notes, _, _ = run(world, 3)
-        self.assertEqual(world["deposit_keys"], ["deposit:svc:0"] * 2)
+        self.assertEqual(world["deposit_keys"], ["deposit:svc:0"] * (self.ONE_CHECK + 1))
         self.assertNotIn("deposit_pending", world["state"])
         self.assertEqual(world["state"]["deposited"], 0)
         self.assertEqual(count(notes, "did not go to Derive yet: the route lands short"), 1)
