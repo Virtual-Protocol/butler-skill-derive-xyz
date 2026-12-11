@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+
+- **Copy trading** (`metadata.butler.copy`, `references/duty.md` § Copy trading): another owner's copy
+  duty can follow a duty that trades options here. Minimum $11, Derive's own minimum deposit.
+  - `copy-setup` funds the copy and sets up its trading key, resumable under its key; `--usd N` moves at
+    most $N in all. It is ready once $10 shows on Derive and nothing more can be deposited.
+  - `copy` sizes one copied action on the copy's whole cash and places it once, labelled with the
+    action's key and signed by the trading key alone. Opens are held to 5% off the leader and the mark,
+    closes to the teardown's fair-close edge.
+  - `copy-watch` reads, for the platform's verifier, what a wallet holds and did: equity, positions,
+    deposits and withdrawals (`withdrawnUsd` net of Derive's fee), and each fill with its mark, fee and
+    price verdict. `copy-grant` makes the read-only key it reads with. That key never sees Butler's
+    vault, which the verifier has none of; `scripts/verifier_key.py` signs with it there and nowhere else.
+  - A filled trade in a leader's duty rings the doorbell, and the duty is said ready once it can trade.
+- **One exit for a copy's Stop.** `venue.py withdraw` takes `--idempotency-key`: the same steps and
+  fair-close rule, each close labelled with the key, nothing sent twice under it, and the answer adds
+  `ok`, `empty`, `withdrawalSent` and `holdUntil`. A copy's free cash does not wait behind an option that
+  cannot be closed now; while a close is only unfinished it does, so the usual exit pays one fee. A
+  deposit Derive still lists, or one setup sent, is never read as empty. `copy-exit` runs the same code.
+  Without the option a teardown is unchanged.
+- **A duty's own wallet deposits in two hands-free steps:** a bridge of its USDC to itself on Ethereum,
+  then, run again under the same key once it has landed, a send to Derive's deposit address. A trade
+  with a recipient files a card for the owner, which a duty cannot wait on. `derive.py home` sends the
+  money back. In chat a deposit is one card, as before.
+- **A duty's code names no wallet.** derive.py finds the one bound to the duty (or filed under its
+  `WALLET_LABEL`); a duty with none may only read.
+- **Requests go through `HTTPS_PROXY` / `HTTP_PROXY`** when set.
+
 ## 0.2.0
 
 - **The close-out says what is left to do.** `closeOut` and `venue.py precheck` carry `steps`, in the order `withdraw --all` runs them: `cancel_orders` (count), `close_positions` (count; a kept option gives `price_too_far` or `no_counterparty` and `holdUntil`), `withdraw` (USD; `current` with `since` while a withdrawal is on its way). They are worked out from the current reading, so the two always agree, and a venue with nothing to do reports every step `skipped`.

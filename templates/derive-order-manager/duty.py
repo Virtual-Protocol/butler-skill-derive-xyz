@@ -5,11 +5,11 @@ duty starts at Derive's own mark instead and gives ground toward the book slowly
 over WORK_MINUTES, never past WORST_PRICE (the fill-now price the owner agreed to).
 
 It trades hands-free from the duty's own Butler wallet with the derive-xyz skill's
-`derive.py` (`--wallet`, `--auto-execute`): each order's approval is a card from that
-wallet, which signs it at once, so the owner approves once, the funding card, and no
+`derive.py`, which finds the wallet bound to this duty itself: each order's approval is a card
+from that wallet, which signs it at once, so the owner approves once, the funding card, and no
 card after that. Its trading key is set up the same way the first time its wallet has a
-Derive account. Whatever lands in that wallet it deposits on Derive first
-(`derive.py deposit --plan`, then its own `acp trade`).
+Derive account. Whatever lands in that wallet it deposits on Derive first with
+`derive.py deposit`, run again under the same key until the skill has moved it there.
 
 Every minute, the first of these that applies, and then the next while the minute lasts
 (a cancel, the makers and a new resting order fit in one):
@@ -49,7 +49,8 @@ It finishes with the receipt. What it bought or sold stays in its wallet's accou
 the skill's portfolio sync tells the owner of its expiry with every other option.
 
 Settings: INSTRUMENT, ACTION, SIZE, WORST_PRICE, FEE_USD, WORK_MINUTES, STEP_MINUTES,
-TAKE_SAVING, SIZE_STEP, MIN_SIZE, TICK_SIZE, MAKER_FEE_RATE, FILL_NOW_PRICE, STOP, DERIVE_SCRIPTS.
+TAKE_SAVING, SIZE_STEP, MIN_SIZE, TICK_SIZE, MAKER_FEE_RATE, FILL_NOW_PRICE, STOP, DERIVE_PY,
+DERIVE_SCRIPTS.
 """
 
 import bevo
@@ -300,8 +301,10 @@ CHAIN_SECONDS = 40
 MIN_DEPOSIT_USD = 11
 DEPOSIT_WAIT = 600
 UNFUNDED_AFTER = 1800
-#: The derive-xyz skill's scripts, given at filing: a duty's HOME is its run directory.
-SKILL = str(PARAMS.get("DERIVE_SCRIPTS") or "")
+#: The derive-xyz skill's derive.py, given at filing (a duty's HOME is its run directory): its
+#: full path, which is how a published duty is known to trade through the skill, or the scripts
+#: folder alone, as duties filed before DERIVE_PY have it.
+DERIVE_PY = str(PARAMS.get("DERIVE_PY") or os.path.join(str(PARAMS.get("DERIVE_SCRIPTS") or ""), "derive.py"))
 #: A command runs again at once while its card waits: its own wallet signs it hands-free, so
 #: the run that trades follows the one that filed it within seconds.
 RUNS = 4
@@ -403,7 +406,7 @@ def skill(command, *args, timeout=170):
     """One `derive.py` command: (exit code, its JSON answer or {}, what it said on stderr).
     The code is None when it did not finish."""
     try:
-        run = subprocess.run(["python3", os.path.join(SKILL, "derive.py"), command, *args],
+        run = subprocess.run(["python3", DERIVE_PY, command, *args],
                              capture_output=True, text=True, timeout=timeout, check=False)
     except (OSError, subprocess.SubprocessError) as exc:
         return None, {}, str(exc)
@@ -423,8 +426,7 @@ def derive(key, *argv):
     for attempt in range(RUNS):
         if attempt:
             time.sleep(3)
-        code, out, why = skill(*argv, "--wallet", S["wallet"], "--auto-execute",
-                               *(["--idempotency-key", key] if key else []))
+        code, out, why = skill(*argv, *(["--idempotency-key", key] if key else []))
         if code == 0 and not out.get("waiting_for"):
             return "done", out
         if code == 2:
@@ -475,7 +477,7 @@ def read_market():
 def read_account(again=True):
     """Its own wallet's Derive account, or None when it cannot be read. A wallet whose account
     exists needs its trading key to read it, set up here hands-free the first time."""
-    code, body, why = skill("account", "--full", "--wallet", S["wallet"], timeout=120)
+    code, body, why = skill("account", "--full", timeout=120)
     if body.get("action") == "setup" and again:
         fate, said = derive(None, "setup")
         if fate == "done":
@@ -645,11 +647,13 @@ def settle():
         say("%s: %s; the same command goes again next run" % (fly["op"], answer))
         return True
     if fly["op"] == "rest" and fate == "done":
+        report(answer)  # the part that filled at once, if any
         resting = answer.get("resting") if isinstance(answer.get("resting"), dict) else {}
         if resting.get("order_id"):
             S["rest_id"], S["rest_price"] = str(resting["order_id"]), fly["price"]
             S["last_rest_price"] = fly["price"]
     elif fly["op"] in ("rfq", "take") and fate == "done":
+        report(answer)
         size = float(answer.get("filled_size") or 0)
         if answer.get("premium_usd") is not None and size:
             S["taken_usd"] = float(S.get("taken_usd") or 0) + float(answer["premium_usd"])
@@ -726,17 +730,50 @@ def calm(market, now):
     return now >= float(S.get("calm_from") or 0)
 
 
-def deposit_plan(amount, key):
-    """Where its own wallet's USDC must land on Derive (`derive.py deposit --plan`): PRIME's own
-    deposit address once the wallet has it, else the address whose first deposit opens it, never
-    a second. The plan, or None when it could not be worked out."""
+def deposit(amount, key):
+    """Its own wallet's USDC onto Derive by `derive.py deposit`, which works out PRIME's address
+    (or the one whose first deposit opens it, never a second) and moves it there itself: first to
+    its own wallet on Ethereum, then, run again under the same key once that has landed, on to
+    Derive. "sent" once it is on its way to Derive, "bridging" while the first step lands,
+    "unclear" when the run gave no clear answer (it may have filed: the same key goes again,
+    never a new one), or "refused", said once, when nothing was filed."""
     code, found, why = skill("deposit", "--amount", ("%.2f" % amount).rstrip("0").rstrip("."),
-                             "--idempotency-key", key, "--plan", "--auto-execute", "--wallet", S["wallet"])
-    plan = found.get("plan")
-    if not isinstance(plan, dict) or not ADDRESS.match(str(plan.get("recipient") or "")):
-        say("could not work out its Derive deposit: %s" % (why or found.get("card_line") or code))
-        return None
-    return plan
+                             "--idempotency-key", key)
+    if code == 2:
+        say("could not deposit on Derive: %s" % (why or found.get("card_line") or code))
+        return "refused"
+    if code != 0:
+        say("its deposit's next step is unclear (%s); the same key goes again" % (why or code))
+        return "unclear"
+    return "bridging" if found.get("stage") in ("bridging", "waiting") else "sent"
+
+
+READY = []  # this run has told the Butler it can trade
+
+
+def ready():
+    """Once a run, once it is working: a copy of it follows only a duty that said so. An older SDK
+    has no `ready`, and then nothing is said."""
+    if READY:
+        return
+    READY.append(True)
+    tell = getattr(bevo, "ready", None)
+    if tell:
+        try:
+            tell()
+        except Exception as exc:  # noqa: BLE001 - never stops the duty
+            say("ready not said: %s" % exc)
+
+
+def report(answer):
+    """A fill's `copy` report to the Butler: a doorbell that has it read the venue now (copy-watch),
+    which is what copies of this duty follow, not this body. Skipped on an older SDK."""
+    post = getattr(bevo, "copy_report", None)
+    if post and isinstance(answer, dict) and isinstance(answer.get("copy"), dict):
+        try:
+            post(answer["copy"])
+        except Exception as exc:  # noqa: BLE001 - never stops the duty
+            say("copy report not sent: %s" % exc)
 
 
 def set_up(account, now):
@@ -747,6 +784,15 @@ def set_up(account, now):
     if free + 0.01 >= need_usd():
         start(account, now)
         return True
+    pending = S.get("deposit_pending")
+    if pending:
+        stage = deposit(pending["amount"], pending["key"])
+        if stage in ("sent", "refused"):
+            S.pop("deposit_pending", None)
+            S["deposit_at"] = now
+        if stage != "refused":
+            bevo.status("moving", amount=pending["amount"])
+            return False
     if now - float(S.get("deposit_at") or 0) >= DEPOSIT_WAIT:
         try:
             cash = bevo.balance().cash_usd
@@ -755,15 +801,11 @@ def set_up(account, now):
         amount = math.floor(cash * 100) / 100 if cash is not None else 0
         n = int(S.get("deposits") or 0)
         key = bevo.key("om", bevo.SERVICE_ID, ORDER_TAG, "deposit", n)
-        plan = deposit_plan(amount, key) if amount >= MIN_DEPOSIT_USD else None
-        if plan:
-            # Its own wallet's USDC to its own Derive account's address: hands-free, as its sends are.
-            subprocess.run(["acp", "trade", "--token-in", "usdc", "--chain-in", "8453", "--amount-in",
-                            plan["amount_in"], "--token-out", "usdc", "--chain-out", str(plan["chain_out"]),
-                            "--recipient", plan["recipient"], "--slippage", plan["slippage"],
-                            "--idempotency-key", key, "--json"],
-                           capture_output=True, text=True, timeout=170, check=False)
+        stage = deposit(amount, key) if amount >= MIN_DEPOSIT_USD else None
+        if stage and stage != "refused":
             S["deposits"], S["deposit_at"] = n + 1, now
+            if stage != "sent":
+                S["deposit_pending"] = {"key": key, "amount": amount}
             bevo.status("moving", amount=amount)
             return False
         if amount >= MIN_DEPOSIT_USD:
@@ -984,6 +1026,7 @@ def act():
         finish(account, stopped_at=datetime.datetime.fromtimestamp(now, datetime.timezone.utc).strftime("%H:%M UTC"))
     if "started" not in S and not set_up(account, now):
         return
+    ready()
     market = read_market()
     if market is None:
         if S.get("rest_id") and now - float(S.get("market_at") or now) > STALE_SECONDS:

@@ -33,6 +33,13 @@ second the moment the owner signs and tells them the outcome (rail.watch).
 A duty trading from its own Butler wallet adds `--wallet 0x... --auto-execute` to every
 command: that wallet's cards are signed hands-free, so run 2 follows run 1 at once.
 
+A copy duty (copy trading another duty's Derive trades) runs three commands of its own, only
+inside that duty and on its own wallet (references/duty.md § Copy trading):
+    python3 derive.py copy-setup --idempotency-key K [--usd N]     trading key and funding (at most $N), resumable
+    python3 derive.py copy --action '<json>' --idempotency-key K   one copied action, placed once
+    python3 derive.py copy-exit --idempotency-key K                venue.py withdraw --all under K, resumable
+Inside any other duty, a filled open, buy or close answers a `copy` report besides.
+
 A withdrawal is signed by the owner's own wallet (the key cannot withdraw): a Derive login
 card and the withdraw action card.
 
@@ -43,6 +50,7 @@ investigate (JSON on stdout when there is a fill, the reason on stderr).
 """
 
 import argparse
+import base64
 import calendar
 import contextlib
 import decimal
@@ -52,9 +60,12 @@ import math
 import os
 import re
 import secrets
+import shutil
+import subprocess
 import sys
 import threading
 import time
+import zlib
 
 # Nothing written beside the scripts: the platforms sync reads an install only while it is unchanged.
 sys.dont_write_bytecode = True
@@ -269,6 +280,12 @@ def throttled(exc):
     return exc.code == RATE_LIMITED or bool(re.search(r"HTTP 429|rate.?limit|too many", str(exc), re.I))
 
 
+class RateLimited(Unreadable):
+    """Derive asked to slow down: nothing is wrong with the account, and the read is tried again shortly."""
+    error_code = "rate_limited"
+    retry = True
+
+
 def rpc(method, params, headers=None):
     attempt = 0
     while True:
@@ -337,9 +354,26 @@ class Trader:
                 "signature_expiry_sec": int(typed["message"]["expiry"])}
 
 
+class VerifierReader(Trader):
+    """The account as the verifier's read-only key reads it: a key made and held outside the vault, which
+    signs only its own login (verifier_key.py) and never an action."""
+
+    def __init__(self, wallet, cred):
+        import verifier_key
+        key = int(cred["key"], 16)
+        self.wallet = rail.checksummed(wallet)
+        self.signer = verifier_key.address_of(key)
+        stamp = str(int(time.time() * 1000))
+        self.headers = rail.derive_headers(self.wallet, stamp, verifier_key.sign_login(key, stamp))
+
+    def sign_action(self, subaccount, module, data, ttl):
+        raise Refused("the read-only key signs no action; nothing was sent")
+
+
 def trade_login(wallet):
-    """The trading session key: ready, or the owner's two cards to approve."""
-    return rail.derive_session_key(wallet)
+    """The trading session key: ready, or the owner's two cards to approve. A copy that is copying
+    files no card to renew it (it signs nothing); it uses the key until it lapses."""
+    return rail.derive_session_key(wallet, renew=not COPYING)
 
 
 def instrument_of(name):
@@ -439,9 +473,15 @@ def resting_reserve(orders, parse=None):
 
 def subaccount_view(sub):
     sid = int(sub["subaccount_id"])
-    positions = []
+    positions, perps = [], []
     for p in sub.get("positions") or []:
-        parts = parse_option(str(p.get("instrument_name")))
+        name = str(p.get("instrument_name"))
+        parts = parse_option(name)
+        if name.endswith("-PERP"):
+            perps.append({"instrument": name, "size": num(p.get("amount")),
+                          "entry_price": num(p.get("average_price")) if p.get("average_price") not in (None, "") else None,
+                          "unrealized_pnl": None if p.get("unrealized_pnl") in (None, "") else num(p["unrealized_pnl"]),
+                          "margin": None if p.get("initial_margin") in (None, "") else abs(num(p["initial_margin"]))})
         if parts:
             positions.append({"instrument": p["instrument_name"], "size": num(p.get("amount")),
                               "entry_price": num(p.get("average_price")) if p.get("average_price") not in (None, "") else None,
@@ -468,15 +508,23 @@ def subaccount_view(sub):
         held = assets.setdefault(asset, {"held": collateral(asset), "locked_for_calls": 0.0})
         held["locked_for_calls"] += units
     rid = sub.get("risk_universe_id")
+    named = [(str(c.get("asset_name") or c.get("currency") or c.get("asset")), c) for c in sub.get("collaterals") or []]
     return {"exists": True, "subaccount_id": sid, "manager_id": int(num(sub.get("manager_id"))),
+            "balances": {n: num(c.get("amount")) for n, c in named},
+            "collateral_usd": {n: num(c.get("mark_value")) for n, c in named if n != "USDC"},
             "risk_universe_id": None if rid is None else int(num(rid)), "usdc": usdc,
             "locked_for_puts_usd": locked, "free_usd": down_to_cent(usdc - locked - reserve), "assets": assets,
-            "positions": positions, "reserved_for_orders_usd": reserve, "open_orders": orders}
+            "positions": positions, "reserved_for_orders_usd": reserve, "open_orders": orders, "perps": perps,
+            "other_collateral_usd": sum(num(c.get("mark_value")) for c in sub.get("collaterals") or []
+                                        if (c.get("asset_name") or c.get("currency") or c.get("asset")) != "USDC")}
 
 
-def read_account(trader):
+def read_account(trader, ids=None, at_once=True):
+    """The account; `ids` limits it to those subaccounts (a read-only key bound to some of them).
+    `at_once=False` reads them one after another, as a read that must not trip Derive's rate limit does."""
     try:
-        ids = (trader.private("private/get_subaccounts", {"wallet": trader.wallet}) or {}).get("subaccount_ids") or []
+        if ids is None:
+            ids = (trader.private("private/get_subaccounts", {"wallet": trader.wallet}) or {}).get("subaccount_ids") or []
     except DeriveError as exc:
         if exc.code == NO_ACCOUNT:
             ids = []
@@ -484,18 +532,23 @@ def read_account(trader):
             raise
     def read(sid):
         sub = trader.private("private/get_subaccount", {"subaccount_id": sid}) or {}
-        if not sub or int(num(sub.get("manager_id"))) == 0:
+        if not sub:
             return None
+        if int(num(sub.get("manager_id"))) == 0:
+            return False  # Derive's fallback subaccount trades nothing: read, with no view
         if not isinstance(sub.get("open_orders"), list):
             # A subaccount read without its orders is asked for them, never read as having none.
             sub = {**sub, "open_orders": (trader.private("private/get_open_orders", {"subaccount_id": sid}) or {})
                    .get("orders") or []}
         return subaccount_view(sub)
 
-    views = [v for v in rail.parallel(*[(lambda s=sid: read(s)) for sid in ids]) if v is not None]
+    answers = rail.parallel(*[(lambda s=sid: read(s)) for sid in ids]) if at_once else [read(s) for s in ids]
+    views = [v for v in answers if v]
     prime = next((v["subaccount_id"] for v in views if v["manager_id"] == PRIME_MANAGER_ID), None)
-    return {"exists": bool(views), "subaccount_id": prime, "accounts": views,
-            "free_usd": round(sum(v["free_usd"] for v in views), 2)}
+    account = {"exists": bool(views), "subaccount_id": prime, "accounts": views,
+               "read": sum(v is not None for v in answers), "free_usd": round(sum(v["free_usd"] for v in views), 2)}
+    note_ready(account)
+    return account
 
 
 def holder_of(account, instrument):
@@ -970,8 +1023,10 @@ def cancel_rfqs(trader, sub_id, label):
 
 # --- the trade commands -----------------------------------------------------------------------
 
-def order_label(key):
-    return "bs-" + hashlib.sha256(key.encode()).hexdigest()[:20]
+def order_label(key, prefix="bs-"):
+    """23 characters, the shape Derive is known to keep; a copy's ("cp-") is matched by the server
+    hashing the action's key the same way."""
+    return prefix + hashlib.sha256(key.encode()).hexdigest()[:20]
 
 
 def describe_order(plan, route):
@@ -1266,6 +1321,12 @@ def execute_trade(trader, state):
                 out["maintenance_margin_usd"] = round(abs(num(row["maintenance_margin"])), 2)
         except Unreadable:
             pass
+    if reports_copy() and filled > 0:
+        report = leader_report(sub_id, fill)
+        if report:
+            out["copy"] = report
+    if filled > 0:
+        ring_doorbell()
     rail.mark_approval(state, "done", outcome=out)
     if intent["op"] in ("open", "buy") and filled > 0:
         rail.watch_balance(trader.wallet, expiries=[parts["expiry_sec"]])
@@ -1284,6 +1345,8 @@ def trade(args):
     if cred.get("waiting_for"):
         return cred
     trader = Trader(wallet, cred)
+    if COPYING and getattr(args, "direct", False):
+        return direct_trade(trader, args, intent, parts, state)
     if state is None:
         rows, payload = plan_trade(trader, intent, parts, order_label(args.idempotency_key))
     else:
@@ -1302,6 +1365,1632 @@ def trade(args):
     except Refused as exc:
         rail.end_approval(args.idempotency_key, exc)
         raise
+
+
+#: How long a copy's planned order may wait before it is sent.
+DIRECT_TTL_SEC = 300
+
+
+def direct_trade(trader, args, intent, parts, state):
+    """A copy's own order, sent with no approval card: while a copy is copying the Butler signs
+    nothing for it, and the order itself is signed here by the trading key. Planned and kept under
+    the key as an approval would be (so it is never sent twice), then sent at once."""
+    key = args.idempotency_key
+    rail.raise_if_ended(state)
+    if state and state["status"] == "done":
+        return {**state["outcome"], "already_done": True}
+    if state and state["status"] == "executing":
+        raise Anomaly("this copied order was already sent once and its outcome was not recorded; it is never "
+                      "sent twice. Check `derive.py orders` and the account.")
+    if state is None:
+        # A copy's order is labelled with its action's key, which Derive reports on its fills (clientRef).
+        rows, payload = plan_trade(trader, intent, parts, getattr(args, "label", None) or order_label(key))
+        state = {"key": key, "status": "approved", "direct": True, "rows": [[k, str(v)] for k, v in rows],
+                 "payload": payload, "expires_sec": int(time.time()) + DIRECT_TTL_SEC}
+        rail.save_approval(state)
+    try:
+        return execute_trade(trader, state)
+    except rail.VaultBusy:
+        rail.mark_approval(state, "approved")  # never signed, so never sent: the next run sends it
+        raise
+    except Refused as exc:
+        rail.end_approval(key, exc)
+        raise
+
+
+# --- copy trading: the leader's report, and the three commands a copy runs ------------------------
+
+COPY_SCHEMA = 1
+COPY_VENUE = "derive-xyz"
+COPY_MARKET = "options"
+#: How far a copy's price may stray from the leader's fill, and from Derive's mark.
+COPY_BAND = 0.05
+#: A fill this much worse than Derive's mark, and by more than OFF_MARK_MIN_USD, is off the mark: a
+#: leader's open is not copied, and a copy's difference is booked as taken out (the server only reads
+#: `copy-watch`'s verdict). Options trade thin, so it is wide.
+OFF_MARK_SHARE = 0.25
+OFF_MARK_MIN_USD = 1.0
+#: What the copy block names as the least a copy deposits: Derive's own minimum deposit.
+COPY_MIN_DEPOSIT_USD = rail.MIN_DEPOSIT_USD
+#: A copy is ready once this much shows at Derive: an $11 copy arrives a little under $11 after the
+#: bridge, and Derive credits anything from its arrival floor up.
+COPY_READY_USD = rail.DERIVE_ARRIVAL_FLOOR_USD
+#: The least free USDC a copy trades with: Derive's own minimum deposit.
+COPY_MIN_TRADE_USD = rail.MIN_DEPOSIT_USD
+#: A deposit that was sent and shows nowhere is waited for this long: Derive lists one within minutes of
+#: its send, so past this it is not on its way. The longer wait is for when Derive's list cannot be read.
+DEPOSIT_UNSEEN_SEC = 900
+COPY_CREDIT_WAIT_SEC = 3600
+COPY_DEPOSIT_TRIES = 3
+#: How long setup waits for the copy's funding to show up in its wallet before calling it too small.
+COPY_FUNDING_WAIT_SEC = 3600
+#: After an exit empties the account, setup deposits nothing for this long.
+COPY_EXIT_HOLD_SEC = 600
+#: Below this a withdrawal is not worth Derive's fee of up to $1.
+COPY_DUST_USD = 1.0
+COPY_RUNS, COPY_RUN_WAIT_SEC = 4, 2
+#: How long one copy-setup run waits for a sent deposit to show on Derive, reading it every
+#: COPY_LANDING_POLL_SEC. The copy program kills a skill command at 600 s, and a read can take its own
+#: time on top.
+COPY_LANDING_WAIT_SEC = 150
+COPY_LANDING_POLL_SEC = 10
+#: What copy-setup's `stages` may name, each the time it was first reached.
+COPY_STAGES = ("cash", "bridge", "bridged", "sent", "credited", "key", "ready")
+COPY_KEY = re.compile(r"^[A-Za-z0-9:_.-]{1,128}$")
+#: Set by the copy commands: a copy's own trades are never reported as a leader's.
+COPYING = False
+
+
+def reports_copy():
+    """A trade reports itself for copying only inside a duty's own run, and never a copy's own."""
+    return bool(os.environ.get("BEVO_SERVICE_ID")) and not COPYING
+
+
+DUTY_SESSION = "agent:main:bevo:duty:"
+#: Never a trade's wait: the runtime answers on this container's own socket.
+BEVO_COPY_TIMEOUT_SEC = 4
+#: A `ready` the runtime could not take is asked again after this long, not on every read.
+READY_RETRY_SEC = 600
+
+
+def leader_duty():
+    """A leader's own duty run: a duty session (a chat has none), not a copy duty (the runtime rings
+    for a copy itself), not one of this skill's copy commands, and not the platform verifier."""
+    return (os.environ.get("BEVO_SESSION_ID", "").startswith(DUTY_SESSION) and not os.environ.get("BEVO_COPY_SKILL")
+            and not COPYING and not verifying())
+
+
+def bevo_copy(kind):
+    """`bevo-copy doorbell|ready`: this container's runtime takes it, and forwards a doorbell only for a
+    published duty. Its answer, or None on an image without the launcher; never raises."""
+    exe = shutil.which("bevo-copy")
+    if not exe:
+        return None
+    try:
+        done = subprocess.run([exe, kind], capture_output=True, text=True, timeout=BEVO_COPY_TIMEOUT_SEC)
+        return json.loads(done.stdout.strip().splitlines()[-1])
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return None
+
+
+def ring_doorbell():
+    """After a confirmed fill in a leader's duty: ask for an earlier verifier read. Never blocks the trade."""
+    if leader_duty():
+        bevo_copy("doorbell")
+
+
+def note_ready(account):
+    """A leader's duty can trade once its trading key reads the account and Derive holds at least its
+    minimum free: said once per duty version (publishing waits for it; a code change asks again)."""
+    if not leader_duty() or not account.get("exists") or account.get("free_usd", 0) < rail.MIN_DEPOSIT_USD:
+        return
+    mark = os.path.join(rail.STATE_DIR, "copy-ready-%s-%s.json" % (
+        re.sub(r"[^A-Za-z0-9-]", "", os.environ.get("BEVO_SERVICE_ID", "")),
+        re.sub(r"[^0-9]", "", os.environ.get("BEVO_DUTY_VERSION", "")) or "0"))
+    try:
+        with open(mark) as fh:
+            seen = json.load(fh)
+    except (OSError, ValueError):
+        seen = {}
+    if seen.get("sent") or time.time() - seen.get("tried_at", 0) < READY_RETRY_SEC:
+        return
+    answer = bevo_copy("ready")
+    if answer is None:
+        return  # no launcher on this image: nothing to say it with
+    try:
+        os.makedirs(rail.STATE_DIR, mode=0o700, exist_ok=True)
+        with open(mark, "w") as fh:
+            json.dump({"sent": answer.get("sent") is True, "tried_at": time.time()}, fh)
+    except OSError:
+        pass
+
+
+def amount_text(n):
+    """A size as a key carries it: plain decimals, never an exponent (`1e+06`)."""
+    return ("%.9f" % n).rstrip("0").rstrip(".") or "0"
+
+
+def iso_now():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def instrument_card(name, parts, inst):
+    return {"positionKey": name, "name": name, "underlying": parts["underlying"], "kind": parts["type"],
+            "strike": parts["strike"], "expirySec": parts["expiry_sec"],
+            "amountStep": num(inst.get("amount_step")), "minAmount": num(inst.get("minimum_amount")),
+            "rfqMinAmount": num(inst.get("rfq_min_amount") or inst.get("minimum_amount"))}
+
+
+def leader_report(sub_id, fill):
+    """The doorbell a duty rings on a confirmed fill (`bevo.copy_report`): the runtime then reads the
+    venue with copy-watch, whose fill carries this same key. What fills at once fills as a taker, so
+    the key is the order's (or the RFQ quote's) alone."""
+    ref = str(fill.get("order_id") or "")
+    key = "%s:%s:%s" % (COPY_VENUE, sub_id, ref)
+    if not fill["filled"] > 0 or not ref or not COPY_KEY.match(key):
+        return None
+    return {"schema": COPY_SCHEMA, "idempotencyKey": key}
+
+
+class CopyState:
+    """A copy command's progress under its key: a rerun resumes it. Kept beside the withdrawal ledger,
+    where a duty's run and its close-out find the same files whatever their HOME."""
+
+    def __init__(self, kind, key):
+        self.path = os.path.join(transit._dir(), "copy-%s-%s.json" % (
+            kind, hashlib.sha256(key.encode()).hexdigest()[:32]))
+        self.key = key
+        try:
+            with open(self.path) as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            data = {}
+        self.data = data if data.get("key") == key else {"key": key}
+
+    def save(self):
+        os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+        tmp = self.path + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(self.data, fh)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, self.path)
+
+
+def copy_wallet():
+    """The copy duty's own wallet; refused outside one."""
+    wallet = rail.WALLET["override"]
+    if not os.environ.get("BEVO_SERVICE_ID") or not wallet:
+        raise Refused("copy commands run only inside a copy duty that has its own wallet; nothing was done")
+    return wallet
+
+
+def until_done(command, args):
+    """A command of this skill run again while its own wallet's card is being signed, as a duty does."""
+    out = None
+    for attempt in range(COPY_RUNS):
+        if attempt:
+            time.sleep(COPY_RUN_WAIT_SEC)
+        out = command(args)
+        if not (out or {}).get("waiting_for"):
+            return out
+    return out
+
+
+def copy_trader():
+    return trader_for(copy_wallet())
+
+
+def trader_for(wallet, login=None):
+    """The trading key, set up hands-free when it is not yet: a Trader, or None while it is being set up."""
+    for attempt in range(COPY_RUNS):
+        if attempt:
+            time.sleep(COPY_RUN_WAIT_SEC)
+        cred = (login or trade_login)(wallet)
+        if not cred.get("waiting_for"):
+            return Trader(wallet, cred)
+    return None
+
+
+#: A key is used for an exit only with this much of its life left (a read refuses one in its last hour).
+EXIT_KEY_LEFT_SEC = 2 * 3600
+
+
+def exit_trader(wallet):
+    """The trading key for an exit: the one held while it is valid, with nothing signed to renew it; one set
+    up hands-free only when there is none (a copy stopped just as its deposit landed) or it is lapsing,
+    since without a key its money could not be taken out."""
+    held = rail.load_cred(wallet)
+    if held.get("session_key") and held.get("expiry_sec", 0) - time.time() > EXIT_KEY_LEFT_SEC:
+        return Trader(wallet, held)
+    return trader_for(wallet, rail.derive_session_key)
+
+
+def floor_to_step(n, step, places=9):
+    if not step > 0:
+        return round(n, places)
+    return round(math.floor(n / step + 1e-9) * step, places)
+
+
+def equity_usd(account):
+    """What the account is worth: its USDC (free and locked) plus each option at Derive's mark, a sold
+    one counted against it. An option with no mark counts as nothing."""
+    total = 0.0
+    for view in account["accounts"] if account["exists"] else []:
+        total += view["usdc"]
+        for p in view["positions"]:
+            total += (p.get("mark_price") or 0.0) * p["size"]
+    return round(total, 2)
+
+
+def setup_of(wallet):
+    """The copy's setup progress, found from its wallet: the exit runs under another key."""
+    link = CopyState("wallet", wallet.lower()).data.get("setup")
+    return CopyState("setup", link).data if link else {}
+
+
+def forget_setup(wallet):
+    """After an exit has emptied the account, the next copy-setup on this wallet starts afresh (a copy
+    restarted after a stop deposits again), and the exit no longer reads its old deposit as landing.
+    Its deposit count is kept, so no deposit key is reused."""
+    link = CopyState("wallet", wallet.lower())
+    key = link.data.pop("setup", None)
+    if key:
+        st = CopyState("setup", key)
+        st.data = {"key": key, "deposits": st.data.get("deposits", 0)}
+        st.save()
+    # The hold is the wallet's: the next setup may run under a new key (copysetup:<duty>:<n>).
+    link.data["exited_at"] = time.time()
+    link.save()
+
+
+def credited(sent, equity):
+    """Whether the account shows a sent deposit: Derive credits at least 90% of it."""
+    return equity >= sent["equity_before"] + sent["amount"] * 0.9
+
+
+def deposit_listed(wallet, deadline=None):
+    """Whether Derive lists a deposit of this wallet's that it has not credited yet; None when that cannot
+    be told."""
+    got = transit.deposits_in_transit(wallet, deadline=deadline)
+    return True if got["items"] else None if got["unreadable"] else False
+
+
+def deposit_landing(s, equity, listed, now):
+    """Whether a copy's deposit is still on its way to an account now worth `equity`: Derive lists one
+    (`deposit_listed`), or setup's progress says so, its bridge not landed yet, or its send neither
+    credited nor listed yet. Setup's own send never counts once it was ready: it waits for every deposit
+    first, and an account emptied since is smaller than what was sent."""
+    if listed:
+        return True
+    if s.get("ready"):
+        return False
+    if s.get("pending"):
+        return True
+    sent = s.get("sent")
+    wait = DEPOSIT_UNSEEN_SEC if listed is False else COPY_CREDIT_WAIT_SEC
+    return bool(sent) and not credited(sent, equity) and now - sent["at"] < wait
+
+
+def landing_clock():
+    return time.monotonic()
+
+
+def landing_sleep(sec):
+    time.sleep(sec)
+
+
+def stage(st, name):
+    """Stamps the first time setup reaches `name` (one of COPY_STAGES), and says so on stderr."""
+    stages = st.data.setdefault("stages", {})
+    if name in stages:
+        return
+    stages[name] = iso_now()
+    st.save()
+    print("copy-setup: %s at %s" % (name, stages[name]), file=sys.stderr)
+
+
+def budget_of(text):
+    """`--usd`: a finite amount of zero or more, to the cent down, or None when not given."""
+    if text is None:
+        return None
+    try:
+        usd = float(text)
+    except ValueError:
+        usd = float("nan")
+    if not math.isfinite(usd) or usd < 0:
+        raise Refused("--usd must be an amount of 0 or more; nothing was done")
+    return down_to_cent(usd)
+
+
+def copy_setup(args):
+    """Ready to copy: the trading key set up and the account funded, every step hands-free and resumed by
+    the next run under the same key. Once ready it stays ready: the money then sits in positions as much
+    as in free USDC.
+
+    With `--usd`, it moves at most that much of the wallet's cash to Derive, the bridge's and Derive's
+    fees coming out of it; a budget under the copy minimum is fatal at once. The key
+    keeps the budget of its first run: a rerun with another `--usd`, or none, still runs with that one
+    (said on stderr), so a key never moves more than it was first allowed.
+
+    Once a deposit is sent, the run reads Derive again every COPY_LANDING_POLL_SEC until it shows the
+    cash, then sets the key up and answers ready, for at most COPY_LANDING_WAIT_SEC. Each read is a
+    whole rerun under the same key, so it files nothing a rerun would not."""
+    wallet = copy_wallet()
+    key = args.idempotency_key
+    budget = budget_of(getattr(args, "usd", None))
+    deadline = landing_clock() + COPY_LANDING_WAIT_SEC
+    out, landing = setup_once(wallet, key, budget)
+    while landing and landing_clock() + COPY_LANDING_POLL_SEC <= deadline:
+        landing_sleep(COPY_LANDING_POLL_SEC)
+        try:
+            out, landing = setup_once(wallet, key, budget)
+        except (Refused, Unreadable):
+            # The deposit is already on its way: a failed read or login mid-wait is the next run's to retry.
+            break
+    data = CopyState("setup", key).data
+    kept = {"budgetUsd": data["budget"]} if data.get("budget") is not None else {}
+    return {**out, **kept, "stages": dict(data.get("stages") or {})}
+
+
+def setup_once(wallet, key, budget=None):
+    """One pass of copy_setup: (its answer, whether a sent deposit is still landing)."""
+    link = CopyState("wallet", wallet.lower())
+    if link.data.get("setup") != key:
+        link.data["setup"] = key
+        link.save()
+    st = CopyState("setup", key)
+    s = st.data
+    setting_up = {"ready": False, "reason": "setting_up"}
+    if s.get("ready"):
+        return {"ready": True}, False
+    if "budget" not in s:
+        s["budget"] = budget
+        st.save()
+    elif s["budget"] != budget and not s.get("budget_noted"):
+        print("copy-setup: %s keeps the budget of its first run, %s" % (
+            key, "the whole wallet" if s["budget"] is None else "$%.2f" % s["budget"]), file=sys.stderr)
+        s["budget_noted"] = True
+        st.save()
+    budget = s["budget"]
+    if budget is not None and budget < COPY_MIN_DEPOSIT_USD:
+        return {"ready": False, "fatal": "below_minimum"}, False
+    if time.time() - link.data.get("exited_at", 0) < COPY_EXIT_HOLD_SEC:
+        # Just after an exit emptied it: what lands in the wallet now is the withdrawal on its way
+        # home, never sent back to Derive by a program restarted in between.
+        return setting_up, False
+    if not s.get("first_at"):
+        s["first_at"] = time.time()
+        st.save()
+    import account as account_reader
+    if account_reader.derive_subaccount_ids(wallet):
+        if s.get("sent") and s["sent"].get("account") is False:
+            # Derive opens a new wallet's account with its first deposit's credit.
+            stage(st, "credited")
+        trader = copy_trader()
+        if trader is None:
+            return setting_up, False
+        stage(st, "key")
+        account = read_account(trader)
+    else:
+        # Derive registers a trading key only for a wallet it holds an account for, and a new copy
+        # wallet has none until its first deposit lands: that deposit needs no key.
+        account = {"exists": False, "accounts": []}
+    equity = equity_usd(account)
+    now = time.time()
+    if s.get("sent") and credited(s["sent"], equity):
+        stage(st, "credited")
+
+    def ready():
+        s["ready"] = now
+        st.save()
+        stage(st, "ready")
+        return {"ready": True}, False
+
+    def count(dkey, usd):
+        """Counts deposit `dkey` against the budget up to `usd`, once however many runs see it."""
+        counted = s.setdefault("counted", {})
+        more = round(usd - counted.get(dkey, 0.0), 2)
+        if more > 0:
+            counted[dkey] = round(counted.get(dkey, 0.0) + more, 2)
+            s["moved"] = round(s.get("moved", 0.0) + more, 2)
+
+    def deposit(amount, dkey):
+        try:
+            out = rail.deposit(amount, dkey, "file")
+        except rail.MayHaveActed:
+            # Never filed again: counted as sent, and waited for like any other.
+            out = {"stage": "sent", "amount_usd": amount}
+        except Refused as exc:
+            # A bridge that landed spent the budget even though the send after it was refused: its cash
+            # is still in the wallet, but a retry must not move the budget a second time.
+            count(dkey, rail.bridged_usd(dkey))
+            s["pending"], s["failures"] = None, s.get("failures", 0) + 1
+            s["last_error"] = str(exc)[:200]
+            st.save()
+            if s["failures"] >= COPY_DEPOSIT_TRIES and not s.get("sent"):
+                return {"ready": False, "fatal": "deposit_failed"}, False
+            return setting_up, False
+        if out.get("stage") == "bridging" or out.get("waiting_on") == "bridge":
+            stage(st, "bridge")
+        elif "bridge" in s.get("stages", {}):
+            stage(st, "bridged")
+        count(dkey, rail.bridged_usd(dkey))
+        if out.get("stage") not in ("bridging", "waiting"):
+            s["pending"] = None
+            # The whole amount left the wallet: the send is what reached Ethereum, the bridge's slippage
+            # the rest.
+            count(dkey, amount)
+            s["sent"] = {"amount": float(out.get("amount_usd") or amount), "at": now, "equity_before": equity,
+                         "account": account["exists"]}
+            stage(st, "sent")
+        st.save()
+        return setting_up, s.get("pending") is None
+
+    if s.get("pending"):
+        return deposit(s["pending"]["amount"], s["pending"]["key"])
+    if deposit_landing(s, equity, s.get("sent") and deposit_listed(wallet), now):
+        return setting_up, True
+    usdc = rail.wallet_usdc(wallet)
+    if usdc is None:
+        raise Unreadable("the copy wallet's balances could not be read")
+    cash = down_to_cent(sum(usdc.values()))
+    if cash + equity >= COPY_MIN_TRADE_USD and not s.get("funded_at"):
+        s["funded_at"] = now
+        st.save()
+    # What the budget still allows: every deposit sent under the key counts in full, its fees inside it,
+    # and a landed bridge whose send never followed counts what it bridged.
+    amount = cash if budget is None else min(cash, down_to_cent(budget - s.get("moved", 0.0)))
+    if amount >= COPY_MIN_TRADE_USD:
+        stage(st, "cash")
+        n = s.get("deposits", 0)
+        s["deposits"] = n + 1
+        s["pending"] = {"key": "%s:deposit:%d" % (key, n), "amount": amount}
+        st.save()
+        return deposit(amount, s["pending"]["key"])
+    if budget is not None and s.get("moved", 0.0) < budget - COPY_MIN_DEPOSIT_USD \
+            and now - s["first_at"] < COPY_FUNDING_WAIT_SEC:
+        # Enough of the budget is left for another deposit, and the rest of the copy's funding may
+        # still be on its way to the wallet.
+        return setting_up, False
+    # Ready only once nothing more can go: cash under Derive's minimum stays in the wallet.
+    if equity >= COPY_READY_USD:
+        return ready()
+    if s.get("sent"):
+        # Something went to Derive: never called a lost cause here; the server's own wait decides.
+        return setting_up, False
+    if not s.get("funded_at") and now - s["first_at"] < COPY_FUNDING_WAIT_SEC:
+        # The copy's funding may not have reached its wallet yet.
+        return setting_up, False
+    return {"ready": False, "fatal": "below_minimum"}, False
+
+
+def skipped(reason):
+    return {"status": "skipped", "reason": reason}
+
+
+def action_of(text):
+    try:
+        action = json.loads(text)
+    except (TypeError, ValueError):
+        raise Refused("--action is not JSON")
+    if not isinstance(action, dict):
+        raise Refused("--action must be a JSON object")
+    return action
+
+
+def expired(action):
+    at = action.get("expiresAt")
+    if not isinstance(at, str):
+        return False
+    try:
+        when = calendar.timegm(time.strptime(at[:19], "%Y-%m-%dT%H:%M:%S"))
+    except ValueError:
+        return False
+    return time.time() > when
+
+
+def copy_order(action, trader, key):
+    """The order a copy places for `action`: (argv-like Namespace, None) or (None, skipped reason)."""
+    verb, side = action.get("verb"), action.get("side")
+    inst_card = action.get("instrument") if isinstance(action.get("instrument"), dict) else {}
+    name = str(inst_card.get("positionKey") or inst_card.get("name") or "").upper()
+    parts = parse_option(name)
+    if verb not in ("open", "close") or side not in ("long", "short") or not parts:
+        return None, "unsupported"
+    if verb == "open" and side == "short" and parts["type"] == "C":
+        return None, "unsupported"
+    size = action.get("size") if isinstance(action.get("size"), dict) else {}
+    leader = action.get("leaderFill") if isinstance(action.get("leaderFill"), dict) else {}
+    leader_price = num(leader.get("priceUsd") if leader.get("priceUsd") is not None else leader.get("price"))
+    if verb == "open" and not leader_price > 0:
+        return None, "price_unknown"
+    inst, ticker = rail.parallel(lambda: instrument_of(name),
+                                 lambda: public("public/get_ticker", {"instrument_name": name}) or {})
+    mark, index = num(ticker.get("M")), num(ticker.get("I"))
+    if not inst.get("is_active") or not mark > 0:
+        return None, "price_unknown"
+    step, least = num(inst.get("amount_step")), num(inst.get("minimum_amount"))
+    sell = (verb == "open" and side == "short") or (verb == "close" and side == "long")
+    if verb == "open":
+        # Held to the leader's price and to Derive's mark, each 5% off, whichever guards the copy more:
+        # a leader who crossed a wide spread is still followed, never at more than the mark allows.
+        lead = leader_price * (1 - COPY_BAND) if sell else leader_price * (1 + COPY_BAND)
+        near = mark * (1 - COPY_BAND) if sell else mark * (1 + COPY_BAND)
+        bound = max(lead, near) if sell else min(lead, near)
+    else:
+        bound = None  # held to the market now, once the size is known
+    account = read_account(trader)
+    free = account["free_usd"] if account["exists"] else 0.0
+    ns = argparse.Namespace(instrument=name, order="ioc", idempotency_key=key + ":trade", direct=True,
+                            label=order_label(key, "cp-"), min_premium=None,
+                            max_collateral=None, max_cost=None, min_proceeds=None, min_price=None, max_price=None)
+    rate = platform_fee_rate()
+    if verb == "close":
+        fraction = num(size.get("positionFraction"))
+        if size.get("basis") not in (None, "position") or not 0 < fraction <= 1:
+            return None, "fraction_unknown"
+        held = next((p["size"] for v in account["accounts"] for p in v["positions"]
+                     if p["instrument"] == name and p["size"] != 0), 0.0)
+        if not held or (held < 0) != (side == "short"):
+            return None, "nothing_held"
+        n = abs(held) if fraction >= 0.999 else floor_to_step(abs(held) * fraction, step)
+        if n + 1e-9 < least:
+            return None, "below_minimum"
+        ceiling = fee_ceiling_usd(inst, index, mark, n)
+        # The teardown's fair-close edge, wherever the leader filled, and never under a tick off the mark: a
+        # close skipped because a cheap option's bound rounds to no price leaves the copy holding.
+        import venue
+        tick = num(inst.get("tick_size"))
+        bound = max(tick, min(venue.fair_edge(n, mark), mark - tick)) if sell \
+            else max(venue.fair_edge(-n, mark), mark + tick)
+        ns.op, ns.size = "close", n
+        if sell:
+            ns.min_proceeds = round(bound * n * (1 - rate) - ceiling, 6)
+        else:
+            ns.max_cost = round(bound * n * (1 + rate) + ceiling, 6)
+    else:
+        fraction = num(size.get("cashFraction"))
+        if size.get("basis") not in (None, "cash") or not 0 < fraction <= 1:
+            return None, "fraction_unknown"
+        if any(p["instrument"] == name and p["size"] and (p["size"] < 0) != (side == "short")
+               for v in account["accounts"] for p in v["positions"]):
+            return None, "opposite_held"  # it would net as a close nobody asked for
+        book = action.get("book") if isinstance(action.get("book"), dict) else {}
+        fixed = fee_ceiling_usd(inst, index, mark, 0)
+        per_unit = parts["strike"] if sell else bound * (1 + rate) + fee_ceiling_usd(inst, index, mark, 1) - fixed
+
+        def contracts(cash):
+            return floor_to_step(max(0.0, cash - (0 if sell else fixed)) / per_unit, step)
+
+        # The share is of the copy's whole cash: Derive's free USDC plus `book.cashUsd`, the server's
+        # count of the copy wallet and its other skills' free cash. Only what is at Derive can be
+        # spent, fees included.
+        spend = fraction * (max(0.0, num(book.get("cashUsd"))) + free)
+        n = contracts(min(spend, free))
+        wanted = contracts(spend)
+        if n + 1e-9 < least:
+            return None, "venue_cash_short" if wanted + 1e-9 >= least else "below_minimum"
+        ceiling = fee_ceiling_usd(inst, index, mark, n)
+        if sell:
+            ns.op, ns.size = "open", n
+            ns.max_collateral = round(parts["strike"] * n, 6)
+            ns.min_premium = round(bound * n * (1 - rate) - ceiling, 6)
+        else:
+            ns.op, ns.size = "buy", n
+            ns.max_cost = round(bound * n * (1 + rate) + ceiling, 6)
+    rfq_least = num(inst_card.get("rfqMinAmount")) or num(inst.get("rfq_min_amount")) or least
+    if action.get("mode") == "rfq" and ns.size + 1e-9 >= rfq_least:
+        ns.order = "rfq"
+    return ns, None
+
+
+def copy_reason(exc):
+    text = str(exc).lower()
+    if "only $" in text or "is free" in text or "needs $" in text or "other derive accounts have only" in text:
+        return "venue_cash_short"
+    if "no longer trading" in text or "lists no" in text:
+        return "price_unknown"
+    return "not_filled"
+
+
+def executed(out):
+    filled = num(out.get("filled_size"))
+    price = num(out.get("avg_price")) or num(out.get("premium_usd")) / filled
+    # Not premium_usd, which is to the cent: a sub-cent fill would read as $0.
+    amount = max(1e-6, round(price * filled, 6))
+    return {"status": "executed", "fill": {"quantity": filled, "amountUsd": amount, "price": round(price, 6),
+                                           "venueRef": str(out.get("order_id") or "")}}
+
+
+def copy(args):
+    """One copied action, sized to this copy and placed once under its key. Every answer is
+    kept under the key, so a rerun answers the same."""
+    global COPYING
+    COPYING = True
+    copy_wallet()
+    key = args.idempotency_key
+    st = CopyState("copy", key)
+    s = st.data
+
+    def answer(outcome):
+        s["outcome"] = outcome
+        st.save()
+        return outcome
+
+    if s.get("outcome"):
+        return s["outcome"]
+    if not s.get("trade"):
+        try:
+            action = action_of(args.action)
+        except Refused:
+            return answer(skipped("unsupported"))
+        if expired(action):
+            return answer(skipped("expired"))
+        trader = copy_trader()
+        ns, reason = (None, "not_ready") if trader is None else copy_order(action, trader, key)
+        if reason:
+            return answer(skipped(reason))
+        s["trade"], s["expires_at"] = vars(ns), action.get("expiresAt")
+        st.save()
+    ns = argparse.Namespace(**s["trade"])
+    placed = rail.load_approval(ns.idempotency_key)
+    if (placed is None or placed.get("status") in ("filed", "approved")) \
+            and expired({"expiresAt": s.get("expires_at")}):
+        # Saved but never sent: too late to send now. A card filed for it is left unused.
+        return answer(skipped("expired"))
+    try:
+        out = until_done(trade, ns)
+    except Anomaly as exc:
+        # It may have traded: never sent again. A fill it did record is what the copy holds.
+        out = getattr(exc, "out", None) or {}
+        return answer(executed(out) if num(out.get("filled_size")) > 0 else skipped("unclear"))
+    except rail.VaultBusy as exc:
+        raise Unreadable(str(exc))  # no answer is kept: the same key is run again
+    except Refused as exc:
+        return answer(skipped(copy_reason(exc)))
+    except (Unreadable, rail.MayHaveActed):
+        raise
+    except Exception as exc:  # noqa: BLE001 - an answer, never a crash; the next run reads the key again
+        raise Unreadable("the copied order's run failed (%s: %s)" % (type(exc).__name__, exc))
+    if (out or {}).get("waiting_for"):
+        # Its own wallet never signed: the filed card is left unused, so nothing can trade later.
+        return answer(skipped("not_ready"))
+    return answer(executed(out) if num(out.get("filled_size")) > 0 else skipped("not_filled"))
+
+
+DUST_TITLE = "Derive balance no larger than its withdrawal fee"
+
+
+def position_title(size, name):
+    import account as fmt
+    return "%s %s %s" % ("Bought" if size > 0 else "Sold", fmt.js_str(abs(size)), name)
+
+
+def account_shape(account):
+    """copy-watch's `account`, in the shape every venue answers. A position is worth what it turns into at
+    the mark with the collateral it locks (a sold put its strike less the buy-back, a sold call its asset
+    less the buy-back), and an asset held as collateral is listed as a position of its own, so free +
+    positions + orders is the equity. A perp is worth its margin plus its unrealised P&L, never less than 0
+    (null when Derive gives no margin), and the margin it holds is taken out of the free USDC, which Derive
+    counts it in."""
+    import account as fmt
+    out = {"freeUsd": 0, "inTransitUsd": 0, "positions": [], "orders": []}
+    if not account.get("exists"):
+        return out
+    free = account["free_usd"]
+    for view in account["accounts"]:
+        units, usd = view.get("balances") or {}, view.get("collateral_usd") or {}
+        spot = {a: usd[a] / units[a] if units.get(a) else None for a in usd}
+        sold_calls = {}
+        for p in view["positions"]:
+            if not p["size"]:
+                continue
+            qty, mark = abs(p["size"]), p.get("mark_price")
+            if p["size"] < 0 and p["type"] == "C":
+                sold_calls[p["underlying"]] = sold_calls.get(p["underlying"], 0.0) + qty
+            if mark is None:
+                value = None
+            elif p["size"] > 0:
+                value = mark * qty
+            elif p["type"] == "P":
+                value = (p["strike"] - mark) * qty
+            else:
+                value = None if spot.get(p["underlying"]) is None else (spot[p["underlying"]] - mark) * qty
+            out["positions"].append({"key": p["instrument"], "title": position_title(p["size"], p["instrument"]),
+                                     "valueUsd": None if value is None else round(value, 2), "closable": False})
+        for p in view["perps"]:
+            if p["size"]:
+                pnl, margin = p.get("unrealized_pnl"), p.get("margin")
+                if pnl is None or margin is None:
+                    value = None
+                else:
+                    value, free = max(0.0, margin + pnl), free - margin
+                out["positions"].append({"key": p["instrument"], "title": position_title(p["size"], p["instrument"]),
+                                         "valueUsd": None if value is None else round(value, 2), "closable": False})
+        for asset in sorted(usd):
+            rest = units.get(asset, 0.0) - sold_calls.get(asset, 0.0)
+            if rest <= 1e-9:
+                continue
+            out["positions"].append({"key": "collateral:%s" % asset,
+                                     "title": "%s %s held as collateral" % (fmt.js_str(rest), asset),
+                                     "valueUsd": None if spot.get(asset) is None else round(spot[asset] * rest, 2),
+                                     "closable": False})
+        for o in view["open_orders"]:
+            held, _ = resting_reserve([o])
+            out["orders"].append({"key": o["order_id"], "title": "%s %s %s at $%s" % (
+                o["side"], fmt.js_str(o["size"] - o["filled_size"]), o["instrument"], fmt.usd2(o["limit_price"])),
+                "reservedUsd": round(held, 2)})
+    free = round(max(0.0, free), 2)
+    out["freeUsd"] = free if free > COPY_DUST_USD else 0
+    if 0.01 <= free <= COPY_DUST_USD:
+        out["held"] = [{"key": "dust", "title": DUST_TITLE, "valueUsd": round(free, 2)}]
+    return out
+
+
+def first_deposit_moving(wallet, s, listed, at):
+    """Whether a stopped copy's first deposit may still be on its way to a Derive that holds no account for
+    its wallet yet: one Derive lists (or that cannot be told), or setup's own progress; and, as a bridge to
+    Ethereum shows nowhere and setup may have kept its progress elsewhere, USDC in the copy wallet that a
+    setup would deposit (until it has sat there DEPOSIT_UNSEEN_SEC), then DEPOSIT_UNSEEN_SEC with nothing
+    seen moving. `s` is the exit's state under its key, where the times seen are kept."""
+    setup = setup_of(wallet)
+    if listed is not False or deposit_landing(setup, 0.0, listed, at):
+        return True
+    first = s.setdefault("seen_at", at)
+    link = CopyState("wallet", wallet.lower()).data
+    usdc = rail.wallet_usdc(wallet)
+    if usdc is None:
+        raise Unreadable("the copy wallet's balances could not be read; nothing was done")
+    held_back = at - link.get("exited_at", 0) < COPY_EXIT_HOLD_SEC
+    if sum(usdc.values()) >= COPY_MIN_TRADE_USD and not held_back:
+        if at - s.setdefault("cash_since", at) < DEPOSIT_UNSEEN_SEC:
+            return True
+    elif s.pop("cash_since", None) is not None:
+        s["moved_at"] = at  # the cash left the wallet, maybe toward Derive
+    if setup or link.get("exited_at"):
+        return False
+    return at - s.get("moved_at", first) < DEPOSIT_UNSEEN_SEC
+
+
+def copy_exit(args):
+    """`copy-exit`: `venue.py withdraw --all` under the stop's key, for a copy program that still runs the
+    copy block's old `exit`."""
+    import venue
+    return {"holdUntil": None, **venue.stop_copy(copy_wallet(), args.idempotency_key, True)}
+
+
+# --- copy-watch: what the venue says the duty wallet holds and did ---------------
+
+#: Per answer, to stay well inside what the runtime takes (64 KB): events, and bytes of fills and positions.
+WATCH_MAX_EVENTS = 60
+WATCH_MAX_BYTES = 40000
+WATCH_PAGE_SIZE = 500
+WATCH_MAX_PAGES = 10
+#: The cursor carries all a run needs from the last (the verifier keeps nothing else): v3.<zlib JSON>.
+WATCH_CURSOR_MAX = 4096
+#: Each read goes this far back past the cursor, for a trade Derive lists a moment late.
+WATCH_OVERLAP_MS = 2000
+#: A first run looks this far back for the newest trade, which its cursor starts after.
+WATCH_FIRST_LOOKBACK_MS = 86400 * 1000
+#: A trade this recent may not show in the positions yet: a first run waits for it.
+WATCH_QUIET_MS = 15000
+#: Positions that do not match the trade history for this long are taken as they are (a
+#: settlement, or a move with no trade row), and the history is read from there.
+WATCH_REBASE_SEC = 600
+#: Derive lists at most this many deposits or withdrawals: a full list may be missing some.
+WATCH_FLOW_CAP = 1000
+#: Non-USDC rows whose price the cursor keeps; more are reported as unvalued.
+WATCH_FROZEN_MAX = 40
+#: A cursor's subaccount list is listed again after this, or at once when the balances move: the
+#: read-only key reads only the subaccounts that existed at its registration, and
+#: `subaccounts.total` must still count a new one.
+WATCH_SUBACCOUNTS_SEC = 600
+#: Derive's histories can list a deposit or withdrawal after its balance has moved: for this long after
+#: the balances last moved, every read reads them again rather than carry the cursor's totals.
+WATCH_FLOWS_SETTLE_SEC = 180
+FLOW_FIELDS = ("depositedUsd", "withdrawnUsd", "transferredOutUsd")
+#: How Derive says slow down: "Retry after N ms" or HTTP 429. Its -32000 is also its code for other errors.
+RATE_LIMIT = re.compile(r"Retry after \d+ ms|HTTP 429|rate.?limit|too many requests", re.I)
+#: The longest a verifier's read waits for Derive's rate limit, over all its calls.
+VERIFY_RATE_SEC = 3
+#: Derive's codes for a key it will not take: bad signature, unknown signer or session key, expired.
+KEY_REFUSED = (14014, 14023, 14026, 14030)
+FAILED_BATCH = re.compile(r"error$", re.I)
+
+
+def history(trader, method, params, rows_key):
+    """Every row of one of Derive's paged histories. More than WATCH_MAX_PAGES pages is a failed
+    read, never a silent cut."""
+    rows = []
+    for page in range(1, WATCH_MAX_PAGES + 1):
+        got = trader.private(method, {**params, "page": page, "page_size": WATCH_PAGE_SIZE}) or {}
+        if not isinstance(got.get(rows_key), list):
+            raise Unreadable("Derive's %s answer has no %s list" % (method, rows_key))
+        rows += got[rows_key]
+        pages = int(num((got.get("pagination") or {}).get("num_pages")) or 1)
+        if page >= pages:
+            return rows
+    raise Unreadable("Derive's %s has more than %d pages since the cursor" % (method, WATCH_MAX_PAGES))
+
+
+def spot_price(asset):
+    """Derive's price now for a collateral by its name, or None."""
+    got = public("public/get_all_currencies", {})
+    for c in got if isinstance(got, list) else (got or {}).get("currencies") or []:
+        spot = c.get("spot")
+        names = [x.get("name") for x in (spot if isinstance(spot, list) else [spot]) if x]
+        if asset in {str(n).upper() for n in names + [c.get("currency")]}:
+            return num(c.get("spot_price")) or None
+    return None
+
+
+def row_usd(row, frozen):
+    """A deposit, withdrawal or transfer row in USD, or None when it cannot be valued. Derive's histories
+    carry no price, so a non-USDC row is priced when first read and keeps that price in the cursor: the
+    totals must not move with the market."""
+    asset, amount = str(row.get("asset") or "").upper(), num(row.get("amount"))
+    if asset == "USDC":
+        return amount
+    ref = hashlib.sha256(str(row.get("operation_id")).encode()).hexdigest()[:12]
+    if ref not in frozen:
+        price = spot_price(asset) if len(frozen) < WATCH_FROZEN_MAX else None
+        if price is None:
+            return None
+        frozen[ref] = round(amount * price, 6)
+    return frozen[ref]
+
+
+def vault_deposited(trader, wallet):
+    """Whether anything went into a vault: another owner's account, whose shares are not valued here."""
+    return any(a.get("event_type") == "vault_deposit"
+               and str(a.get("status") or "").lower() not in ("cancelled", "rejected", "expired")
+               for a in history(trader, "private/get_vault_request_history", {"wallet": wallet}, "actions"))
+
+
+def watch_flows(trader, wallet, frozen):
+    """Everything Derive has credited to and paid out to this wallet, and everything that left its
+    accounts for someone else's, read whole every time from the deposit, withdrawal, spot transfer and
+    vault histories. (totals, whether something left that could not be valued)."""
+    totals = {"depositedUsd": 0.0, "withdrawnUsd": 0.0, "transferredOutUsd": 0.0}
+    unvalued = False
+    for method, rows_key in (("private/get_deposit_history", "deposits"),
+                             ("private/get_withdrawal_history", "withdrawals"),
+                             ("private/get_erc20_transfer_history", "transfers")):
+        got = trader.private(method, {"wallet": wallet, "start_timestamp": 0}) or {}
+        rows = got.get(rows_key)
+        if not isinstance(rows, list):
+            raise Unreadable("Derive's %s answer has no %s list" % (method, rows_key))
+        if len(rows) >= WATCH_FLOW_CAP:
+            raise Unreadable("Derive's %s is at its %d-row cap; the total cannot be read whole"
+                             % (method, WATCH_FLOW_CAP))
+        for e in rows:
+            if FAILED_BATCH.search(str(e.get("batch_status") or "")):
+                continue
+            if rows_key == "deposits":
+                # is_fallback: a deposit Derive could not credit
+                if str(e.get("asset") or "").upper() == "USDC" and not e.get("is_fallback"):
+                    totals["depositedUsd"] += num(e.get("amount"))
+                continue
+            if rows_key == "withdrawals":
+                to = str(e.get("recipient") or wallet)
+                field = "withdrawnUsd" if to.lower() == wallet.lower() else "transferredOutUsd"
+            elif e.get("is_outgoing") and str(e.get("to_wallet") or "").lower() != wallet.lower():
+                field = "transferredOutUsd"  # the sender's row: the gross debit
+            else:
+                continue
+            usd = row_usd(e, frozen)
+            if usd is None:
+                unvalued = True
+            elif field == "withdrawnUsd":
+                # What reaches the wallet: Derive takes its fee out of a USDC withdrawal's amount.
+                fee = num(e.get("fee")) if str(e.get("asset") or "").upper() == "USDC" else 0.0
+                totals[field] += max(0.0, usd - fee)
+            else:
+                totals[field] += usd
+    return totals, unvalued or vault_deposited(trader, wallet)
+
+
+def left_in_trades(trader, events, rows):
+    """What a read's trades sent to someone else, in USD, and whether any of it could not be valued: an
+    `extra_fee` beyond the platform's own (it goes to whoever's builder code the order named), and a
+    position transferred to another wallet at a price worse than its mark."""
+    out, unvalued = 0.0, False
+    for e in events:
+        if not e["transfer"]:
+            extra = sum(num(r.get("extra_fee")) for r in e["rows"])
+            gross = sum(num(r.get("trade_price")) * num(r.get("trade_amount")) for r in e["rows"])
+            over = extra - platform_fee_rate() * gross * FEE_CEILING_SLACK
+            out += over if over > 1e-6 else 0.0
+            continue
+        r = e["rows"][0]
+        if r.get("mark_price") in (None, ""):
+            unvalued = True
+            continue
+        short_of_mark = num(r["mark_price"]) - num(r.get("trade_price"))
+        lost = (short_of_mark if r.get("direction") == "sell" else -short_of_mark) * num(r.get("trade_amount"))
+        if lost > 1e-6 and not between_own_accounts(trader, r, rows):
+            out += lost
+    return out, unvalued
+
+
+def between_own_accounts(trader, row, rows):
+    """Whether a position transfer's other side is this wallet's too: among the rows read, or else as
+    Derive's public history names the wallet on each side of a trade."""
+    sid, trade_id = row["subaccount_id"], row["trade_id"]
+    if any(r["trade_id"] == trade_id and r["subaccount_id"] != sid for r in rows):
+        return True
+    got = public("public/get_trade_history", {"trade_id": trade_id}) or {}
+    return any(int(num(r.get("subaccount_id"))) != sid and str(r.get("wallet") or "").lower() == trader.wallet.lower()
+               for r in got.get("trades") or [])
+
+
+def watch_instrument(name):
+    parts = parse_option(name)
+    if not parts:
+        return {"positionKey": name}
+    try:
+        inst = instrument_of(name)
+    except (Refused, Unreadable):
+        inst = {}  # an expired option Derive no longer lists keeps the block its name gives
+    return instrument_card(name, parts, inst)
+
+
+def filled_before(trader, ctx, sub_id, order_id, until_ts, until_id):
+    """What a resting order filled before one of its pieces (each piece is keyed by the order's
+    cumulative fill): from the total the cursor carries and the rows read since, or else read whole
+    from the order's history, once a run."""
+    ref = "%s:%s" % (sub_id, order_id)
+    carried = ctx["carried"].get(ref)
+    if carried and [until_ts, until_id] > carried[:2]:
+        return carried[2] + sum(num(r.get("trade_amount")) for r in ctx["rows"]
+                                if r["subaccount_id"] == sub_id and r.get("order_id") == order_id
+                                and not r.get("is_transfer")
+                                and carried[:2] < [r["timestamp"], r["trade_id"]] < [until_ts, until_id])
+    if ref not in ctx["history"]:
+        got = history(trader, "private/get_trade_history", {"subaccount_id": sub_id, "order_id": order_id}, "trades")
+        ctx["history"][ref] = [[int(num(r.get("timestamp"))), str(r.get("trade_id")), num(r.get("trade_amount"))]
+                               for r in got if not r.get("is_transfer")]
+    return sum(amount for ts, tid, amount in ctx["history"][ref] if [ts, tid] < [until_ts, until_id])
+
+
+def encode_cursor(state):
+    """The cursor, at most WATCH_CURSOR_MAX characters: what does not fit is left out, each part
+    rebuildable from Derive (first what only spares reads: the subaccount list, the balances and the
+    flow totals; then the entry prices, resting orders' totals, the positions, the overlap's ids).
+    What left for others is never left out."""
+    light = ("f", "b", "a", "r", "m", "w")
+    for drop in ((), light, light + ("e",), light + ("o", "e"), light + ("o", "p", "e"), light + ("o", "p", "s", "e")):
+        body = json.dumps({k: v for k, v in state.items() if k not in drop}, separators=(",", ":"))
+        text = "v3." + base64.urlsafe_b64encode(zlib.compress(body.encode(), 9)).decode().rstrip("=")
+        if len(text) <= WATCH_CURSOR_MAX:
+            return text
+    raise Unreadable("the cursor does not fit")
+
+
+def decode_cursor(text):
+    """{t: ms, p: positions then, s: {trade id: ms} returned within the overlap, o: resting orders'
+    totals, x: USD the trades sent to others, u: some of it unvalued, v: frozen row prices, e: each
+    held option's entry price, for its settlement's P&L, a: the wallet's subaccount ids, r: when they
+    were listed (s), b: balance_mark then, m: when the balances last moved (s), f: the flow totals then
+    (FLOW_FIELDS), w: some unvalued}.
+    An older cursor (v1, v2) carries only its time."""
+    if text.startswith("v3."):
+        try:
+            body = text[3:]
+            state = json.loads(zlib.decompress(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4))))
+        except (ValueError, zlib.error):
+            state = None
+        if isinstance(state, dict) and isinstance(state.get("t"), int):
+            return state
+    m = re.match(r"^v[12]:(\d{1,16})(:\d{1,9})?$", text)
+    if m:
+        return {"t": int(m.group(1))}
+    raise Refused("--cursor is not one copy-watch gave")
+
+
+def market_of(name):
+    return COPY_MARKET if parse_option(name) else "perps" if name.endswith("-PERP") else "spot"
+
+
+def pos_key(sub_id, name):
+    return "%s|%s" % (int(sub_id), name)
+
+
+def positions_now(account):
+    return {pos_key(v["subaccount_id"], p["instrument"]): p["size"]
+            for v in account["accounts"] for p in v["positions"] + v["perps"] if p["size"]}
+
+
+def same_positions(walked, now, at):
+    """Whether positions walked forward through the history are the ones Derive shows now. An option
+    past its expiry that Derive no longer shows has settled, which no trade row records."""
+    keys = set(walked) | set(now)
+    for k in keys:
+        a, b = walked.get(k, 0.0), now.get(k, 0.0)
+        if abs(a - b) <= 1e-9:
+            continue
+        parts = parse_option(k.split("|", 1)[1])
+        if b == 0 and parts and parts["expiry_sec"] <= at:
+            continue
+        return False
+    return True
+
+
+def trade_rows(trader, account, since):
+    rows = []
+    for view in account["accounts"]:
+        for r in history(trader, "private/get_trade_history",
+                         {"subaccount_id": view["subaccount_id"], "from_timestamp": since}, "trades"):
+            if int(num(r.get("timestamp"))) < since or FAILED_BATCH.search(str(r.get("batch_status") or "")):
+                continue
+            rows.append(dict(r, subaccount_id=int(num(r.get("subaccount_id") or view["subaccount_id"])),
+                             timestamp=int(num(r.get("timestamp"))), trade_id=str(r.get("trade_id"))))
+    rows.sort(key=lambda r: (r["timestamp"], r["trade_id"]))
+    return rows
+
+
+def copy_watch(args):
+    """Read only: the wallet's account at Derive and its fills since --cursor. It
+    signs nothing with the wallet, files no card and writes nothing."""
+    save = rail.save_cred
+
+    def refuse(wallet, cred):
+        raise Refused("copy-watch writes nothing")
+
+    rail.save_cred = refuse
+    try:
+        # A verifier's worker is not held while Derive asks for a pause: it answers rate_limited soon.
+        with rate_budget(VERIFY_RATE_SEC) if verifying() else contextlib.nullcontext():
+            return watch(args)
+    except DeriveError as exc:
+        if RATE_LIMIT.search(str(exc)):
+            raise RateLimited("Derive asked to slow down (%s); read again shortly" % exc)
+        if exc.answered and (exc.code in KEY_REFUSED or re.search(r"session key|signature|unauthori|auth", str(exc), re.I)):
+            raise rail.NoCredential("Derive refused the key (%s)" % exc)
+        raise
+    except (Refused, Unreadable, Anomaly, rail.MayHaveActed):
+        raise
+    except Exception as exc:  # noqa: BLE001 - one line saying so, never a traceback on stdout
+        raise Unreadable("copy-watch failed (%s: %s)" % (type(exc).__name__, exc))
+    finally:
+        rail.save_cred = save
+
+
+def verifying():
+    return os.environ.get("BEVO_VERIFY") == "1"
+
+
+def verify_credential():
+    """The read-only key copy-grant made, as the verifier passes it (BEVO_VERIFY_CREDENTIAL)."""
+    try:
+        cred = json.loads(os.environ.get("BEVO_VERIFY_CREDENTIAL") or "null")
+        key = int(str(cred["key"]), 16)
+        expiry = int(cred["expirySec"])
+        if not 0 < key < rail.N:
+            raise ValueError("key")
+    except (ValueError, TypeError, KeyError):
+        raise rail.NoCredential("no usable read-only key in BEVO_VERIFY_CREDENTIAL; run copy-grant")
+    if expiry <= time.time():
+        raise rail.NoCredential("the read-only key has lapsed; run copy-grant")
+    return {"key": hex(key), "expiry_sec": expiry, "subaccounts": [int(i) for i in cred.get("subaccounts") or []]}
+
+
+def derive_accounts(wallet):
+    ids = (public("public/get_subaccounts", {"wallet": wallet}) or {}).get("subaccount_ids")
+    if not isinstance(ids, list):
+        raise Unreadable("Derive's public/get_subaccounts answer has no subaccount_ids list")
+    return ids
+
+
+def watch(args):
+    as_of = iso_now()
+    not_used = {"schema": 1, "asOf": as_of, "notUsed": True}
+    wallet = rail.WALLET["override"]
+    cursor = getattr(args, "cursor", None)
+    state = {} if cursor is None else decode_cursor(cursor)
+    carried = state.get("a") if isinstance(state.get("a"), list) else []
+    if verifying():
+        if not carried and not derive_accounts(wallet):
+            return not_used  # before the key: a wallet with no account needs none yet
+        cred = verify_credential()
+    elif not os.environ.get("BEVO_SERVICE_ID"):
+        raise Refused("copy-watch runs only inside a duty or the verifier; nothing was read")
+    elif not wallet:
+        return not_used
+    else:
+        cred = rail.load_cred(wallet)
+        if not cred.get("session_key"):
+            return not_used  # no trading key was ever set up for this wallet
+        if cred.get("expiry_sec", 0) <= time.time():
+            raise rail.NoCredential("the trading key for %s has lapsed; nothing was read" % wallet)
+    kept = {"x": num(state.get("x")), "u": 1 if state.get("u") else 0, "v": dict(state.get("v") or {})}
+    trader = VerifierReader(wallet, cred) if verifying() else Trader(wallet, cred)
+    bound = verifying() and cred["subaccounts"]
+
+    def readable(ids):
+        """The read-only key reads the subaccounts it is bound to; the trading key lists its own."""
+        if not verifying():
+            return None
+        return sorted(set(ids) & set(bound)) if bound else sorted(ids)
+
+    now_s = int(time.time())
+    fresh = not carried or now_s - int(num(state.get("r"))) >= WATCH_SUBACCOUNTS_SEC
+    total = derive_accounts(wallet) if fresh else [int(i) for i in carried]
+    if not total:
+        return not_used  # Derive has no account for this wallet
+    account = read_account(trader, readable(total), at_once=False)
+    balances = balance_mark(account)
+    moved = balances != state.get("b")
+    if moved and not fresh:
+        # Money moved, which is also how a new subaccount is funded: the list is read again now.
+        listed, fresh = derive_accounts(wallet), True
+        if listed and verifying() and readable(listed) != readable(total):
+            account = read_account(trader, readable(listed), at_once=False)
+            balances = balance_mark(account)
+        total = listed or total
+    moved_at = now_s if moved else int(num(state.get("m")))
+    kept.update(a=sorted(int(i) for i in total), r=now_s if fresh else int(num(state.get("r"))), b=balances,
+                m=moved_at)
+    now_ms = int(time.time() * 1000)
+    equity = round(equity_usd(account) + sum(v["other_collateral_usd"] for v in account["accounts"]), 2)
+    out = {"schema": 1, "asOf": as_of, "equityUsd": equity, "cashUsd": account["free_usd"],
+           "subaccounts": {"total": len(total), "readable": account["read"]},
+           "flows": None, "positions": [], "fills": [], "account": account_shape(account)}
+    known = state.get("f")
+    if fresh or now_s - moved_at < WATCH_FLOWS_SETTLE_SEC \
+            or not (isinstance(known, list) and len(known) == len(FLOW_FIELDS)):
+        flows, unvalued = watch_flows(trader, wallet, kept["v"])
+    else:
+        # Nothing moved since the cursor's read: Derive's four histories say what they said then.
+        flows, unvalued = {k: num(v) for k, v in zip(FLOW_FIELDS, known)}, bool(state.get("w"))
+    kept.update(f=[round(flows[k], 6) for k in FLOW_FIELDS], w=1 if unvalued else 0)
+    entries = {}
+    for view in account["accounts"]:
+        for p in view["positions"] + view["perps"]:
+            if not p["size"]:
+                continue
+            entries[pos_key(view["subaccount_id"], p["instrument"])] = p.get("entry_price")
+            out["positions"].append({"positionKey": p["instrument"], "market": market_of(p["instrument"]),
+                                     "side": "short" if p["size"] < 0 else "long", "quantity": abs(p["size"]),
+                                     "instrument": watch_instrument(p["instrument"])})
+    now = positions_now(account)
+    budget = WATCH_MAX_BYTES - len(json.dumps(out["positions"])) - len(json.dumps(out["account"]))
+    for big in ("positions", "account"):
+        if budget <= 0:
+            # Too many to send: absent reads as unknown, and the fills still go.
+            budget += len(json.dumps(out.pop(big)))
+    budget = budget if budget > 0 else WATCH_MAX_BYTES
+    if cursor is None:
+        out["cursor"] = first_cursor(trader, account, now, now_ms, kept)
+    else:
+        out["fills"], out["cursor"] = watch_fills(trader, account, cursor, state, now, entries, now_ms, budget, kept)
+    flows["transferredOutUsd"] += kept["x"]
+    out["flows"] = {k: round(v, 6) for k, v in flows.items()}
+    if unvalued or kept["u"]:
+        out["flows"]["unvaluedOut"] = True
+    return out
+
+
+def balance_mark(account):
+    """A short digest of every balance read: any deposit, withdrawal, transfer or trade moves it."""
+    rows = sorted([v["subaccount_id"], a, round(n, 9)] for v in account["accounts"] for a, n in v["balances"].items())
+    return hashlib.sha256(json.dumps(rows).encode()).hexdigest()[:16]
+
+
+def carried_cursor(cursor, state, kept):
+    """The cursor given back as it was, unless what it carries besides the trades has moved."""
+    body = {**{k: v for k, v in state.items() if k not in kept}, **{k: v for k, v in kept.items() if v}}
+    return cursor if body == state else encode_cursor(body)
+
+
+def new_cursor(ts, pos, seen, totals, kept, entries=None):
+    """The cursor for `ts`, carrying the positions then, the trades returned within the overlap, the
+    running totals of orders still resting, and the entry price of each option still held."""
+    held = {k: round(v, 9) for k, v in pos.items() if abs(v) > 1e-12}
+    e = {k: round(v, 6) for k, v in (entries or {}).items()
+         if k in held and v is not None and parse_option(k.split("|", 1)[1])}
+    return encode_cursor({"t": ts, "p": held,
+                          "s": {i: t for i, t in seen.items() if t >= ts - WATCH_OVERLAP_MS}, "o": totals,
+                          **({"e": e} if e else {}), **{k: v for k, v in kept.items() if v}})
+
+
+def first_cursor(trader, account, now, now_ms, kept):
+    """No cursor: no fills, and a cursor just after the newest trade, with the positions now. What the
+    lookback's trades sent to others is counted from the start."""
+    rows = trade_rows(trader, account, now_ms - WATCH_FIRST_LOOKBACK_MS)
+    if rows and now_ms - rows[-1]["timestamp"] < WATCH_QUIET_MS:
+        raise Unreadable("a trade a moment ago may not show in the positions yet; read again next tick")
+    ts = rows[-1]["timestamp"] if rows else now_ms - WATCH_FIRST_LOOKBACK_MS
+    count_left(trader, group_events(rows), rows, kept)
+    return new_cursor(ts, now, {r["trade_id"]: r["timestamp"] for r in rows}, {}, kept, entries_of(account))
+
+
+def count_left(trader, events, rows, kept):
+    usd, unvalued = left_in_trades(trader, events, rows)
+    kept["x"] = round(kept["x"] + usd, 6)
+    kept["u"] = 1 if unvalued else kept["u"]
+
+
+def watch_fills(trader, account, cursor, state, now, entries, now_ms, budget, kept):
+    """(fills after the cursor, oldest first, within WATCH_MAX_EVENTS and `budget` bytes, cut on a
+    timestamp; the next cursor), walked forward from the positions at the cursor. Not the positions
+    Derive shows now: exit 1, read again, unless the newest trade is old enough that it never will."""
+    since, snap, seen = state["t"], state.get("p"), dict(state.get("s") or {})
+    known = {**(state.get("e") or {}), **{k: v for k, v in entries.items() if v is not None}}
+    rows = [r for r in trade_rows(trader, account, since - WATCH_OVERLAP_MS)
+            if r["trade_id"] not in seen and ("s" in state or r["timestamp"] > since)]
+    if not rows:
+        due = settlements(snap or {}, now, now_ms, known)
+        if due:
+            pos = {k: v for k, v in snap.items() if k not in due}
+            return list(due.values()), new_cursor(since, pos, seen, dict(state.get("o") or {}), kept, known)
+        return [], carried_cursor(cursor, state, kept)
+    events = group_events(rows)
+    start = dict(snap) if snap is not None else walked_back(now, events)
+    if snap is not None and not same_positions(walk(start, events), now, now_ms / 1000):
+        if now_ms - events[-1]["ts"] < WATCH_REBASE_SEC * 1000:
+            raise Unreadable("Derive's positions do not match its trade history yet (a fill not shown in "
+                             "the positions, or a trade not listed); read again next tick")
+        start = walked_back(now, events)  # a settlement or a move with no trade row: taken as it is
+    label(events, start)
+    cash_before(events, account["free_usd"])
+    ctx = {"carried": dict(state.get("o") or {}), "rows": rows, "history": {}, "totals": {}}
+    fills, pos, last_ts, used, size, count = [], dict(start), since, {}, 0, 0
+    for e in events:
+        if (count >= WATCH_MAX_EVENTS or size >= budget) and e["ts"] != last_ts:
+            break
+        count += 1
+        for r in e["rows"]:
+            used[r["trade_id"]] = r["timestamp"]
+        pos[e["key"]] = pos.get(e["key"], 0.0) + e["signed"]
+        last_ts = e["ts"]
+        for part in e.get("parts") or []:
+            fills.append(watch_fill(trader, ctx, e, part, entries))
+            size += len(json.dumps(fills[-1]))
+        if e.get("route") == "ioc":
+            ref, last = "%s:%s" % (e["sid"], e["ref"]), e["rows"][-1]
+            base = ctx["totals"].get(ref) or ctx["carried"].get(ref)
+            if base:
+                ctx["totals"][ref] = [last["timestamp"], last["trade_id"], base[2] + abs(e["signed"])]
+    count_left(trader, events[:count], rows, kept)
+    seen.update(used)
+    if count == len(events):
+        due = settlements(pos, now, now_ms, known)
+        fills += list(due.values())
+        pos = {k: v for k, v in pos.items() if k not in due}
+    resting = {"%s:%s" % (v["subaccount_id"], o["order_id"]) for v in account["accounts"] for o in v["open_orders"]}
+    totals = {ref: v for ref, v in {**ctx["carried"], **ctx["totals"]}.items() if ref in resting}
+    return fills, new_cursor(last_ts, pos, seen, totals, kept, known)
+
+
+def entries_of(account):
+    return {pos_key(v["subaccount_id"], p["instrument"]): p.get("entry_price")
+            for v in account["accounts"] for p in v["positions"] if p["size"]}
+
+
+def settlement_price(parts):
+    """The price Derive settled an option's expiry at, or None while it has not printed it."""
+    got = public("public/get_option_settlement_prices", {"currency": parts["underlying"], "expiry": 0}) or {}
+    row = next((r for r in got.get("expiries") or [] if int(num(r.get("utc_expiry_sec"))) == parts["expiry_sec"]), {})
+    return num(row.get("price")) or None
+
+
+def settlements(held, now, now_ms, entries):
+    """{position key: its close fill} for each option held past its expiry that Derive no longer shows:
+    settled to cash at its settlement value, which no trade row records. One whose settlement price
+    Derive has not printed yet waits for a later read."""
+    out = {}
+    for k, size in sorted(held.items()):
+        sid, name = k.split("|", 1)
+        parts = parse_option(name)
+        if not parts or abs(size) <= 1e-12 or parts["expiry_sec"] > now_ms / 1000 or abs(now.get(k, 0.0)) > 1e-12:
+            continue
+        price = settlement_price(parts)
+        if price is None:
+            continue
+        value = max(0.0, price - parts["strike"]) if parts["type"] == "C" else max(0.0, parts["strike"] - price)
+        qty, side = abs(size), "short" if size < 0 else "long"
+        fill = {"price": round(value, 6), "amountUsd": round(value * qty, 6), "feeUsd": 0.0,
+                "quantity": round(qty, 9), "venueRef": "settle:%s" % name,
+                "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(parts["expiry_sec"])), "realisedUsd": None}
+        entry = entries.get(k)
+        if entry is not None:
+            fill["realisedUsd"] = round((entry - value) * qty if side == "short" else (value - entry) * qty, 6)
+        out[k] = {"idempotencyKey": "%s:%s:settle:%s" % (COPY_VENUE, sid, name), "market": COPY_MARKET,
+                  "verb": "close", "side": side, "instrument": watch_instrument(name), "fill": fill,
+                  "route": "settlement", "settled": True, "positionFraction": 1.0}
+    return out
+
+
+def group_events(rows):
+    """Derive's rows as events in time order, keyed from the row alone (Derive answers "does not exist"
+    for an order once it has filled): an RFQ by its quote; an order's taker rows as one fill; each
+    piece it filled as a maker (resting) on its own; and position transfers (no trade to copy)."""
+    events, by_ref, legs = [], {}, {}
+    for r in rows:
+        sid, name = r["subaccount_id"], str(r["instrument_name"])
+        signed = num(r.get("trade_amount")) * (1 if r.get("direction") == "buy" else -1)
+        if r.get("is_transfer"):
+            events.append({"transfer": True, "key": pos_key(sid, name), "signed": signed, "rows": [r],
+                           "ts": r["timestamp"], "sid": sid, "name": name, "market": market_of(name)})
+            continue
+        # A block trade may name no order or quote: its fills still need keys of their own.
+        ref = str(r.get("quote_id") or r.get("order_id") or r.get("block_trade_id") or r["trade_id"])
+        route = "rfq" if r.get("quote_id") else \
+            "gtc" if r.get("liquidity_role") == "maker" and r.get("order_id") else "ioc"
+        legs.setdefault((sid, ref), set()).add(name)
+        gid = (sid, ref, name, route) + ((r["timestamp"],) if route == "gtc" else ())
+        if gid in by_ref:
+            e = by_ref[gid]
+            e["rows"].append(r)
+            e["signed"] += signed
+            e["ts"] = r["timestamp"]
+            continue
+        e = {"transfer": False, "key": pos_key(sid, name), "signed": signed, "rows": [r], "ts": r["timestamp"],
+             "sid": sid, "ref": ref, "name": name, "route": route, "market": market_of(name),
+             "buy": r.get("direction") == "buy"}
+        by_ref[gid] = e
+        events.append(e)
+    for e in events:
+        e["signed"] = round(e["signed"], 12)
+        e["multi"] = not e["transfer"] and len(legs[(e["sid"], e["ref"])]) > 1
+    return events
+
+
+def walk(start, events):
+    pos = dict(start)
+    for e in events:
+        if e["market"] == "spot":
+            continue  # a balance, not a position
+        pos[e["key"]] = round(pos.get(e["key"], 0.0) + e["signed"], 12)
+    return {k: v for k, v in pos.items() if abs(v) > 1e-12}
+
+
+def walked_back(now, events):
+    pos = dict(now)
+    for e in reversed(events):
+        if e["market"] == "spot":
+            continue
+        pos[e["key"]] = round(pos.get(e["key"], 0.0) - e["signed"], 12)
+    return {k: v for k, v in pos.items() if abs(v) > 1e-12}
+
+
+def label(events, start):
+    """Each fill as the position before it makes it: an open (or an add), a close, or, through zero, a
+    close of the old side and an open of the new one."""
+    pos = dict(start)
+    for e in events:
+        before = pos.get(e["key"], 0.0)
+        if e["market"] == "spot":
+            before = 0.0 if e["signed"] > 0 else abs(e["signed"])
+        else:
+            pos[e["key"]] = round(before + e["signed"], 12)
+        if e["transfer"]:
+            continue
+        qty = abs(e["signed"])
+        gross = sum(num(r.get("trade_price")) * num(r.get("trade_amount")) for r in e["rows"])
+        fee = sum(num(r.get("trade_fee")) for r in e["rows"])
+        price = gross / qty if qty else 0.0
+        pnl = [r.get("realized_pnl") for r in e["rows"] if r.get("realized_pnl") not in (None, "")]
+
+        def part(verb, side, amount, suffix="", fraction=None):
+            share = amount / qty if qty else 0.0
+            return {"verb": verb, "side": side, "qty": amount, "gross": price * amount, "fee": fee * share,
+                    "suffix": suffix, "fraction": fraction, "pnl": sum(num(v) for v in pnl) if pnl else None}
+
+        opening_side = "long" if e["buy"] else "short"
+        if abs(before) <= 1e-12 or (before > 0) == e["buy"]:
+            e["parts"] = [part("open", opening_side, qty)]
+        elif qty <= abs(before) + 1e-9:
+            e["parts"] = [part("close", "short" if before < 0 else "long", qty,
+                               fraction=max(1e-6, min(1.0, round(qty / abs(before), 6))))]
+        else:
+            e["parts"] = [part("close", "short" if before < 0 else "long", abs(before), fraction=1.0),
+                          part("open", opening_side, qty - abs(before), suffix=":flip")]
+            e["parts"][1]["pnl"] = None
+
+
+def cash_effect(p, strike_lock):
+    if p["verb"] == "close":
+        return (strike_lock - p["gross"] - p["fee"]) if p["side"] == "short" else (p["gross"] - p["fee"])
+    return (p["gross"] - p["fee"] - strike_lock) if p["side"] == "short" else -(p["gross"] + p["fee"])
+
+
+def cash_change(e, p):
+    if e["market"] == "spot":
+        return -(p["gross"] + p["fee"]) if e["buy"] else p["gross"] - p["fee"]
+    if e["market"] == "perps":
+        return (p["pnl"] or 0.0) - p["fee"]
+    option = parse_option(e["name"])
+    return cash_effect(p, option["strike"] * p["qty"] if option["type"] == "P" else 0.0)
+
+
+def cash_before(events, cash_now):
+    """Free USDC before each fill, worked back from what is free now."""
+    cash = cash_now
+    for e in reversed(events):
+        if e["transfer"]:
+            continue
+        for p in reversed(e["parts"]):
+            cash -= cash_change(e, p)
+            p["cash_before"] = cash
+
+
+def needs_cash(part, name):
+    """An open is sized against cash, except a sold call (backed by the asset)."""
+    return bool(parse_option(name)) and part["verb"] == "open" \
+        and not (part["side"] == "short" and name.endswith("-C"))
+
+
+def off_mark(part, fill):
+    """(what the fill gave away against the mark in USD, whether that is off the mark), or None
+    without a mark. A buy above the mark or a sale below it gives something away."""
+    mark, price, qty = fill.get("markPrice"), fill["price"], fill["quantity"]
+    if mark is None or not qty or part["side"] not in ("long", "short"):
+        return None
+    buys = (part["verb"] == "open") == (part["side"] == "long")
+    diff = max(0.0, price - mark if buys else mark - price)
+    usd = diff * qty
+    return usd, usd > OFF_MARK_MIN_USD and (mark <= 0 or diff / mark > OFF_MARK_SHARE)
+
+
+def watch_fill(trader, ctx, e, part, entries):
+    rows, parts = e["rows"], parse_option(e["name"])
+    key = "%s:%s:%s" % (COPY_VENUE, e["sid"], e["ref"])
+    if e["route"] == "gtc":
+        last = rows[-1]
+        done = filled_before(trader, ctx, e["sid"], rows[0].get("order_id"), last["timestamp"], last["trade_id"]) \
+            + num(last.get("trade_amount"))
+        key += ":%s" % amount_text(done)
+        ctx["totals"]["%s:%s" % (e["sid"], e["ref"])] = [last["timestamp"], last["trade_id"], done]
+    if e["multi"]:
+        key += ":" + e["name"]
+    key += part["suffix"]
+    qty = part["qty"]
+    fill = {"price": round(part["gross"] / qty, 6) if qty else 0.0, "amountUsd": round(part["gross"], 6),
+            "feeUsd": round(part["fee"], 6), "quantity": round(qty, 9), "venueRef": e["ref"],
+            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(e["ts"] / 1000)), "realisedUsd": None}
+    if all(r.get("mark_price") not in (None, "") for r in rows):
+        fill["markPrice"] = round(sum(num(r["mark_price"]) * num(r.get("trade_amount")) for r in rows)
+                                  / sum(num(r.get("trade_amount")) for r in rows), 6)
+    out = {"idempotencyKey": key, "market": e["market"], "verb": part["verb"], "side": part["side"],
+           "instrument": watch_instrument(e["name"]), "fill": fill, "route": e["route"]}
+    adverse = off_mark(part, fill)
+    if adverse is not None:
+        fill["adverseUsd"] = round(adverse[0], 6)
+        if adverse[1]:
+            out["offMark"] = True
+    label_ = next((str(r["label"]) for r in rows if r.get("label")), None)
+    if label_:
+        out["clientRef"] = label_  # the order's label: a copy's own orders carry their action's key
+    if not parts:
+        out["copyable"] = False  # perps and spot are reported so no trade goes unseen, never copied
+    if part["verb"] == "close":
+        out["positionFraction"] = part["fraction"]
+        entry = entries.get(e["key"])
+        if part["pnl"] is not None:
+            fill["realisedUsd"] = round(part["pnl"], 6)
+        elif entry:
+            fill["realisedUsd"] = round(entry * qty - (part["gross"] + part["fee"]) if part["side"] == "short"
+                                        else (part["gross"] - part["fee"]) - entry * qty, 6)
+    elif needs_cash(part, e["name"]):
+        # The server sizes copies from these and the wallet's own cash, which only it can read. A sold
+        # call is backed by the asset, not cash: listed as it is, with neither.
+        out["spendUsd"] = round(parts["strike"] * qty if part["side"] == "short" else part["gross"] + part["fee"], 6)
+        out["venueCashBeforeUsd"] = round(max(0.0, part["cash_before"]), 6)
+    return out
+
+
+# --- copy-grant: a read-only key for the verifier ----------------------------------
+
+GRANT_DAYS = 365
+#: An old key a new grant replaces is cut to this (Derive has no revoke).
+GRANT_RETIRE_SEC = 20 * 60
+GRANT_LABEL = "butler-copy-readonly"
+GRANT_PURPOSE = {"login": "Derive login, to register a read-only key for copy trading",
+                 "key": "Derive: a read-only key for copy trading (it cannot trade, move or withdraw)",
+                 "retire": "Derive: end the copy-trading read-only key this one replaces, in 20 minutes"}
+
+
+def b64_json(value):
+    return base64.urlsafe_b64encode(json.dumps(value, separators=(",", ":")).encode()).decode().rstrip("=")
+
+
+def un_b64_json(text):
+    try:
+        return json.loads(base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)))
+    except ValueError:
+        raise Refused("the pending is not one copy-grant gave")
+
+
+def grant_action(p, address, expiry):
+    """The owner's SET_SESSION_KEY action for `address` with no trading scope, as the probe registered."""
+    return rail.derive_action(0, int(p["nonce"]), rail.DERIVE_SET_SESSION_KEY_MODULE,
+                              rail.abi_session_key_data(address, expiry, ()), p["action_expiry"], p["wallet"],
+                              p["wallet"])
+
+
+def grant_pending(args):
+    """The pending a resumed grant carries: BEVO_VERIFY_PENDING, which no other user can read as they can
+    a command line, else --resume. Both given must agree."""
+    env = os.environ.get("BEVO_VERIFY_PENDING") or ""
+    if env and args.resume and env != args.resume:
+        raise Refused("BEVO_VERIFY_PENDING and --resume differ; nothing was done")
+    return env or args.resume or ""
+
+
+def copy_grant(args):
+    """A read-only Derive key for the verifier's wallet, made here: the wallet's login signature, then its
+    signature of the key's registration (and of retiring the key it replaces), each asked for in turn.
+
+    The verifier keeps nothing between runs, so the key travels in `pending` from step to step: the
+    same secret the final credential holds, which the server keeps the same way. It can only read."""
+    import verifier_key
+    wallet = rail.WALLET["override"]
+    pending = grant_pending(args)
+    if not pending:
+        try:
+            old = json.loads(os.environ.get("BEVO_VERIFY_CREDENTIAL") or "null") or {}
+            old = verifier_key.address_of(int(str(old["key"]), 16))
+        except (ValueError, TypeError, KeyError, AttributeError):
+            old = None
+        key = verifier_key.new_key()
+        p = {"v": 1, "wallet": wallet, "key": hex(key), "expiry": int(time.time()) + GRANT_DAYS * 86400,
+             "stamp": str(int(time.time() * 1000)), "step": "login", "old": old}
+        return grant_ask(p, "personalMessage", p["stamp"])
+    p = un_b64_json(pending)
+    if not isinstance(p, dict) or p.get("v") != 1 or str(p.get("wallet", "")).lower() != wallet.lower():
+        raise Refused("the pending is not one copy-grant gave for this wallet")
+    sig = args.signature or os.environ.get("BEVO_VERIFY_SIGNATURE") or ""
+    address = verifier_key.address_of(int(p["key"], 16))
+    if p["step"] == "login":
+        grant_signed(rail.eip191_digest(p["stamp"]), sig, wallet)
+        p.update(login=sig, step="key", **grant_nonce())
+        return grant_ask(p, "typedData", grant_action(p, address, p["expiry"]))
+    typed = grant_action(p, p["old"] if p["step"] == "retire" else address,
+                         p["retire_expiry"] if p["step"] == "retire" else p["expiry"])
+    grant_signed(rail.derive_action_digest(typed), sig, wallet)
+    message = typed["message"]
+    registration = {
+        "wallet": wallet, "public_session_key": p["old"] if p["step"] == "retire" else address,
+        "expiry_sec": p["retire_expiry"] if p["step"] == "retire" else p["expiry"], "protocol_scopes": [],
+        "offchain_scopes": ["account_info"], "label": GRANT_LABEL, "module": rail.DERIVE_SET_SESSION_KEY_MODULE,
+        "nonce": message["nonce"], "signer": wallet, "signature": sig,
+        "signature_expiry_sec": int(message["expiry"])}
+    try:
+        res = rail.derive_private("private/set_session_key", registration,
+                                  rail.derive_headers(wallet, p["stamp"], p["login"]))
+    except Unreadable:
+        if derive_accounts(wallet):
+            raise
+        # No account to register against yet. This reads nothing: once there is an account, copy-watch
+        # answers no_credential to it, and the next grant registers a key.
+        return {"credential": {"noAccount": True}, "expiresAt": None}
+    if p["step"] == "key":
+        # The key reads only the subaccounts it was registered with: Derive names them.
+        p["subaccounts"] = [int(i) for i in res.get("subaccount_ids") or
+                            (public("public/get_subaccounts", {"wallet": wallet}) or {}).get("subaccount_ids") or []]
+        if p.get("old") and p["old"].lower() != address.lower():
+            p.update(step="retire", retire_expiry=int(time.time()) + GRANT_RETIRE_SEC, **grant_nonce())
+            return grant_ask(p, "typedData", grant_action(p, p["old"], p["retire_expiry"]))
+    return {"credential": {"key": p["key"], "address": address, "expirySec": p["expiry"],
+                           "subaccounts": p["subaccounts"]},
+            "expiresAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(p["expiry"]))}
+
+
+def grant_nonce():
+    now = time.time()
+    return {"nonce": str(int(now * 1000) * 1_000_000 + secrets.randbelow(1_000_000)), "action_expiry": int(now) + 3600}
+
+
+def grant_signed(digest, sig, wallet):
+    if (rail.recover_address(digest, sig) or "").lower() != wallet.lower():
+        raise Refused("the signature is not %s's over what was asked; nothing was registered" % wallet)
+
+
+def grant_ask(p, kind, payload):
+    return {"needsSignature": {"kind": kind, "payload": payload, "purpose": GRANT_PURPOSE[p["step"]]},
+            "pending": b64_json(p)}
 
 
 # --- cancel and orders ------------------------------------------------------------------------
@@ -1535,6 +3224,10 @@ def deposit(args):
     return rail.deposit(args.amount, args.idempotency_key, mode)
 
 
+def home(args):
+    return rail.send_home(args.idempotency_key)
+
+
 #: Read-only commands that live in their own modules; each takes the rest of the command line.
 READS = {"markets": ("quote", ["chain"]), "chain": ("quote", ["chain"]), "screen": ("quote", ["screen"]),
          "minimum": ("quote", ["minimum"]), "quote": ("quote", ["quote"]), "ticker": ("market", ["ticker"]),
@@ -1563,6 +3256,10 @@ OTHER_WALLET_REFUSAL = (
     "filed: reading it is `account --wallet <address>`; its money comes out with its duty's own "
     "teardown, and an old options-trading duty's wallet with `acp options withdraw` "
     "(references/account.md)")
+
+
+NO_OWN_WALLET = ("this duty has no Butler wallet of its own, so it may only read; nothing was done. A duty "
+                 "that trades or moves money is filed with its own wallet")
 
 
 def watch_balance(argv):
@@ -1630,7 +3327,45 @@ def main(argv=None):
     how.add_argument("--amount", type=str, help="USDC to withdraw, to at most 6 decimals")
     how.add_argument("--all", action="store_true", help="every free USDC, to the last unit")
     p.add_argument("--idempotency-key", required=True)
+    p = sub.add_parser("home", parents=[common], help="a duty's own wallet's USDC back to the owner's main wallet")
+    p.add_argument("--idempotency-key", required=True)
+    # A copy's own commands. They run only inside the copy duty, on its
+    # own wallet, which is found as for any duty: they take no --wallet.
+    p = sub.add_parser("copy-setup", help="a copy duty: trading key and funding, resumable")
+    p.add_argument("--idempotency-key", required=True)
+    p.add_argument("--usd", help="move at most this much of the wallet's cash to Derive, fees included")
+    p = sub.add_parser("copy", help="a copy duty: one copied action, sized and placed once")
+    p.add_argument("--action", required=True, help="the action, as JSON")
+    p.add_argument("--idempotency-key", required=True)
+    p = sub.add_parser("copy-exit", help="a copy duty: close everything and withdraw, resumable")
+    p.add_argument("--idempotency-key", required=True)
+    p = sub.add_parser("copy-watch", help="a duty: what its wallet holds at Derive and its fills, read only")
+    p.add_argument("--cursor", help="the cursor the last copy-watch gave")
+    p = sub.add_parser("copy-grant", help="the verifier: a read-only key for BEVO_VERIFY_WALLET")
+    p.add_argument("--resume", help="the pending the last step gave (BEVO_VERIFY_PENDING is preferred)")
+    p.add_argument("--signature", help="the wallet's signature of the payload the last step asked for")
     args = parser.parse_args(argv)
+    if verifying() or args.op == "copy-grant":
+        return verify_main(args)
+    if args.op in COPY_COMMANDS:
+        args.wallet, args.auto_execute = None, False
+    if not args.wallet:
+        # In a duty with its own wallet, that wallet, signing hands-free: the duty's code never
+        # names a wallet, which keeps it publishable for copying.
+        try:
+            own = rail.duty_wallet()
+        except Unreadable as exc:
+            print("error: %s" % exc, file=sys.stderr)
+            print(json.dumps(rail.envelope(1, None, str(exc)), indent=None if args.op in COPY_COMMANDS else 2))
+            return 1
+        if own:
+            args.wallet, args.auto_execute = own, True
+        elif os.environ.get("BEVO_SERVICE_ID") and args.op not in ("orders", "copy-watch"):
+            # A duty with no wallet of its own only reads: acting as the main wallet would file the
+            # owner's cards and move the owner's money.
+            print("refused: %s" % NO_OWN_WALLET, file=sys.stderr)
+            print(json.dumps(rail.envelope(2, None, NO_OWN_WALLET), indent=None if args.op in COPY_COMMANDS else 2))
+            return 2
     rail.AUTO_EXECUTE = args.auto_execute
     rail.IN_DUTY = args.auto_execute
     op = "setup" if args.op == "login" else args.op
@@ -1646,9 +3381,35 @@ def main(argv=None):
             print(json.dumps(rail.envelope(2, None, OTHER_WALLET_REFUSAL), indent=2))
             return 2
         rail.WALLET["override"] = args.wallet
+    if op in COPY_COMMANDS:
+        return rail.serve(COPY_COMMANDS[op], args, Anomaly, one_line=True)
     run = {"setup": login, "orders": orders, "cancel": cancel, "withdraw": withdraw,
-           "deposit": deposit}.get(op, trade)
+           "deposit": deposit, "home": home}.get(op, trade)
     return rail.serve(run, args, Anomaly)
+
+
+def verify_main(args):
+    """The platform verifier (BEVO_VERIFY=1) runs only copy-watch and copy-grant, for
+    BEVO_VERIFY_WALLET, with no Butler command, vault or state between runs."""
+    wallet = os.environ.get("BEVO_VERIFY_WALLET") or ""
+    why = None
+    if not verifying():
+        why = "copy-grant runs only in the verifier (BEVO_VERIFY=1); nothing was done"
+    elif args.op not in ("copy-watch", "copy-grant"):
+        why = "the verifier runs only copy-watch and copy-grant; nothing was done"
+    elif not rail.ADDRESS.match(wallet):
+        why = "BEVO_VERIFY_WALLET must be a 0x address; nothing was done"
+    if why:
+        print("refused: %s" % why, file=sys.stderr)
+        print(json.dumps(rail.envelope(2, None, why)))
+        return 2
+    rail.WALLET["override"] = rail.checksummed(wallet)
+    rail.AUTO_EXECUTE = rail.IN_DUTY = False
+    return rail.serve(COPY_COMMANDS[args.op], args, Anomaly, one_line=True)
+
+
+COPY_COMMANDS = {"copy-setup": copy_setup, "copy": copy, "copy-exit": copy_exit, "copy-watch": copy_watch,
+                 "copy-grant": copy_grant}
 
 
 if __name__ == "__main__":

@@ -544,7 +544,8 @@ def worked(action, name, inst, size, price, fee, mark, need_usd=0.0, worst=None,
               "FEE_USD": rnd(fee, 2), "SIZE_STEP": num(inst.get("amount_step")),
               "MIN_SIZE": num(inst.get("minimum_amount")), "TICK_SIZE": tick,
               "MAKER_FEE_RATE": maker_rate,
-              "DERIVE_SCRIPTS": os.path.dirname(os.path.realpath(__file__))}
+              "DERIVE_SCRIPTS": os.path.dirname(os.path.realpath(__file__)),
+              "DERIVE_PY": os.path.join(os.path.dirname(os.path.realpath(__file__)), "derive.py")}
     if worst != price:
         params["FILL_NOW_PRICE"] = price
     return {"worked": {

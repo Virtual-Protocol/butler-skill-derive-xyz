@@ -447,7 +447,7 @@ OWN_ADDRESS = "0x00000000000000000000000000000000000000e7"
 #: The venue's deposit address for its own wallet, as derive.py deposit --plan answers it.
 DEPOSIT_TO = "0x00000000000000000000000000000000000000d1"
 SETTINGS = {"NAME": "ETH puts", "ALLOCATION_USD": 1000,
-            "NEED_USD": 750, "TIMES": 1, "DERIVE_PY": "/x/derive.py"}
+            "NEED_USD": 750, "TIMES": 1, "DERIVE_PY": os.path.join(SCRIPTS, "derive.py")}
 TICK = 300
 
 
@@ -475,10 +475,13 @@ def run(world, ticks, rule=None, keep=False, **settings):
         {"label": "other", "chainType": "ethereum", "status": "active", "address": "0x" + "1" * 40,
          "boundDutyId": None},
         {"label": "eth-puts", "chainType": "ethereum", "status": "active", "address": OWN_ADDRESS,
-         "boundDutyId": "svc"}]}
+         "boundDutyId": None if world.get("unbound") else "svc"}]}
     bevo.balance = lambda: types.SimpleNamespace(cash_usd=world["cash"])
     bevo.notify = lambda text, quiet=False, push=None: notes.append(text)
     bevo.log = lambda text: None
+    if world.get("sdk"):  # an SDK with copy trading's two calls; an older one has neither
+        bevo.copy_report = lambda report: world.setdefault("reports", []).append(report)
+        bevo.ready = lambda: world.__setitem__("ready_calls", world.get("ready_calls", 0) + 1)
 
     def status(state, **values):
         statuses.append(state)
@@ -533,9 +536,8 @@ def run(world, ticks, rule=None, keep=False, **settings):
         "unknown", "unread" (a read failed; nothing done) or "refused:<why>". A key that ran
         answers the same again; no fate left, it waits."""
         script, args = os.path.basename(argv[1]), list(argv[2:])
-        assert args[args.index("--wallet") + 1] == OWN_ADDRESS
-        del args[args.index("--wallet"):args.index("--wallet") + 2]
-        args.remove("--auto-execute")
+        # Its code never names a wallet: derive.py finds the one bound to the duty itself.
+        assert "--wallet" not in args and "--auto-execute" not in args, args
         if args == ["setup"]:
             world.setdefault("logins", []).append(True)
             world["login_needed"] = False
@@ -567,6 +569,8 @@ def run(world, ticks, rule=None, keep=False, **settings):
         fate = world["ledger"][key]
         if fate == "executed":
             body = {"venue": script[:-3], "filled_size": 0.5, **world.get("answers", {}).get(args[0], {})}
+            if world.get("copy"):
+                body["copy"] = world["copy"]
             return types.SimpleNamespace(stdout=json.dumps(body), stderr="", returncode=0)
         if fate == "unknown":
             return types.SimpleNamespace(stdout="", stderr="anomaly: its outcome is unknown", returncode=3)
@@ -576,14 +580,65 @@ def run(world, ticks, rule=None, keep=False, **settings):
 
     def fake_run(argv, **kwargs):
         sub = argv[2] if argv[0] == sys.executable and len(argv) > 2 else None
-        if sub == "deposit":  # where its deposit lands
-            assert "--plan" in argv
+        if sub == "deposit":  # derive.py works out the venue's address and files the move itself
+            assert "--plan" not in argv and "--wallet" not in argv, argv
             world.setdefault("plans", []).append(argv[2:])
             if world.get("plan_error"):
                 return types.SimpleNamespace(stdout="", stderr="refused: " + world["plan_error"], returncode=2)
-            amount = argv[argv.index("--amount") + 1]
-            plan = {"amount_in": amount, "chain_out": 1, "recipient": DEPOSIT_TO, "slippage": "0.5"}
-            return types.SimpleNamespace(stdout=json.dumps({"filed": False, "plan": plan}), stderr="", returncode=0)
+            amount, key = argv[argv.index("--amount") + 1], argv[argv.index("--idempotency-key") + 1]
+            world.setdefault("deposit_keys", []).append(key)
+            # `deposit_codes`: the next runs end with these exit codes (1 unread, 3 unclear, 2 refused).
+            if world.get("deposit_codes"):
+                code = world["deposit_codes"].pop(0)
+                said = {1: "error: Derive did not answer", 2: "refused: the route lands short",
+                        3: "anomaly: the send's outcome was not recorded"}[code]
+                return types.SimpleNamespace(stdout="", stderr=said, returncode=code)
+            # Its own wallet's deposit is a bridge to itself, then a send: `bridge_runs` runs of the
+            # same key answer that the bridge is still landing before the send goes.
+            runs = world.setdefault("deposit_runs", {})
+            runs[key] = runs.get(key, 0) + 1
+            if runs[key] <= world.get("bridge_runs", 0):
+                return types.SimpleNamespace(stdout=json.dumps({"filed": True, "stage": "bridging"}), stderr="",
+                                             returncode=0)
+            if key in world.setdefault("deposited", []):
+                return types.SimpleNamespace(stdout=json.dumps({"filed": True, "stage": "sent", "already_done": True}),
+                                             stderr="", returncode=0)
+            world["deposited"].append(key)
+            commands.append("acp trade --token-in usdc --chain-in 8453 --amount-in %s --token-out usdc "
+                            "--chain-out 1 --recipient %s --slippage 0.5 --idempotency-key %s --json"
+                            % (amount, DEPOSIT_TO, key))
+            world["cmd_ticks"].append(world["tick"])
+            world["cash"] -= float(amount)
+            world["landing"] = (world["tick"] + 2, float(amount) * 0.99)
+            return types.SimpleNamespace(stdout=json.dumps({"filed": True, "stage": "sent"}), stderr="", returncode=0)
+        if sub == "home":  # derive.py home: one bevo-wallet withdraw per chain, inside the skill
+            assert "--wallet" not in argv, argv
+            if world.get("wallet_unread"):
+                return types.SimpleNamespace(stdout="", stderr="error: its wallet's balances could not be read",
+                                             returncode=1)
+            key = argv[argv.index("--idempotency-key") + 1]
+            total, status = 0.0, "sent"
+            for chain, held in sorted(usdc().items()):
+                amount = int(held * 100) / 100
+                if amount < 1:
+                    continue
+                commands.append("bevo-wallet withdraw --wallet eth-puts --amount %.2f --token usdc --chain-id %d "
+                                "--idempotency-key %s:%d" % (amount, chain, key, chain))
+                world["cmd_ticks"].append(world["tick"])
+                if world.get("home_fails", 0) > 0:
+                    world["home_fails"] -= 1
+                    if world.get("sent_anyway"):  # it went through, but answered with an error
+                        send_home(chain, amount)
+                    status = "failed"
+                    break
+                if world.get("home_card"):
+                    total, status = total + amount, "asked"
+                    continue
+                send_home(chain, amount)
+                total += amount
+            empty = all(v < 1 for v in usdc().values())
+            answer = {"venue": "derive", "status": status, "usd": round(total, 2), "empty": empty}
+            return types.SimpleNamespace(stdout=json.dumps(answer), stderr="", returncode=0)
         if sub == "account":
             return types.SimpleNamespace(stdout=json.dumps(account_py(argv[3:])), stderr="", returncode=0)
         if sub in ("setup", "open", "buy", "close", "cancel", "withdraw"):
@@ -596,36 +651,8 @@ def run(world, ticks, rule=None, keep=False, **settings):
         if argv[0] == sys.executable:  # quote(): the helper
             world["quotes"].append(" ".join(argv[2:]))
             return types.SimpleNamespace(stdout=json.dumps(world["quote"]), stderr="", returncode=0)
-        if argv[:2] == ["bevo-wallet", "list"]:  # a read: not one of the commands it files
-            assert kwargs["env"]["BUTLER_OUTPUT"] == "json"
-            rows = [{"chainId": c, "symbol": "USDC", "amount": "%.6f" % v} for c, v in usdc().items()]
-            rows.append({"chainId": 1, "symbol": "ETH", "amount": "0.01"})
-            answer = {"wallets": [{"label": "other", "balances": []},
-                                  {"label": "eth-puts", "status": "active",
-                                   "balances": None if world.get("wallet_unread") else rows}]}
-            return types.SimpleNamespace(stdout=json.dumps(answer), stderr="", returncode=0)
-        commands.append(" ".join(argv))
-        world["cmd_ticks"].append(world["tick"])
-        if argv[0] == "bevo-wallet":
-            assert kwargs["env"]["BUTLER_OUTPUT"] == "json"
-            chain, amount = int(argv[argv.index("--chain-id") + 1]), float(argv[argv.index("--amount") + 1])
-            if world.get("home_fails", 0) > 0:
-                world["home_fails"] -= 1
-                if world.get("sent_anyway"):  # it went through, but answered with an error
-                    send_home(chain, amount)
-                answer = {"status": "unknown_outcome", "ok": False, "error": "unreachable"}
-                return types.SimpleNamespace(stdout=json.dumps(answer), stderr="", returncode=1)
-            if world.get("home_card"):
-                answer = {"status": "manual_signing_required", "ok": True, "asked": True}
-                return types.SimpleNamespace(stdout=json.dumps(answer), stderr="", returncode=0)
-            send_home(chain, amount)
-            answer = {"status": "executed", "ok": True, "asked": False, "executed": True}
-            return types.SimpleNamespace(stdout=json.dumps(answer), stderr="", returncode=0)
-        assert argv[:2] == ["acp", "trade"], argv  # its deposit, to the venue's address for its wallet
-        amount = float(argv[argv.index("--amount-in") + 1])
-        world["cash"] -= amount
-        world["landing"] = (world["tick"] + 2, amount * 0.99)
-        return types.SimpleNamespace(stdout="{}", stderr="", returncode=0)
+        # Its own code files no money move: deposits and sends home go through derive.py.
+        raise AssertionError("the duty ran %s itself" % " ".join(argv))
 
     def answered(argv, timeout=300):
         """bevo.run over fake_run: the Result the Butler's runtime builds from the same process."""
@@ -665,7 +692,100 @@ def count(notes, words):
     return sum(1 for n in notes if words in n)
 
 
+REPORT = {"schema": 1, "idempotencyKey": "derive-xyz:7:o-1", "venue": "derive-xyz", "verb": "open"}
+
+
+class CopyTrading(unittest.TestCase):
+    """A fill's `copy` report goes on to the Butler, and it says once a run that it can trade; an
+    older SDK without either call runs as before."""
+
+    def world(self, **more):
+        return {"free": 1000, "cash": 0, "px": 1480, "met": lambda w: True, "fates": ["executed"],
+                "copy": REPORT, **more}
+
+    def test_the_report_is_passed_on_and_ready_is_said_once(self):
+        world = self.world(sdk=True)
+        notes, _, _ = run(world, 4)
+        self.assertEqual(world["reports"], [REPORT])
+        self.assertEqual(world["ready_calls"], 1)
+        self.assertEqual(notes[-1], "DONE")
+
+    def test_ready_is_said_again_by_a_restarted_run(self):
+        world = self.world(sdk=True, met=lambda w: False)
+        run(world, 3)
+        run(world, 2, keep=True)
+        self.assertEqual(world["ready_calls"], 2)
+
+    def test_not_ready_says_nothing(self):
+        world = self.world(sdk=True, free=None, met=lambda w: False)
+        run(world, 3)
+        self.assertNotIn("ready_calls", world)
+
+    def test_an_older_sdk_trades_the_same(self):
+        world = self.world()
+        notes, _, commands = run(world, 4)
+        self.assertEqual(kinds(commands), ["open"])
+        self.assertEqual(notes[-1], "DONE")
+        self.assertNotIn("reports", world)
+
+    def test_a_fill_without_a_report_reports_nothing(self):
+        world = self.world(sdk=True, copy=None)
+        run(world, 4)
+        self.assertNotIn("reports", world)
+
+
+class TwoStepDeposit(unittest.TestCase):
+    def test_the_same_key_is_run_until_the_bridge_has_landed_then_trades(self):
+        world = {"free": None, "cash": 0, "px": 1480, "fates": ["executed"], "met": lambda w: True,
+                 "bridge_runs": 2, "script": {1: {"cash": 1020}}}
+        notes, statuses, commands = run(world, 10)
+        self.assertEqual(kinds(commands), ["deposit", "open"])
+        keys = [p[p.index("--idempotency-key") + 1] for p in world["plans"]]
+        self.assertEqual(keys, ["deposit:svc:0"] * 3)
+        self.assertEqual(world["state"].get("deposits"), 1)
+        self.assertNotIn("deposit_pending", world["state"])
+        self.assertIn("moving", statuses)
+        self.assertEqual(notes[-1], "DONE")
+
+    def test_its_trading_key_is_set_up_in_the_run_that_sends_not_the_one_that_bridges(self):
+        def opens(w):
+            if w.get("deposited") and w["free"] is None:
+                w["sent_reads"] = w.get("sent_reads", 0) + 1
+                if w["sent_reads"] >= 3:
+                    w["free"], w["login_needed"] = 0.0, True
+        world = {"free": None, "cash": 1020, "px": 1800, "met": lambda w: False, "on_read": opens, "bridge_runs": 1}
+        run(world, 1)
+        self.assertEqual((world.get("logins"), world["state"]["deposit_pending"]["key"]), (None, "deposit:svc:0"))
+        run(world, 1, keep=True)
+        self.assertEqual(world.get("logins"), [True])
+
+    def test_an_unclear_run_keeps_the_same_key_until_it_is_sent(self):
+        for code in (1, 3):
+            world = {"free": None, "cash": 0, "px": 1480, "fates": ["executed"], "met": lambda w: True,
+                     "bridge_runs": 1, "deposit_codes": [], "script": {1: {"cash": 1020}, 2: {"deposit_codes": [code]}}}
+            notes, _, commands = run(world, 10)
+            self.assertEqual(world["deposit_keys"], ["deposit:svc:0"] * 3, code)
+            self.assertEqual(kinds(commands), ["deposit", "open"], code)
+            self.assertEqual(world["state"]["deposited"], 1020, code)
+
+    def test_a_refused_step_drops_it_and_takes_it_off_what_was_deposited(self):
+        world = {"free": None, "cash": 0, "px": 1480, "fates": [], "met": lambda w: False,
+                 "bridge_runs": 1, "deposit_codes": [], "script": {1: {"cash": 1020}, 2: {"deposit_codes": [2]}}}
+        notes, _, _ = run(world, 3)
+        self.assertEqual(world["deposit_keys"], ["deposit:svc:0"] * 2)
+        self.assertNotIn("deposit_pending", world["state"])
+        self.assertEqual(world["state"]["deposited"], 0)
+        self.assertEqual(count(notes, "did not go to Derive yet: the route lands short"), 1)
+
+
 class OwnWallet(unittest.TestCase):
+    def test_a_wallet_found_by_its_label_is_the_one_derive_py_acts_as(self):
+        world = {"free": 1000, "cash": 0, "px": 1480, "met": lambda w: True, "fates": ["executed"],
+                 "unbound": True}
+        notes, _, commands = run(world, 4, WALLET_LABEL="eth-puts")
+        self.assertEqual(kinds(commands), ["open"])
+        self.assertEqual(world["state"]["wallet"], OWN_ADDRESS)
+
     def test_deposits_then_ready_then_trades_once(self):
         world = {"free": None, "cash": 0, "px": 1800, "fates": ["executed"],
                  "met": lambda w: w["px"] < 1500, "script": {1: {"cash": 1020}, 6: {"px": 1480}}}
@@ -673,10 +793,8 @@ class OwnWallet(unittest.TestCase):
         self.assertEqual(kinds(commands), ["deposit", "open"])
         self.assertEqual(commands[0], "acp trade --token-in usdc --chain-in 8453 --amount-in 1020 --token-out usdc "
                          "--chain-out 1 --recipient %s --slippage 0.5 --idempotency-key deposit:svc:0 --json" % DEPOSIT_TO)
-        self.assertEqual(world["plans"][0], ["deposit", "--amount", "1020", "--idempotency-key",
-                                             "deposit:svc:0", "--plan", "--wallet", OWN_ADDRESS, "--auto-execute"])
+        self.assertEqual(world["plans"][0], ["deposit", "--amount", "1020", "--idempotency-key", "deposit:svc:0"])
         self.assertTrue(commands[1].endswith("--idempotency-key trade:svc:0:0"))
-        self.assertEqual(world["plans"][0][-3:], ["--wallet", OWN_ADDRESS, "--auto-execute"])
         order = [next(i for i, n in enumerate(notes) if w in n) for w in ("ready on Derive", "Placing", "done,")]
         self.assertEqual(order, sorted(order))
         self.assertEqual(notes[-1], "DONE")

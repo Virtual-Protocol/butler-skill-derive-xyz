@@ -201,12 +201,12 @@ def trigger():
 The same for every duty, and why none of it is yours to write:
 
 - **Set up:** whatever USDC lands in its wallet (the funding card, a
-  top-up) it deposits on the venue, and trades nothing in that run: `derive.py deposit
-  --plan` works out its own wallet's address on Derive (its PRIME account, or the address
-  that opens it), then the
-  duty files one `acp trade` there itself, hands-free from its own wallet as its sends
-  are. It moves all of the wallet's cash, to the cent. Once it is there it
-  says it is ready, and only then reads the trigger. A wallet still empty after 30
+  top-up) it deposits on the venue, and trades nothing in that run: `derive.py deposit`
+  moves it to its own wallet on Ethereum (one `acp trade` with no recipient), then, run
+  again under the same key once that has landed, sends it from there to its account's
+  deposit address on Derive (its PRIME account, or the address that opens it), each step
+  hands-free from its own wallet. It moves all of the wallet's cash, to the cent. Once it
+  is there it says it is ready (`bevo.ready()`), and only then reads the trigger. A wallet still empty after 30
   minutes (a funding card declined or left waiting) is said once, with a push.
 - **Short** is checked on every run once it is ready, before the trigger matters: the
   owner hears it while there is still time to top up, and again if it fires while short.
@@ -464,3 +464,112 @@ And for the put itself: which strike, what size, and once or each time it drops?
 
 Short: "Your ETH put duty has $400 free on Derive; its next put needs $750. Want to top
 it up by $350?"
+
+## Copy trading
+
+A copy duty follows another owner's published Derive duty. The platform runs these commands,
+never the chat: `copy-setup` and `copy` inside the copy duty on its own wallet, the venue exit
+(`venue.py withdraw`) at its Stop, `copy-watch` and `copy-grant` in its verifier. Each answers one
+JSON line with `ok`.
+
+| Command | What it does | Answer |
+| --- | --- | --- |
+| `python3 scripts/derive.py copy-setup --idempotency-key K [--usd N]` | Sets up the trading key, then moves all of the wallet's cash onto Derive (a bridge to its own wallet on Ethereum, then a send to Derive's deposit address), under `K:deposit:<n>`. With `--usd N` (a copy whose duty runs several skills), it moves at most $N of the wallet's cash in all under K, the bridge's and Derive's fees coming out of it, and a bridge that reached Ethereum counting in full even when the send after it was refused (its cash stays in the wallet), so no rerun moves more than $N; N under $11, the copy minimum (Derive's own minimum deposit), answers `fatal: "below_minimum"` at once. K keeps the budget of its first run: a rerun with another `--usd`, or none, still runs with the first (and says so once on stderr). Once a deposit is sent, the run reads Derive every 10 s for up to 150 s and, when the cash shows, sets the key up and answers ready in that same run. Run again until ready; once ready it stays ready. | `{ready: true}`, `{ready: false, reason: "setting_up"}`, or `{ready: false, fatal: "below_minimum" \| "deposit_failed"}`, with `budgetUsd` (the budget K keeps) when it has one. Every answer carries `stages`: the UTC time (`2026-12-09T10:00:00Z`) each of `cash` (enough cash in the wallet to deposit), `bridge` (bridge filed), `bridged`, `sent` (sent to Derive), `credited` (Derive shows it), `key` (trading key set up) and `ready` was first reached under K; each is also a line on stderr. Without a budget, or with one of $11 or more, `below_minimum` comes only an hour after the first run under K with less than $11 seen in all, and never after a deposit was sent. With a budget, a run does not answer ready while $11 or more of it is left to move and that hour has not passed (the rest of the copy's funding may still be on its way to the wallet); after the hour it answers ready with what is on Derive. For ten minutes after an exit emptied the account it deposits nothing |
+| `python3 scripts/derive.py copy --action '<json>' --idempotency-key K` | Sizes the copied action to this copy and places it once (immediate-or-cancel, or RFQ when the leader used RFQ). | `{status: "executed", fill: {quantity, amountUsd, price, venueRef}}` or `{status: "skipped", reason}` |
+| `python3 scripts/derive.py copy-watch [--cursor C]` | Reads, signing nothing with the wallet and filing no card: what the wallet's account is worth at the mark (`equityUsd`), its free USDC (`cashUsd`), all it has deposited and withdrawn (`flows`, from Derive's deposit and withdrawal history), its positions, and its fills from Derive's trade history after `C`, oldest first, at most 100. With no `C`: no fills, and a cursor after the newest trade. No account, or no trading key ever set up: `notUsed: true`. A lapsed or refused key: exit 1, `error.code: "no_credential"`. Derive asking it to slow down: exit 1, `retry: true`, `error.code: "rate_limited"` (read again shortly). A failed read, or positions that do not yet match the trades (tried again next tick; after 10 minutes the positions are taken as they are): exit 1. The cursor carries the subaccount list (listed again every 10 minutes, or at once when a balance moves) and the flow totals (the four histories are read again only when a balance moves or the list is). Reads are one after another. | `{schema: 1, asOf, equityUsd, cashUsd, subaccounts, flows: {depositedUsd, withdrawnUsd, transferredOutUsd, unvaluedOut?}, positions, account, fills, cursor}`: `account` has `precheck`'s rows (`freeUsd`, `inTransitUsd`, `positions`, `orders`, `held`) and adds up to `equityUsd`: a sold put is worth the collateral it locks less its buy-back |
+| `python3 scripts/derive.py copy-grant [--resume P --signature S]` | Verifier only: a read-only key (no trading scope, bound to the subaccounts then) for `BEVO_VERIFY_WALLET`, after the wallet signs its login, the key, and cutting a replaced key to 20 minutes. `P` carries the key between steps, in env `BEVO_VERIFY_PENDING` (a command line is readable by every user on the host); `--resume P` still works, and the two given and different are refused. | `{needsSignature: {kind, payload, purpose}, pending}`, then `{credential: {key, address, expirySec, subaccounts}, expiresAt}` |
+| `python3 scripts/venue.py withdraw --walletid W --address A --all --json --idempotency-key K` (also `venue.py withdraw --idempotency-key K`, and `derive.py copy-exit --idempotency-key K`, the same code) | Cancels resting orders, closes every option at a fair price (the top of the book within 10% of Derive's mark, or at most $1 off it for the whole position; each order labelled with K), withdraws all free USDC to the copy's own wallet. An option that cannot be closed now is `kept` and the free cash leaves without it; a close that filled in this run, or is not finished, holds the cash for the next run, so the usual exit pays one withdrawal fee. A withdrawal whose card waits is carried on by the next run, never filed twice. Run again until empty: never while a deposit is still on its way to Derive. Once empty, the next `copy-setup` on that wallet starts afresh. | `{ok, venue, mode, moved, pending, kept, empty, withdrawalSent, holdUntil}`: `withdrawalSent` is everything withdrawn under K so far, net of Derive's fee, not this run's alone; `holdUntil` (unix seconds) the latest expiry plus 2 hours of an option that cannot be closed now, left out when there is none (null on the one-line answer of `venue.py withdraw --idempotency-key K` and `copy-exit`) |
+
+### Sizing a copied action
+
+- **Open:** spend = `cashFraction` x (the copy's free USDC on Derive + `book.cashUsd`, the
+  server's count of the copy wallet's cash and the copy's free cash on its other skills), so it
+  spends that share of the copy's whole cash. Only the free USDC on Derive is spent: an open
+  that would need more takes what is there.
+- **Sold put:** contracts = spend / strike, down to Derive's step. Sold at no less than the
+  leader's price less 5%.
+- **Bought option:** contracts = what spend buys at the leader's price plus 5%, Derive's fee
+  included, down to the step.
+- **An open's price** is held to 5% off the leader's and to 5% off Derive's mark, whichever is
+  better for the copy: a buy pays at most the lower of the two, a sale takes at least the higher.
+  What the book does not take at that price is not filled. An open against the side the copy
+  already holds in that option is skipped (`opposite_held`).
+- **Close:** `positionFraction` of what the copy holds in that option on the same side (all
+  of it from 0.999), reduce-only, no further off Derive's mark now than 10%, $1 for the whole
+  amount, or a tick, whichever is more, wherever the leader filled.
+- A sold call is never copied: it is backed by the asset, not cash.
+
+A copied order files no card and asks the Butler to sign nothing: it is signed by the trading
+key alone. So are the exit's cancels and closes: its one wallet signature is the withdrawal (with
+its login), and a trading key's when the copy was stopped before it had one. Every exit close is labelled `cp-` + the first 20 hex of sha256(the exit's key).
+The only typed data a phase asks the wallet to sign is Derive's `Action` with the session-key module
+(setup, grant, and that one exit) or the withdrawal module (exit); the copy block declares none, and the tests pin it. The only messages signed are a
+millisecond timestamp (Derive's login).
+Known limit: the trading key lasts a year and is renewed in its last 30 days with the wallet's
+signature, which a copy that is copying cannot give; a copy running for about 11 months or more
+stops trading until it is set up again.
+
+Skip reasons: `below_minimum`, `venue_cash_short`, `nothing_held`, `price_unknown`,
+`opposite_held`, `fraction_unknown`, `not_ready`, `not_filled`, `expired`, `unsupported`, `unclear`.
+Running the same key again answers the same outcome and never places a second order.
+
+### What a copy follows
+
+In the verifier (`BEVO_VERIFY=1`), `copy-watch` reads with `BEVO_VERIFY_CREDENTIAL`, runs no
+Butler command, waits at most 3 s in all on Derive's rate limit and keeps nothing but the cursor. It adds `subaccounts: {total, readable}` and
+each fill's `clientRef` (its order's label, as Derive keeps it). It reads nothing but Derive:
+the wallet's own USDC is the server's to add.
+
+`flows.transferredOutUsd` is everything that left for someone else: spot transfers and
+withdrawals to another wallet (any asset), an option or perp moved to another wallet at less than
+its mark, and an order's `extra_fee` beyond the platform's own. A non-USDC row is priced at
+Derive's spot price when first read, and the cursor keeps that price. `flows.unvaluedOut: true`:
+something left that has no price, or went into a vault.
+
+Every trade on every instrument is a fill, with `fill.markPrice` (the trade row's mark) and
+`fill.adverseUsd`, what it gave away against that mark (a buy above it or a sale below it, times
+the quantity). A fill more than 25% worse than the mark and by over $1 is `offMark: true`: a
+leader's open is then never a signal, and a copy's `adverseUsd` is booked as taken out. The server
+compares no prices; this rule is the skill's. A perp or
+spot fill has `copyable: false`: it is never a signal. Nothing is marked `forced`: Derive's trade
+history identifies no liquidation. An option held past its expiry that Derive no longer shows
+settled with no trade row: it is reported once as a close, `settled: true`, `route: "settlement"`,
+keyed `derive-xyz:<subaccount>:settle:<instrument>`, at its settlement value per unit (from
+Derive's public settlement price; the read waits until Derive prints it), with `realisedUsd`
+against the entry price the cursor kept (null when it had none) and no fee.
+A copy labels each order and RFQ `cp-` + the first 20 hex of sha256(its action's idempotency key).
+
+`copy-watch` walks forward from the positions it kept for the cursor through Derive's trade
+history (each read goes 2 s back past the cursor and drops trades it already returned), so an
+order that fills in several rows is one fill, a trade through zero is a close and then an open
+(keyed `:flip`), the legs of one quote are keyed with their instrument name added, and a
+position transfer (`is_transfer`) is no fill. The cursor
+is `v3.<base64url of zlib JSON>` (at most 4 KB): the time, the positions then, the trades
+returned within the overlap, and resting orders' running totals.
+
+Each of `copy-watch`'s fills is keyed from Derive's trade rows alone: an RFQ by its quote id
+(route `rfq`), an order's taker rows as `derive-xyz:<subaccount>:<order id>` (route `ioc`), and
+each piece it filled resting (maker) with `:<what the order has filled so far>` added (route
+`gtc`). Derive no longer finds an order once it has filled, so nothing else is read. A fill's own
+answer carries the same key, so a fill is one signal whoever reads it. An open carries `spendUsd`,
+what it locked (a sold put) or cost (a bought option), and `venueCashBeforeUsd`, the free USDC at
+Derive before it, worked back from the account now through the fills since. The server divides
+the first by the second plus the duty wallet's own USDC, which only it reads, for the share
+copiers follow. A close carries
+`positionFraction` of what was held before it, and `fill.realisedUsd` when Derive gives it (or
+the position's entry price does). Every fill carries `fill.feeUsd`, what Derive charged for it
+(a trade split into a close and a new open splits its fee by quantity). A sold call is listed as
+it is; `copy` does not follow one.
+
+Inside any duty with its own wallet, a filled `open`, `buy` or `close` also answers
+`copy: {schema: 1, idempotencyKey}`, the key that fill has in `copy-watch`. The duty passes it to
+`bevo.copy_report`, which only rings the doorbell: the platform's verifier then reads the venue at
+once. The duty calls `bevo.ready()` once it is funded and can trade.
+
+A duty that skips both is still heard: in a leader's own duty run (a duty session, not a copy, not
+the verifier), derive.py rings the doorbell itself after every filled `open`, `buy` or `close`, and
+says ready itself the first time its trading key reads the account with at least $11 free on
+Derive, once per duty version. Both go to this container's runtime through `bevo-copy`, which
+forwards a doorbell only while the duty is published. From a chat, and on an image without
+`bevo-copy`, nothing is said. The duty's own calls stay harmless: the runtime takes one ring per
+5 s and one ready per version.

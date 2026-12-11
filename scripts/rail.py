@@ -18,12 +18,14 @@ signature recovers to the wallet over exactly the action it stored before acting
 """
 
 import json
+import math
 import os
 import re
 import shutil
 import subprocess
 import sys
 import time
+import base64
 import hashlib
 import http.client
 import io
@@ -53,8 +55,25 @@ class Unreadable(RuntimeError):
     """A read failed; nothing was filed."""
 
 
+class NoCredential(Unreadable):
+    """The trading key exists but no longer works (expired, or Derive refused it): a failed read."""
+    error_code = "no_credential"
+
+
 class Refused(RuntimeError):
     """This deposit cannot be filed as asked; nothing was filed."""
+
+
+class MayHaveActed(RuntimeError):
+    """It may have moved money: never run again under the same key; read before anything else."""
+
+    def __init__(self, message, out=None):
+        super().__init__(message)
+        self.out = out
+
+
+class VaultBusy(Refused):
+    """Butler's vault signs no more for a moment: nothing was signed, so nothing was sent."""
 
 
 class Unsigned(Refused):
@@ -75,6 +94,31 @@ class _Answer(io.BytesIO):
         self.status, self.headers = status, headers
 
 
+def proxy_for(netloc):
+    """(host, port, CONNECT headers) of the proxy HTTPS_PROXY or HTTP_PROXY names for `netloc`, else
+    None. http.client reads neither."""
+    env = os.environ.get
+    url = env("HTTPS_PROXY") or env("https_proxy") or env("HTTP_PROXY") or env("http_proxy")
+    if not url or urllib.request.proxy_bypass_environment(netloc):
+        return None
+    parts = urllib.parse.urlsplit(url if "://" in url else "http://" + url)
+    headers = {}
+    if parts.username:
+        pair = "%s:%s" % (urllib.parse.unquote(parts.username), urllib.parse.unquote(parts.password or ""))
+        headers["Proxy-Authorization"] = "Basic " + base64.b64encode(pair.encode()).decode()
+    return parts.hostname, parts.port or 80, headers
+
+
+def connection(netloc, proxy, timeout):
+    context = ssl.create_default_context()
+    if proxy is None:
+        return http.client.HTTPSConnection(netloc, timeout=timeout, context=context)
+    host, port, headers = proxy
+    conn = http.client.HTTPSConnection(host, port, timeout=timeout, context=context)
+    conn.set_tunnel(netloc, headers=headers)
+    return conn
+
+
 def urlopen(req, timeout=20):
     """`urllib.request.urlopen` over kept-alive HTTPS connections: a venue's TLS handshake once a run,
     not once a call (about 0.45 s a call cold, half that warm)."""
@@ -85,16 +129,18 @@ def urlopen(req, timeout=20):
     path = (parts.path or "/") + ("?" + parts.query if parts.query else "")
     method = req.get_method()
     headers = dict(req.header_items())
+    proxy = proxy_for(parts.netloc)
+    pool = (parts.netloc, proxy and proxy[:2])
     for attempt in (0, 1):
         with _IDLE_LOCK:
-            idle = _IDLE.setdefault(parts.netloc, [])
+            idle = _IDLE.setdefault(pool, [])
             conn, used = idle.pop() if idle else (None, 0)
         if conn is not None and method != "GET" and time.time() - used > REUSE_SEND_SEC:
             conn.close()
             conn = None
         reused = conn is not None
         if conn is None:
-            conn = http.client.HTTPSConnection(parts.netloc, timeout=timeout, context=ssl.create_default_context())
+            conn = connection(parts.netloc, proxy, timeout)
         try:
             conn.timeout = timeout
             conn.request(method, path, body=req.data, headers=headers)
@@ -109,7 +155,7 @@ def urlopen(req, timeout=20):
             conn.close()
         else:
             with _IDLE_LOCK:
-                _IDLE[parts.netloc].append((conn, time.time()))
+                _IDLE[pool].append((conn, time.time()))
         if answer.status >= 400:
             raise urllib.error.HTTPError(req.full_url, answer.status, answer.reason, answer.headers, io.BytesIO(body))
         return _Answer(body, answer.status, answer.headers)
@@ -272,7 +318,191 @@ def deposit(amount, key, mode="file"):
     if amount < MIN_DEPOSIT_USD:
         raise Refused("Derive's minimum deposit is $%d; nothing was filed" % MIN_DEPOSIT_USD)
     text = ("%.2f" % amount).rstrip("0").rstrip(".")
+    if mode == "file" and own_duty_wallet():
+        return duty_deposit(float(text), text, key)
     return deposit_derive(float(text), text, key, mode)
+
+
+USDC_ETHEREUM = "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
+#: A USDC-to-USDC bridge lands at least this share of what it moved (its slippage is 0.5%).
+BRIDGE_LANDS = 0.99
+BRIDGE_WAIT_SEC = 2 * 3600
+
+
+def own_duty_wallet():
+    """Inside a duty's own run with its own wallet, signing hands-free: that wallet, else None."""
+    if os.environ.get("BEVO_SERVICE_ID") and AUTO_EXECUTE and WALLET["override"]:
+        return checksummed(WALLET["override"])
+    return None
+
+
+def transfer_data(to, units):
+    return "0xa9059cbb" + _word(int(to, 16)).hex() + _word(units).hex()
+
+
+def duty_deposit(amount, text, key):
+    """A duty's own wallet onto Derive in two steps, each hands-free: a bridge of its USDC to itself on
+    Ethereum, then, once that has landed, a send from it to Derive's deposit address. A bridge with a
+    recipient would file a card for the owner, which a duty cannot wait on. Each run of the same key
+    moves it one step on: {"stage": "bridging"} until the bridge lands, then "sent"; "waiting" (with its
+    "approval_id") while either step is a card the owner has not signed."""
+    wallet = own_duty_wallet()
+    state = load_approval(key)
+    if state and state["payload"].get("amount") != text:
+        raise Refused("--idempotency-key %s was used for another deposit; use a new key" % key)
+    raise_if_ended(state)
+    if state and state["status"] == "done":
+        return {**state["outcome"], "already_done": True}
+    if state and state["status"] == "executing":
+        raise MayHaveActed("the send of this deposit to Derive was filed once and its outcome was not recorded; "
+                           "it is never sent twice. Read the Derive account and the wallet before anything else")
+    if state is None:
+        sub, _, account = derive_prime(wallet)
+        if sub is not None and (isinstance(sub, bool) or not isinstance(sub, int) or sub <= 0):
+            raise Unreadable("Derive gave subaccount id %r" % (sub,))
+        address = derive_address(wallet, sub)
+        usdc = wallet_usdc(wallet)
+        if usdc is None:
+            raise Unreadable("its wallet's balances could not be read")
+        on_eth = usdc.get(ETHEREUM, 0.0)
+        state = {"key": key, "status": "filed", "expires_sec": int(time.time()) + BRIDGE_WAIT_SEC,
+                 "payload": {"amount": text, "wallet": wallet, "address": address, "subaccount_id": sub,
+                             "usdc_before": (account or {}).get("usdc"), "eth_before": on_eth,
+                             "started": int(time.time()), "stage": "send"}}
+        if on_eth + 1e-6 < amount:
+            bridge = ("%.2f" % (math.ceil((amount - on_eth) * 100 - 1e-6) / 100)).rstrip("0").rstrip(".")
+            argv = trade_argv(bridge, ETHEREUM, key + ":bridge")
+            file_trade(argv, float(bridge))
+            state["payload"].update(stage="bridge", bridge=bridge)
+            # Kept before it is filed: a run killed in between finds the same bridge, never a second.
+            save_approval(state)
+            import transit
+            transit.note_deposit(wallet)
+            out = finish({}, argv, "file")
+            return {"venue": "derive", "filed": True, "stage": "bridging", "amount_usd": amount,
+                    "bridge_usd": float(bridge), "trade": out.get("trade"), "wallet": wallet,
+                    "card_line": "Its USDC is on its way to its own wallet on Ethereum; it goes to Derive once there."}
+        save_approval(state)
+    p = state["payload"]
+    if p["stage"] == "bridge":
+        return follow_duty_bridge(state, key, amount)
+    return send_duty_deposit(state, key)
+
+
+def follow_duty_bridge(state, key, amount):
+    """The bridge's next step. While it is an owner's card (a duty not filed to auto-execute) it answers
+    "waiting": nothing has moved, and BRIDGE_WAIT_SEC counts from when the card is first seen signed."""
+    p = state["payload"]
+    try:
+        read = read_request(key + ":bridge", "trade")
+    except Unreadable:
+        read = {}
+    if read.get("state") in ("not_found", "failed", "refused") \
+            or read.get("approvalStatus") in ("rejected", "expired", "failed", "superseded"):
+        why = ("the move of its USDC to Ethereum was not done (%s); nothing was deposited"
+               % (read.get("approvalFailureReason") or read.get("approvalStatus") or read.get("state")))
+        end_approval(key, why)
+        raise Refused(why)
+    if read.get("approvalStatus") == "pending":
+        if not p.get("bridge_card") or p.get("approval_id") != read.get("approvalId"):
+            p.update(bridge_card=True, approval_id=read.get("approvalId"))
+            save_approval(state)
+        return bridge_waiting(p, amount)
+    if p.get("bridge_card") and not p.get("signed") and read:
+        p["signed"] = int(time.time())
+        save_approval(state)
+    usdc = wallet_usdc(p["wallet"])
+    if usdc is None:
+        raise Unreadable("its wallet's balances could not be read")
+    on_eth = usdc.get(ETHEREUM, 0.0)
+    if on_eth + 1e-6 < p["eth_before"] + float(p["bridge"]) * BRIDGE_LANDS:
+        if p.get("bridge_card") and not p.get("signed"):
+            # Its card was pending at the last read and the ledger is unread now: still a card.
+            return bridge_waiting(p, amount)
+        if time.time() - p.get("signed", p["started"]) > BRIDGE_WAIT_SEC:
+            why = ("its USDC has not reached Ethereum after %d minutes; nothing was deposited, and what arrives "
+                   "stays in its wallet" % (BRIDGE_WAIT_SEC // 60))
+            end_approval(key, why)
+            raise Refused(why)
+        return {"venue": "derive", "filed": True, "stage": "bridging", "amount_usd": amount, "wallet": p["wallet"]}
+    p.update(stage="send", sending="%.6f" % (math.floor(min(amount, on_eth) * 1e6 + 1e-6) / 1e6))
+    save_approval(state)
+    return send_duty_deposit(state, key)
+
+
+def bridged_usd(key):
+    """What a duty deposit under `key` bridged to Ethereum, once that bridge has landed; else 0. It left
+    the wallet's other chains (the bridge's slippage inside it) whether or not the send to Derive followed."""
+    p = (load_approval(key) or {}).get("payload") or {}
+    if p.get("stage") != "send" or not p.get("bridge"):
+        return 0.0
+    return float(p["bridge"])
+
+
+def bridge_waiting(p, amount):
+    return {"venue": "derive", "filed": True, "stage": "waiting", "waiting_on": "bridge", "amount_usd": amount,
+            "bridge_usd": float(p["bridge"]), "wallet": p["wallet"], "approval_id": p.get("approval_id"),
+            "trade": {"status": "pending_approval", "approvalId": p.get("approval_id")},
+            "card_line": "Its move of $%s of USDC to its own wallet on Ethereum waits on the owner's card; "
+                         "nothing has moved yet, and it is never filed twice." % p["bridge"]}
+
+
+def send_duty_deposit(state, key):
+    p = state["payload"]
+    sending = float(p.get("sending") or p["amount"])
+    if sending < DERIVE_ARRIVAL_FLOOR_USD:
+        why = ("only $%.2f reached Ethereum, under the $%d Derive keeps; nothing was sent, and it stays in its "
+               "wallet" % (sending, DERIVE_ARRIVAL_FLOOR_USD))
+        end_approval(key, why)
+        raise Refused(why)
+    out = {"venue": "derive", "filed": True, "stage": "sent", "amount_usd": round(sending, 2),
+           "deposit_address": p["address"], "wallet": p["wallet"], "subaccount_id": p["subaccount_id"],
+           "creates_account": p["subaccount_id"] is None,
+           "card_line": "$%.2f of its USDC went from its own wallet on Ethereum to its Derive account's deposit "
+                        "address %s; Derive credits it in a few minutes." % (sending, p["address"])}
+    if p.get("send_card"):
+        # The send became a card on an earlier run: its key's ledger says how it ended, and it is never
+        # filed again.
+        try:
+            read = read_request(key + ":send", "execute")
+        except Unreadable:
+            read = {}
+        if read.get("state") == "executed":
+            return sent_duty_deposit(state, {**out, "send": read.get("response")})
+        if read.get("state") in ("not_found", "failed", "refused") \
+                or read.get("approvalStatus") in ("rejected", "expired", "failed", "superseded"):
+            why = ("the send of its USDC to Derive was not done (%s); it stays in its wallet"
+                   % (read.get("approvalFailureReason") or read.get("approvalStatus") or read.get("state")))
+            end_approval(key, why)
+            raise Refused(why)
+        return send_waiting(out, sending, read.get("approvalId") or p.get("approval_id"))
+    units = int(round(sending * 1e6))
+    mark_approval(state, "executing")
+    answer = file_signature(["bevo-wallet", "send-transaction", "--to", USDC_ETHEREUM,
+                             "--data", transfer_data(p["address"], units), "--chain-id", str(ETHEREUM),
+                             "--idempotency-key", key + ":send"], "bevo-wallet send-transaction")
+    answer = answer or {}
+    if answer.get("status") in ("manual_signing_required", "pending_approval") \
+            or (answer.get("approvalId") is not None and not answer.get("transactionHash")):
+        # A card (a duty not filed to auto-execute), not a send: nothing has moved, so it is not done.
+        p.update(send_card=True, approval_id=answer.get("approvalId"))
+        mark_approval(state, "filed")
+        return send_waiting({**out, "send": answer}, sending, answer.get("approvalId"))
+    return sent_duty_deposit(state, {**out, "send": answer})
+
+
+def sent_duty_deposit(state, out):
+    import transit
+    transit.note_deposit(out["wallet"])
+    mark_approval(state, "done", outcome=out)
+    watch_balance(out["wallet"], deposit=True, usdc=state["payload"].get("usdc_before"))
+    return out
+
+
+def send_waiting(out, sending, approval_id):
+    return {**out, "stage": "waiting", "waiting_on": "send", "approval_id": approval_id,
+            "card_line": "Its send of $%.2f to Derive waits on the owner's card; nothing has moved yet, and it "
+                         "is never sent twice." % sending}
 
 
 # --- the trading key, in Butler's vault ----------------------------------------------------
@@ -557,6 +787,114 @@ WALLET = {"override": None}
 #: How long the owner's wallet, read once from `bevo-read me`, is reused: a stale one fails safe,
 #: since every approval is checked against the wallet that signed it.
 OWNER_TTL_SEC = 24 * 3600
+
+
+def own_wallet_row(rows, service, label=""):
+    """The duty's own EVM wallet among Butler's wallet rows: the one bound to it, or else the one
+    labelled as its own when it was filed (`WALLET_LABEL`). One matcher for this skill and the duty
+    programs it writes, so both always act as the same wallet. None when it has none."""
+    def usable(row):
+        return (isinstance(row, dict) and row.get("chainType") == "ethereum" and row.get("status") != "archived"
+                and ADDRESS.match(str(row.get("address") or "")))
+    rows = [r for r in rows or [] if usable(r)]
+    bound = [r for r in rows if service and r.get("boundDutyId") == service]
+    if bound:
+        return bound[0]
+    labelled = [r for r in rows if label and r.get("label") == label and not r.get("boundDutyId")]
+    return labelled[0] if len(labelled) == 1 else None
+
+
+def duty_label():
+    """The wallet label a duty was filed with (its `WALLET_LABEL` setting), or ""."""
+    try:
+        params = json.loads(os.environ.get("PARAMS") or "{}")
+    except ValueError:
+        return ""
+    return str(params.get("WALLET_LABEL") or "") if isinstance(params, dict) else ""
+
+
+def duty_wallet():
+    """In a duty's own run (`BEVO_SERVICE_ID` set), the EVM Butler wallet that is its own
+    (`own_wallet_row`), so the duty's code never names a wallet; None outside a duty, or for a duty
+    with no wallet of its own, which may only read. A wallet list that cannot be read stops the
+    command rather than fall back to the main wallet, which would move the wrong money."""
+    service = os.environ.get("BEVO_SERVICE_ID") or ""
+    if not service:
+        return None
+    rows = run_json(["bevo-read", "get", "/wallets"], "bevo-read get /wallets").get("wallets")
+    if not isinstance(rows, list):
+        raise Unreadable("bevo-read get /wallets gave no wallet list")
+    row = own_wallet_row(rows, service, duty_label())
+    return checksummed(row["address"]) if row else None
+
+
+def send_home(key):
+    """A duty's own wallet's USDC back to the owner's main wallet: one `bevo-wallet withdraw` per chain
+    holding $1 or more, read fresh first. No `--to` pays the owner's own wallet on that chain, and from
+    the duty's own session that runs without a card. {"status": "sent" | "asked" | "failed", "usd",
+    "empty"}: "asked" when the server filed a card instead; `empty` from a fresh read afterwards, so a
+    send that errored but went through still counts."""
+    wallet = WALLET["override"]
+    if not wallet:
+        raise Refused("home sends a duty's own wallet home; it runs only inside that duty")
+    usdc = wallet_usdc(wallet)
+    if usdc is None:
+        raise Unreadable("its wallet's balances could not be read")
+    total, asked, failed = 0.0, False, False
+    for chain, held in sorted(usdc.items()):
+        amount = int(held * 100) / 100
+        if amount < 1:
+            continue
+        answer = wallet_cli(["withdraw", "--wallet", usdc_label(wallet), "--amount", "%.2f" % amount, "--token",
+                             "usdc", "--chain-id", str(chain), "--idempotency-key", "%s:%s" % (key, chain)])
+        if not (answer or {}).get("ok"):
+            failed = True
+            break
+        total, asked = total + amount, asked or bool(answer.get("asked"))
+    left = wallet_usdc(wallet)
+    empty = left is not None and all(v < 1 for v in left.values())
+    status = "failed" if failed else "asked" if asked else "sent"
+    return {"venue": "derive", "status": status, "usd": round(total, 2), "empty": empty}
+
+
+def wallet_cli(args, timeout=170):
+    """A `bevo-wallet` command's JSON answer; None when it could not be read."""
+    try:
+        run = subprocess.run(["bevo-wallet", *args], capture_output=True, text=True, timeout=timeout,
+                             check=False, env={**os.environ, "BUTLER_OUTPUT": "json"})
+        answer = json.loads(run.stdout or "null")
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+    return answer if isinstance(answer, dict) else None
+
+
+def wallet_row(wallet):
+    answer = wallet_cli(["list", "--fresh"], timeout=60)
+    for row in (answer or {}).get("wallets") or []:
+        if str(row.get("address") or "").lower() == wallet.lower() and row.get("status") != "archived":
+            return row
+    return None
+
+
+def usdc_label(wallet):
+    row = wallet_row(wallet) or {}
+    return str(row.get("label") or wallet)
+
+
+def wallet_usdc(wallet):
+    """`wallet`'s USDC on each chain, {chain id: amount}, read fresh (a Derive withdrawal lands on
+    Ethereum); None when unread."""
+    row = wallet_row(wallet)
+    if row is None or not isinstance(row.get("balances"), list):
+        return None
+    usdc = {}
+    for b in row["balances"]:
+        if str(b.get("symbol") or "").upper() != "USDC" or b.get("chainId") is None:
+            continue
+        if b.get("amount") is None:
+            return None
+        usdc[int(b["chainId"])] = usdc.get(int(b["chainId"]), 0.0) + float(b["amount"])
+    return usdc
 
 
 def wallet_of_owner():
@@ -862,7 +1200,8 @@ def vault_reply(reply):
     """session.mjs's answer, or Refused with what it said."""
     if not reply.get("ok"):
         code = str(reply.get("code") or "no answer")
-        raise Refused(VAULT_REFUSALS.get(code) or "Butler's vault could not be used (%s: %s); nothing was done"
+        refused = VaultBusy if code == "vault_rate_limited" else Refused
+        raise refused(VAULT_REFUSALS.get(code) or "Butler's vault could not be used (%s: %s); nothing was done"
                       % (code, reply.get("error")))
     return reply
 
@@ -1025,7 +1364,7 @@ SETUP_CARD_LINE = ("Two cards ask you, once, to let Butler trade options on your
                    "still waits for your own approval. Approve both within 15 minutes.")
 
 
-def derive_session_key(wallet):
+def derive_session_key(wallet, renew=True):
     """The trading key for `wallet`: ready, or the owner's two cards to approve.
 
     Setting it up: the owner's Derive login (their wallet's signature of a timestamp) and their
@@ -1037,6 +1376,13 @@ def derive_session_key(wallet):
     now = time.time()
     if cred.get("session_key") and cred.get("expiry_sec", 0) - now > RENEW_WITHIN_DAYS * 86400:
         return cred
+    if not renew:
+        # Where the wallet may sign nothing (a copy that is copying): a key still valid is used to
+        # the end, and one that has lapsed waits, with no card filed.
+        if cred.get("session_key") and cred.get("expiry_sec", 0) > now:
+            return cred
+        return {"venue": "derive", "ready": False, "waiting_for": "signature", "sign_keys": [],
+                "card_line": "The trading key has lapsed and cannot be renewed here; nothing was filed."}
     pending = cred.get("pending")
     if not pending:
         address = vault_keygen(wallet)
@@ -1182,9 +1528,12 @@ def load_approval(key):
 def save_approval(state):
     os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
     path = approval_path(state["key"])
-    with open(path, "w") as fh:
+    tmp = path + ".tmp"
+    with open(tmp, "w") as fh:
         json.dump(state, fh)
-    os.chmod(path, 0o600)
+    os.chmod(tmp, 0o600)
+    # Whole or not at all: a run killed mid-write never leaves an approval that reads as none.
+    os.replace(tmp, path)
 
 
 def drop_approval(key):
@@ -1327,12 +1676,14 @@ def _attempt(run, args, anomaly):
     """(exit code, JSON out, stderr line, whether the owner's card went unsigned)."""
     try:
         return 0, run(args), None, False
-    except anomaly as exc:
+    except (anomaly, MayHaveActed) as exc:
         return 3, getattr(exc, "out", None), "anomaly: %s" % exc, False
     except (Refused, ValueError) as exc:
         return 2, None, "refused: %s" % exc, isinstance(exc, Unsigned)
     except Unreadable as exc:
-        return 1, None, "error: %s" % exc, False
+        code = getattr(exc, "error_code", None)
+        out = {**({"_error_code": code} if code else {}), **({"retry": True} if getattr(exc, "retry", False) else {})}
+        return 1, out or None, "error: %s" % exc, False
 
 
 def _alive(pid):
@@ -1660,12 +2011,15 @@ def envelope(code, out, why):
     if code == 0:
         return {"ok": True, **(out or {})}
     reason = (why or "").split(": ", 1)[-1]
-    return {**(out or {}), "ok": False, "error": {"code": ERROR_CODES.get(code, "unexpected"), "message": reason}}
+    out = dict(out or {})
+    named = out.pop("_error_code", None)
+    return {**out, "ok": False, "error": {"code": named or ERROR_CODES.get(code, "unexpected"), "message": reason}}
 
 
-def serve(run, args, anomaly):
+def serve(run, args, anomaly, one_line=False):
     """A command's main: JSON on stdout, the reason on stderr, and its exit code (0 done or waiting,
-    1 a read failed, 2 refused, 3 may have acted). A card filed for the owner is finished by `watch`."""
+    1 a read failed, 2 refused, 3 may have acted). A card filed for the owner is finished by `watch`.
+    `one_line`: the answer on a single line, for a caller that reads stdout's last line."""
     key = getattr(args, "idempotency_key", None)
     if key and os.environ.get(WATCH_ENV):
         return await_card(run, args, anomaly, key)
@@ -1673,7 +2027,7 @@ def serve(run, args, anomaly):
         code, out, why, _ = _attempt(run, args, anomaly)
     if code == 0 and key and out.get("waiting_for"):
         out = watch(out, key)
-    print(json.dumps(envelope(code, out, why), indent=2))
+    print(json.dumps(envelope(code, out, why), indent=None if one_line else 2))
     if why:
         print(why, file=sys.stderr)
     return code

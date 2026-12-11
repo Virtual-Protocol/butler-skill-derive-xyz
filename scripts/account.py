@@ -527,7 +527,7 @@ def main(argv=None):
                 raise Refused("--wallet takes a 0x address")
             wallet = rail.checksummed(args.wallet)
         else:
-            wallet = rail.wallet_of_owner()
+            wallet = rail.duty_wallet() or rail.wallet_of_owner()
         body = read(wallet)
         if body.get("available"):
             rail.note_expiries(wallet, body.get("account"))
