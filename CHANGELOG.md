@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.2
+
+- **A copied order nobody took goes again.** An open every 10 s for up to a minute, never past its expiry,
+  at the same price limit. A close four times, its limit widening from 10% off Derive's mark to 25%, and to
+  40% when the platform sends it again later (`retry` on the action). One that may have traded is never
+  sent twice. A skipped answer adds `detail`, what Derive or the skill said.
+- **A copy's setup follows its deposit in one run**, from the bridge until Derive shows the cash, for up to
+  240 s. A duty's own deposit goes on through its bridge the same way, for up to 90 s.
+- **A duty low on cash can close what it holds.** The free cash its next trade needs was asked of a close too.
+- An early buy-back is reported like any other fill, so copies of the duty follow it at once.
+
 ## 0.2.1
 
 - **Copy trading** (`metadata.butler.copy`, `references/duty.md` § Copy trading): another owner's copy

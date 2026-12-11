@@ -304,12 +304,12 @@ def _helper(address, *argv, timeout=40, deadline=None, now=time.time):
     return None, "the duty's wallet did not sign by itself"
 
 
-def fair_edge(size, mark):
-    """The furthest from the mark a close may go, per contract: CLOSE_WITHIN of it, or CLOSE_EXTRA_USD for
+def fair_edge(size, mark, within=CLOSE_WITHIN):
+    """The furthest from the mark a close may go, per contract: `within` of it, or CLOSE_EXTRA_USD for
     the whole position, whichever is more. Above the mark to buy a sold option back, under it to sell."""
     if size < 0:
-        return max(mark * (1 + CLOSE_WITHIN), mark + CLOSE_EXTRA_USD / -size)
-    return min(mark * (1 - CLOSE_WITHIN), mark - CLOSE_EXTRA_USD / size)
+        return max(mark * (1 + within), mark + CLOSE_EXTRA_USD / -size)
+    return min(mark * (1 - within), mark - CLOSE_EXTRA_USD / size)
 
 
 def fair_close(size, ticker, tick, ceiling, rate):

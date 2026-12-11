@@ -1405,6 +1405,15 @@ COPY_VENUE = "derive-xyz"
 COPY_MARKET = "options"
 #: How far a copy's price may stray from the leader's fill.
 COPY_BAND = 0.05
+#: A copied order nobody took goes again this often within one run, priced afresh each time. An open keeps
+#: its bound, and stops after COPY_OPEN_RETRY_SEC or at its expiry: the copy runs one action at a time, so a
+#: longer wait would hold up the leader's next close.
+COPY_RETRY_SEC = 10
+COPY_OPEN_RETRY_SEC = 60
+#: How far off the mark each try of a close may go: the leader is already out, so it widens, and is never
+#: without a bound. COPY_CLOSE_TRIES a run; the server's resends (`action.retry`) carry on down the list.
+COPY_CLOSE_WITHIN = (0.10, 0.10, 0.15, 0.25, 0.25, 0.25, 0.40, 0.40)
+COPY_CLOSE_TRIES = 4
 #: A fill this much worse than Derive's mark, and by more than OFF_MARK_MIN_USD, is off the mark: a
 #: leader's open is not copied, and a copy's difference is booked as taken out (the server only reads
 #: `copy-watch`'s verdict). Options trade thin, so it is wide.
@@ -1865,8 +1874,9 @@ def setup_once(wallet, key, budget=None):
     return {"ready": False, "fatal": "below_minimum"}, False
 
 
-def skipped(reason):
-    return {"status": "skipped", "reason": reason}
+def skipped(reason, why=None):
+    """`why`, for the copy's log: what the venue or this skill said, where `reason` is one word for many."""
+    return {"status": "skipped", "reason": reason, **({"detail": why[:200]} if why else {})}
 
 
 def action_of(text):
@@ -1890,8 +1900,9 @@ def expired(action):
     return time.time() > when
 
 
-def copy_order(action, trader, key):
-    """The order a copy places for `action`: (argv-like Namespace, None) or (None, skipped reason)."""
+def copy_order(action, trader, key, tries=0):
+    """The order a copy places for `action` on its try number `tries`: (argv-like Namespace, None) or (None,
+    skipped reason). Each try has a key of its own and the action's one label, which names its fills."""
     verb, side = action.get("verb"), action.get("side")
     inst_card = action.get("instrument") if isinstance(action.get("instrument"), dict) else {}
     name = str(inst_card.get("positionKey") or inst_card.get("name") or "").upper()
@@ -1915,7 +1926,8 @@ def copy_order(action, trader, key):
     import venue
     account = read_account(trader)
     free = account["free_usd"] if account["exists"] else 0.0
-    ns = argparse.Namespace(instrument=name, order="ioc", idempotency_key=key + ":trade", direct=True,
+    ns = argparse.Namespace(instrument=name, order="ioc", direct=True,
+                            idempotency_key=key + (":trade:%d" % tries if tries else ":trade"),
                             label=order_label(key, "cp-"), min_premium=None,
                             max_collateral=None, max_cost=None, min_proceeds=None, min_price=None, max_price=None)
     rate = platform_fee_rate()
@@ -1934,8 +1946,10 @@ def copy_order(action, trader, key):
         # The teardown's fair-close edge, wherever the leader filled, and never under a tick off the mark: a
         # close skipped because a cheap option's bound rounds to no price leaves the copy holding.
         tick = num(inst.get("tick_size"))
-        bound = max(tick, min(venue.fair_edge(n, mark), mark - tick)) if sell \
-            else max(venue.fair_edge(-n, mark), mark + tick)
+        sent = max(0, int(num(action.get("retry")))) * COPY_CLOSE_TRIES + tries
+        within = COPY_CLOSE_WITHIN[min(sent, len(COPY_CLOSE_WITHIN) - 1)]
+        bound = max(tick, min(venue.fair_edge(n, mark, within), mark - tick)) if sell \
+            else max(venue.fair_edge(-n, mark, within), mark + tick)
         ns.op, ns.size = "close", n
         if sell:
             ns.min_proceeds = round(bound * n * (1 - rate) - ceiling, 6)
@@ -2004,8 +2018,9 @@ def executed(out):
 
 
 def copy(args):
-    """One copied action, sized to this copy and placed once under its key. Every answer is
-    kept under the key, so a rerun answers the same."""
+    """One copied action, sized to this copy and filled at most once under its key: an order nobody took
+    goes again (COPY_RETRY_SEC), one that may have traded never does. Every answer is kept under the key,
+    so a rerun answers the same."""
     global COPYING
     COPYING = True
     copy_wallet()
@@ -2020,43 +2035,60 @@ def copy(args):
 
     if s.get("outcome"):
         return s["outcome"]
-    if not s.get("trade"):
-        try:
-            action = action_of(args.action)
-        except Refused:
-            return answer(skipped("unsupported"))
-        if expired(action):
-            return answer(skipped("expired"))
-        trader = copy_trader()
-        ns, reason = (None, "not_ready") if trader is None else copy_order(action, trader, key)
-        if reason:
-            return answer(skipped(reason))
-        s["trade"], s["expires_at"] = vars(ns), action.get("expiresAt")
-        st.save()
-    ns = argparse.Namespace(**s["trade"])
-    placed = rail.load_approval(ns.idempotency_key)
-    if (placed is None or placed.get("status") in ("filed", "approved")) \
-            and expired({"expiresAt": s.get("expires_at")}):
-        # Saved but never sent: too late to send now. A card filed for it is left unused.
-        return answer(skipped("expired"))
     try:
-        out = until_done(trade, ns)
-    except Anomaly as exc:
-        # It may have traded: never sent again. A fill it did record is what the copy holds.
-        out = getattr(exc, "out", None) or {}
-        return answer(executed(out) if num(out.get("filled_size")) > 0 else skipped("unclear"))
-    except rail.VaultBusy as exc:
-        raise Unreadable(str(exc))  # no answer is kept: the same key is run again
-    except Refused as exc:
-        return answer(skipped(copy_reason(exc)))
-    except (Unreadable, rail.MayHaveActed):
-        raise
-    except Exception as exc:  # noqa: BLE001 - an answer, never a crash; the next run reads the key again
-        raise Unreadable("the copied order's run failed (%s: %s)" % (type(exc).__name__, exc))
-    if (out or {}).get("waiting_for"):
-        # Its own wallet never signed: the filed card is left unused, so nothing can trade later.
-        return answer(skipped("not_ready"))
-    return answer(executed(out) if num(out.get("filled_size")) > 0 else skipped("not_filled"))
+        action = action_of(args.action)
+    except Refused:
+        return answer(skipped("unsupported"))
+    started = landing_clock()
+    while True:
+        tries = s.get("tries", 0)
+        if not s.get("trade"):
+            if expired(action):
+                return answer(skipped("not_filled" if tries else "expired"))
+            trader = copy_trader()
+            ns, reason = (None, "not_ready") if trader is None else copy_order(action, trader, key, tries)
+            if reason:
+                return answer(skipped(reason))
+            s["trade"], s["expires_at"] = vars(ns), action.get("expiresAt")
+            st.save()
+        ns = argparse.Namespace(**s["trade"])
+        placed = rail.load_approval(ns.idempotency_key)
+        if (placed is None or placed.get("status") in ("filed", "approved")) \
+                and expired({"expiresAt": s.get("expires_at")}):
+            # Saved but never sent: too late to send now. A card filed for it is left unused.
+            return answer(skipped("expired"))
+        try:
+            out = until_done(trade, ns)
+        except Anomaly as exc:
+            # It may have traded: never sent again. A fill it did record is what the copy holds.
+            out = getattr(exc, "out", None) or {}
+            return answer(executed(out) if num(out.get("filled_size")) > 0 else skipped("unclear"))
+        except rail.VaultBusy as exc:
+            raise Unreadable(str(exc))  # no answer is kept: the same key is run again
+        except Refused as exc:
+            reason, why = copy_reason(exc), str(exc)
+            if reason != "not_filled" or not isinstance(exc, NotFilled):
+                return answer(skipped(reason, why))
+        except (Unreadable, rail.MayHaveActed):
+            raise
+        except Exception as exc:  # noqa: BLE001 - an answer, never a crash; the next run reads the key again
+            raise Unreadable("the copied order's run failed (%s: %s)" % (type(exc).__name__, exc))
+        else:
+            if (out or {}).get("waiting_for"):
+                # Its own wallet never signed: the filed card is left unused, so nothing can trade later.
+                return answer(skipped("not_ready"))
+            if num(out.get("filled_size")) > 0:
+                return answer(executed(out))
+            reason, why = "not_filled", "nothing filled"
+        # Nothing traded. The next try is saved before it is priced, so a rerun never repeats this one.
+        s["trade"], s["tries"] = None, tries + 1
+        st.save()
+        print("copy: try %d not filled: %s" % (tries + 1, why), file=sys.stderr)
+        more = s["tries"] < COPY_CLOSE_TRIES if action.get("verb") == "close" \
+            else landing_clock() - started + COPY_RETRY_SEC <= COPY_OPEN_RETRY_SEC
+        if not more:
+            return answer(skipped(reason, why))
+        landing_sleep(COPY_RETRY_SEC)
 
 
 DUST_TITLE = "Derive balance no larger than its withdrawal fee"
