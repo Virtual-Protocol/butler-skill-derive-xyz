@@ -499,7 +499,20 @@ class CopySetup(InDuty):
             outs = [self.setup_run(world) for _ in range(3)]
         self.assertEqual([o["reason"] for o in outs], ["setting_up"] * 3)
         self.assertEqual(list(outs[-1]["stages"]), ["cash", "bridge"])
-        self.assertEqual(calls, [(40.0, "copysetup:d1:deposit:0")] * 3)
+        self.assertEqual(set(calls), {(40.0, "copysetup:d1:deposit:0")})
+        self.assertEqual(sum(self.slept), 3 * derive.COPY_LANDING_WAIT_SEC)
+
+    def test_one_run_takes_a_deposit_from_its_bridge_to_ready(self):
+        self.vault.items.clear()
+        world = DutyWorld(subs=[], wallet_usdc={8453: 30.0})
+        calls, patch = self.deposits({"stage": "bridging"}, {"stage": "bridging"},
+                                     {"stage": "sent", "amount_usd": 30.0})
+        with patch, self.credit_after(world, 5, {7: sub(7, 1, 30.0)}):
+            out = self.setup_run(world)
+        self.assertTrue(out["ready"])
+        self.assertEqual(list(out["stages"]), ["cash", "bridge", "bridged", "sent", "credited", "key", "ready"])
+        self.assertEqual(self.slept, [derive.COPY_LANDING_POLL_SEC] * 5)
+        self.assertEqual(calls, [(30.0, "copysetup:d1:deposit:0")] * 3)
 
     def test_a_new_copy_wallet_deposits_before_its_trading_key_and_sets_the_key_up_after(self):
         self.vault.items.clear()  # a new copy wallet: no trading key yet
@@ -539,13 +552,15 @@ class CopySetup(InDuty):
 
     def test_a_deposit_slower_than_the_wait_is_setting_up_and_never_filed_twice(self):
         world = DutyWorld(subs=[], wallet_usdc={8453: 40.0, 1: 0.2})
-        calls, patch = self.deposits({"stage": "bridging"}, {"stage": "sent", "amount_usd": 40.2})
+        passes = derive.COPY_LANDING_WAIT_SEC // derive.COPY_LANDING_POLL_SEC + 1
+        calls, patch = self.deposits(*[{"stage": "bridging"}] * passes, {"stage": "sent", "amount_usd": 40.2})
         with patch:
             first = self.setup_run(world)
-            self.assertEqual((first["reason"], self.slept), ("setting_up", []))  # a bridge is not waited on
+            self.assertEqual((first["reason"], list(first["stages"])), ("setting_up", ["cash", "bridge"]))
+            self.assertEqual((sum(self.slept), len(calls)), (derive.COPY_LANDING_WAIT_SEC, passes))
             out = self.setup_run(world)
             self.assertEqual(out["reason"], "setting_up")
-            self.assertEqual(sum(self.slept), derive.COPY_LANDING_WAIT_SEC)
+            self.assertEqual(sum(self.slept), 2 * derive.COPY_LANDING_WAIT_SEC)
             self.assertEqual(list(out["stages"]), ["cash", "bridge", "bridged", "sent"])
             self.assertEqual({k: out["stages"][k] for k in first["stages"]}, first["stages"])
             world.wallet_usdc = {}
@@ -553,7 +568,7 @@ class CopySetup(InDuty):
             self.assertEqual((again["reason"], again["stages"]), ("setting_up", out["stages"]))
             with self.credit_after(world, len(self.slept) + 1, {7: sub(7, 1, 40.2)}):
                 self.assertTrue(self.setup_run(world)["ready"])
-        self.assertEqual(calls, [(40.2, "copysetup:d1:deposit:0")] * 2)
+        self.assertEqual(calls, [(40.2, "copysetup:d1:deposit:0")] * (passes + 1))
 
     def test_a_failed_read_mid_wait_answers_setting_up(self):
         world = DutyWorld(subs=[], wallet_usdc={8453: 30.0})
@@ -674,7 +689,7 @@ class CopySetup(InDuty):
         calls, patch = self.deposits({"stage": "bridging"})
         with patch:
             out = self.setup_run(world)
-        self.assertEqual((calls, "budgetUsd" in out), ([(75.0, "copysetup:d1:deposit:0")], False))
+        self.assertEqual((set(calls), "budgetUsd" in out), ({(75.0, "copysetup:d1:deposit:0")}, False))
 
     def test_a_deposit_refused_three_times_is_fatal(self):
         _, patch = self.deposits(rail.Refused("the route lands short"))
