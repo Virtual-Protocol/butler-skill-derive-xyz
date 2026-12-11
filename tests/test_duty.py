@@ -875,6 +875,22 @@ class Orders(unittest.TestCase):
         self.assertEqual(count(notes, "so nothing traded"), 1)
         self.assertEqual(statuses[-1], "short")
 
+    SELL = PROGRAM_RULE.replace('''["open", "--instrument", "ETH-P", "--size", "0.5", "--min-premium", "40",
+            "--max-collateral", "750"], "sell a 0.5 ETH $1,500 put"''', '''["close", "--instrument", "ETH-C", "--size",
+            "0.15", "--min-proceeds", "0.39"], "sell 0.15 of ETH-C"''')
+
+    def test_low_on_cash_it_still_closes_what_it_holds_and_never_opens(self):
+        held = {"cash": 0, "px": 1480, "met": lambda w: True, "positions": [PUT], "state0": FUNDED}
+        world = {**held, "free": 300, "fates": ["dropped", "executed"]}
+        notes, _, commands = run(world, 12, self.SELL)
+        self.assertEqual(kinds(commands), ["close", "close"])
+        self.assertEqual((count(notes, "short"), count(notes, "done,")), (0, 1))
+        world = {**held, "free": 300, "fates": ["executed"]}
+        notes, statuses, commands = run(world, 4)
+        self.assertEqual((commands, statuses[-1]), ([], "short"))
+        world = {**held, "free": 300, "fates": ["executed"], "positions": []}
+        self.assertEqual(run(world, 4, self.SELL)[2], [])
+
     def test_a_card_still_waiting_is_never_counted_as_done(self):
         world = {"free": 1000, "cash": 0, "px": 1480, "met": lambda w: True, "fates": []}
         notes, statuses, _ = run(world, 4)
@@ -1582,6 +1598,9 @@ class OwnerClose(unittest.TestCase):
         self.assertEqual(commands, ["derive.py close --instrument %s --size 3.33 --max-cost 20 "
                                     "--idempotency-key close:%s:0" % (self.NAME, self.NAME)])
         self.assertEqual(notes[0], "ETH puts: bought back %s." % self.NAME)
+        world = self.world(sdk=True, copy=REPORT, fates=["executed"])
+        run(world, 4, CLOSE_INSTRUMENT=self.NAME, CLOSE_MAX_COST=20)
+        self.assertEqual(world["reports"], [REPORT])
         self.assertNotIn("done", world["state"])
         self.assertEqual(world["state"]["closed"], [self.NAME])
 

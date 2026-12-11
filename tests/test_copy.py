@@ -327,9 +327,60 @@ class CopyCommand(InDuty):
         world = DutyWorld(subs=[sub(7, 1, 20)])
         self.assertEqual(self.copy(world, copy_action(book={"cashUsd": 10000}), key="s")["reason"], "venue_cash_short")
         world = DutyWorld(subs=[sub(7, 1, 1000)], fills=False)
-        self.assertEqual(self.copy(world, key="n")["reason"], "not_filled")
-        world.fills = True
-        self.assertEqual((self.copy(world, key="n")["reason"], len(world.calls("private/order"))), ("not_filled", 1))
+        missed = self.copy(world, key="n")
+        self.assertEqual(missed["reason"], "not_filled")
+        self.assertIn("nobody took it at", missed["detail"])
+        tried, world.fills = len(world.calls("private/order")), True
+        self.assertEqual((self.copy(world, key="n"), len(world.calls("private/order"))), (missed, tried))
+
+    def fill_on(self, world, nth):
+        """Nobody takes an order before the `nth`."""
+        def sleep(sec):
+            self.slept.append(sec)
+            self.clock[0] += sec
+            world.fills = len(world.calls("private/order")) >= nth - 1
+        world.fills = nth <= 1
+        return mock.patch.object(derive, "landing_sleep", sleep)
+
+    def test_an_open_nobody_took_goes_again_at_the_same_bound_until_its_minute_or_its_expiry_is_up(self):
+        world = DutyWorld(subs=[sub(7, 1, 1200)])
+        with self.fill_on(world, 3):
+            out = self.copy(world)
+        orders = world.calls("private/order")
+        self.assertEqual((out["status"], len(orders), self.slept), ("executed", 3, [derive.COPY_RETRY_SEC] * 2))
+        self.assertEqual(len({o["label"] for o in orders}), 1)  # the label names the copied action's fills
+        self.assertEqual(len({o["limit_price"] for o in orders}), 1)
+        self.assertEqual(self.copy(world), out)
+        self.slept.clear()
+        world = DutyWorld(subs=[sub(7, 1, 1200)], fills=False)
+        self.assertEqual(self.copy(world, key="never")["reason"], "not_filled")
+        self.assertEqual(sum(self.slept), derive.COPY_OPEN_RETRY_SEC)
+        world = DutyWorld(subs=[sub(7, 1, 1200)], fills=False)
+        with mock.patch.object(derive, "expired", lambda a: len(world.calls("private/order")) >= 2):
+            self.assertEqual(self.copy(world, copy_action(expiresAt="2099-01-01T00:00:00Z"), key="late")["reason"],
+                             "not_filled")
+        self.assertEqual(len(world.calls("private/order")), 2)
+
+    def test_a_close_nobody_took_widens_its_bound_by_steps_and_a_resend_carries_on(self):
+        # Mark 20, and 4 sold back: a dollar over the whole is $0.25 each, so the share of the mark counts.
+        act = dict(CLOSE_ALL)
+        for ask, retry, orders in (("22", 0, 1), ("22.9", 0, 1), ("24.9", 0, 1), ("25.1", 0, 0), ("25.1", 2, 1),
+                                   ("28.1", 9, 0)):
+            world = DutyWorld(subs=[sub(7, 1, 20000, positions=[position(PUT, -4)])],
+                              ticker={"I": "3000", "M": "20", "a": ask, "b": "19", "maxp": "100", "minp": "0.1"})
+            out = self.copy(world, copy_action(**act, retry=retry), key="w:%s:%d" % (ask, retry))
+            self.assertEqual((out["status"], len(world.calls("private/order"))),
+                             ("executed" if orders else "skipped", orders), (ask, retry, out))
+        self.assertIn("inside your ceiling", out["detail"])
+
+    def test_an_order_that_may_have_traded_or_was_refused_for_cash_is_never_tried_again(self):
+        world = DutyWorld(subs=[sub(7, 1, 1200)])
+        for exc, reason in ((derive.Anomaly("its outcome is unknown"), "unclear"),
+                            (derive.Refused("only $3.00 is free"), "venue_cash_short"),
+                            (derive.Refused("the key was refused"), "not_filled")):
+            with mock.patch.object(derive, "trade", side_effect=exc) as trade:
+                self.assertEqual(self.copy(world, key="x:" + str(exc))["reason"], reason)
+            self.assertEqual((trade.call_count, self.slept), (1, []))
 
     def test_a_copied_open_never_measures_past_its_share_fees_included(self):
         cheap = {"I": "3000", "M": "0.5", "a": "0.5", "b": "0.4", "maxp": "100", "minp": "0.1"}

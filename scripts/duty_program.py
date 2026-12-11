@@ -391,6 +391,7 @@ def owner_close():
         S.pop(k, None)
     S["close_said"] = [k for k in S.get("close_said", []) if k != name]
     if fate == "done":
+        tell_fill(answer)
         text = run_hook("receipt", args, answer) or f"{NAME}: bought back {name}."
     else:
         text = (f"{NAME}: buying back {name} may have gone through; your options account on {WHERE} says "
@@ -424,6 +425,7 @@ def follow_up():
         return False
     S.pop("said", None)
     S.pop("hold", None)
+    S.pop("closing", None)
     S["done"], S["traded_at"] = S.get("done", 0) + 1, time.time()  # a rule reads traded_at
     if fate == "done":
         tell_fill(answer)
@@ -683,9 +685,17 @@ for tick in bevo.ticks():
     # Collateral an open put locks comes back when it settles: short only if it fired now, or
     # free and locked together cannot pay for the next trade.
     locked = float(ACCOUNT.get("lockedForPutsUsd") or 0)
+    closing = None
     if free < NEED and (met or free + locked < NEED):
-        short(free, met, seen)
-        continue
+        # Getting out of a position spends none of it: a duty low on cash still closes what it holds.
+        if met and held() and tick.reached(S.get("retry_at", 0)):
+            closing = order()
+            S["closing"] = bool(closing[0]) and closing[0][0] == "close"
+        if not (met and S.get("closing")):
+            short(free, met, seen)
+            continue
+    else:
+        S.pop("closing", None)
     S.pop("low_at", None)
     S.pop("missed", None)
     if not met:
@@ -705,7 +715,7 @@ for tick in bevo.ticks():
         else:
             bevo.status("retrying", seen=seen)
         continue
-    argv, line = order()
+    argv, line = closing or order()
     if not argv and S.get("hold"):
         hold = S["hold"]
         S["retry_at"] = time.time() + 300
