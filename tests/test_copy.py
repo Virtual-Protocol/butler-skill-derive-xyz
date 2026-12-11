@@ -281,16 +281,32 @@ class CopyCommand(InDuty):
                          [("buy", "0.2", True), ("buy", "0.2", True)])
 
     def test_an_open_is_held_to_the_leader_and_the_mark_whichever_guards_the_copy_more(self):
-        # Mark 20. A sale after a leader who sold at 15 takes at least 19 (the mark less 5%).
-        world = DutyWorld(subs=[sub(7, 1, 1000)])
-        self.copy(world, copy_action(leaderFill={"priceUsd": 15.0}), key="s")
-        [sold] = world.calls("private/order")
-        self.assertEqual((sold["direction"], sold["limit_price"]), ("sell", "19"))
-        # A buy after a leader who paid 25 pays at most 21 (the mark plus 5%), not 26.25.
+        # Mark 20. A sale after a leader who sold at 15 takes at least 18 (the mark less 10%).
+        for bid, status in (("18", "executed"), ("17.9", "skipped")):
+            world = DutyWorld(subs=[sub(7, 1, 12000)],
+                              ticker={"I": "3000", "M": "20", "a": "21", "b": bid, "maxp": "100", "minp": "0.1"})
+            self.assertEqual(self.copy(world, copy_action(leaderFill={"priceUsd": 15.0}), key="s:" + bid)["status"],
+                             status, bid)
+        # A buy after a leader who paid 25 pays at most 22 (the mark plus 10%), not 26.25.
         world = DutyWorld(subs=[sub(7, 1, 1000)])
         self.copy(world, copy_action(side="long", leaderFill={"priceUsd": 25.0}), key="b")
         [bought] = world.calls("private/order")
-        self.assertEqual((bought["direction"], bought["limit_price"]), ("buy", "21"))
+        self.assertEqual((bought["direction"], bought["limit_price"]), ("buy", "22"))
+
+    def test_a_cheap_option_is_bought_across_its_spread_for_at_most_a_dollar_over_the_mark(self):
+        # As on staging, 11 Dec 2026: the ask 8% over the mark, and the copy held to 5% never filled.
+        cheap = {"I": "1459", "M": "7.767", "a": "8.4", "b": "7.9", "A": "3", "B": "2", "maxp": "40", "minp": "0.1"}
+        world = DutyWorld(subs=[sub(7, 1, 14.9)], ticker=cheap)
+        self.copy(world, copy_action(instrument={"positionKey": CALL}, side="long", leaderFill={"priceUsd": 8.4},
+                                     size={"basis": "cash", "cashFraction": 0.267}), key="c")
+        [o] = world.calls("private/order")
+        self.assertEqual((o["direction"], o["amount"], o["limit_price"]), ("buy", "0.37", "8.7"))
+        # The leader who paid far over is followed for a dollar over the mark in all, not per contract.
+        world = DutyWorld(subs=[sub(7, 1, 14.9)], ticker=cheap)
+        self.copy(world, copy_action(instrument={"positionKey": CALL}, side="long", leaderFill={"priceUsd": 20.0},
+                                     size={"basis": "cash", "cashFraction": 0.267}), key="d")
+        [o] = world.calls("private/order")
+        self.assertLessEqual((float(o["limit_price"]) - 7.767) * float(o["amount"]), 1)
 
     def test_skips_and_each_answer_kept_under_its_key(self):
         cases = [("nothing_held", [], copy_action(**CLOSE_ALL)),
