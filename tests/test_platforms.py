@@ -956,6 +956,8 @@ class Moves(unittest.TestCase):
     DEPOSIT_TX = "0x" + "ee" * 32
     DEPOSIT_TO = "0x" + "d0" * 20
     KEY = "deposit:svc:0"
+    FIRST = {"chainId": 1, "token": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", "balance": 10.3,
+             "at": "2027-01-15T08:00:00+00:00"}
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -1031,15 +1033,18 @@ class Moves(unittest.TestCase):
                           "transactionHash": self.LANDED_TX, "logIndex": "0x0"})
         self.blocks[self.LATEST - 5] = self.NOW - 120
         self.balance = 34.8
+        self.clock = self.NOW + 60
         out = self.close_out()
         move = out["moves"][0]
-        self.assertEqual((move["id"], move["usd"], move["deliveredAt"], move["txHash"]),
-                         ("wd:r-op-1", 25.0, "2027-01-15T07:58:00+00:00", self.LANDED_TX))
-        self.assertEqual(move["wallet"]["balance"], 34.8)
-        self.assertEqual(out["inTransitUsd"], 25.0)
+        self.assertEqual(move, {"id": "wd:r-op-1", "dir": "out", "usd": 25.0, "startedAt": "2027-01-15T07:50:00+00:00",
+                                "maxFeeUsd": 1.0, "txHash": self.LANDED_TX, "deliveredAt": "2027-01-15T07:58:00+00:00",
+                                "wallet": self.FIRST})
+        self.assertEqual(out["inTransitUsd"], 0)
+        self.assertNotIn("landing", out)
         self.assertEqual({s["key"]: s["state"] for s in out["steps"]}["withdraw"], "skipped")
         self.clock = self.NOW + 1500
-        self.assertEqual(self.close_out()["moves"][0]["deliveredAt"], "2027-01-15T07:58:00+00:00")
+        later = self.close_out()["moves"][0]
+        self.assertEqual((later["deliveredAt"], later["wallet"]), ("2027-01-15T07:58:00+00:00", self.FIRST))
         self.clock = self.NOW + 1700
         out = self.close_out()
         self.assertEqual((out["moves"], out["inTransitUsd"]), ([], 0))
@@ -1074,12 +1079,42 @@ class Moves(unittest.TestCase):
 
     def test_a_failed_balance_read_leaves_out_only_the_wallet(self):
         self.withdrawal()
-        seen = self.close_out()
         self.balance_down = True
         out = self.close_out()
-        self.assertEqual(out["moves"], [{k: v for k, v in seen["moves"][0].items() if k != "wallet"}])
-        self.assertEqual(out["inTransitUsd"], 25.0)
+        self.assertNotIn("wallet", out["moves"][0])
+        self.assertEqual((out["moves"][0]["id"], out["moves"][0]["txHash"], out["inTransitUsd"]), ("wd:r-op-1", self.TX, 25.0))
         self.assertNotIn("landing", out)
+        self.balance_down, self.clock = False, self.NOW + 60
+        self.assertEqual(self.close_out()["moves"][0]["wallet"]["at"], "2027-01-15T08:01:00+00:00")
+        self.balance_down, self.clock = True, self.NOW + 120
+        self.assertEqual(self.close_out()["moves"][0]["wallet"]["at"], "2027-01-15T08:01:00+00:00")
+
+    def test_the_baseline_is_the_first_reading_even_once_a_later_one_holds_the_landed_money(self):
+        self.withdrawal()
+        self.assertEqual(self.close_out()["moves"][0]["wallet"], self.FIRST)
+        self.balance, self.clock = 34.8, self.NOW + 60
+        out = self.close_out()
+        self.assertEqual((out["moves"][0]["wallet"], out["landing"]["balance"]), (self.FIRST, 34.8))
+        self.assertEqual(transit._read()["records"][WALLET.lower()][0]["wallet"], {"balance": 10.3, "at": self.NOW})
+
+    def test_in_transit_leaves_out_delivered_moves_and_the_withdraw_step_matches_it(self):
+        self.withdrawal()
+        self.close_out()
+        rec = {"id": "r-op-2", "amountUsd": 7.5, "maxFeeUsd": 1.0, "at": self.NOW - 60, "operationId": "op-2",
+               "block": 19_999_900, "scanned": None}
+        transit._update(lambda d: d["records"][WALLET.lower()].append(rec))
+        self.history.append({"operation_id": "op-2", "batch_status": "Pending", "amount": "7.5"})
+        self.LATEST += 40
+        self.logs.append({"blockNumber": hex(self.LATEST - 5), "data": hex(int(24.5 * 1e6)),
+                          "transactionHash": self.LANDED_TX, "logIndex": "0x0"})
+        self.clock = self.NOW + 60
+        full, pre = self.close_out(), self.precheck()
+        undelivered = [m for m in full["moves"] if not m.get("deliveredAt")]
+        self.assertEqual([m["id"] for m in full["moves"]], ["wd:r-op-1", "wd:r-op-2"])
+        self.assertEqual((full["inTransitUsd"], round(sum(m["usd"] for m in undelivered), 2)), (7.5, 7.5))
+        self.assertEqual((pre["inTransitUsd"], pre["moves"]), (7.5, full["moves"]))
+        withdraw = {s["key"]: s for s in pre["steps"]}["withdraw"]
+        self.assertEqual((withdraw["state"], withdraw["usd"]), ("current", 7.5))
 
     def test_the_cli_notes_a_duty_s_deposit_trade(self):
         transit.note_deposit(WALLET, send={"key": self.KEY, "usd": 25.0, "chainId": 1, "address": self.DEPOSIT_TO})

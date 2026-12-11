@@ -185,6 +185,15 @@ def _move_id(*parts):
     return MOVE_ID.sub("-", ":".join(str(p) for p in parts))[:80]
 
 
+def _tx(value):
+    return value if isinstance(value, str) and 0 < len(value) <= 120 else None
+
+
+def _baseline(seen, balance, at):
+    return {"chainId": seen.get("chainId", 1) if seen else 1, "token": seen.get("token", transit.USDC) if seen
+            else transit.USDC, "balance": balance, "at": _iso(at)}
+
+
 def moves_of(moving, wallet=None):
     out = []
     for i in moving.get("items") or []:
@@ -193,7 +202,7 @@ def moves_of(moving, wallet=None):
             ref = i.get("txHash") or (i.get("actionId") is not None and "action-%s" % i["actionId"]) \
                 or "%s-%s" % (i.get("at"), usd)
             move = {"id": _move_id("dep", ref), "dir": "in", "usd": usd, "startedAt": _iso(i["at"])}
-            if i.get("txHash"):
+            if _tx(i.get("txHash")):
                 move["txHash"] = i["txHash"]
             if i.get("tradeId"):
                 move["tradeId"] = i["tradeId"]
@@ -201,12 +210,15 @@ def moves_of(moving, wallet=None):
             ref = i.get("id") or "op-%s" % (i.get("operationId") or "%s-%s" % (i.get("at"), usd))
             move = {"id": _move_id("wd", ref), "dir": "out", "usd": usd, "startedAt": _iso(i["at"]),
                     "maxFeeUsd": float(derive.WITHDRAW_MAX_FEE_USD)}
-            if i.get("txHash"):
+            if _tx(i.get("txHash")):
                 move["txHash"] = i["txHash"]
             if i.get("deliveredAt"):
                 move["deliveredAt"] = _iso(i["deliveredAt"])
-            if wallet:
-                move["wallet"] = dict(wallet)
+            kept = i.get("wallet") if isinstance(i.get("wallet"), dict) else None
+            if kept and isinstance(kept.get("balance"), (int, float)) and isinstance(kept.get("at"), (int, float)):
+                move["wallet"] = _baseline(wallet, kept["balance"], kept["at"])
+            elif wallet:
+                move["wallet"] = _baseline(wallet, wallet["balance"], wallet["readAt"])
         out.append(move)
     return out
 
@@ -234,15 +246,20 @@ def close_out(address, view, now=time.time, deadline=None, moving=None):
     if moving["unreadable"]:
         raise rail.Unreadable(moving["unreadable"])
     moves = moves_of(moving)
-    out = {"freeUsd": 0, "inTransitUsd": round(sum(m["usd"] for m in moves), 2), "positions": [], "orders": [],
-           "held": [], "holdUntil": None}
+    out = {"freeUsd": 0, "inTransitUsd": round(sum(m["usd"] for m in moves if not m.get("deliveredAt")), 2),
+           "positions": [], "orders": [], "held": [], "holdUntil": None}
     out["held"].extend(moving.get("held") or [])
-    if out["inTransitUsd"] > 0:
-        read_at = now()
+    unset = [i for i in moving.get("items") or [] if i.get("kind") != "deposit" and not i.get("wallet")]
+    if out["inTransitUsd"] > 0 or unset:
+        read_at = int(now())
         seen = transit.landing(address, deadline or now() + transit.BUDGET_SEC, now)
-        if seen:
+        if seen and out["inTransitUsd"] > 0:
             out["landing"] = seen
-            moves = moves_of(moving, {**seen, "at": _iso(read_at)})
+        if seen:
+            for i in unset:
+                if i.get("id"):
+                    transit.note_baseline(address, i["id"], seen["balance"], read_at)
+            moves = moves_of(moving, {**seen, "readAt": read_at})
     out["moves"] = moves
     sent_to = transit.deposit_to(address)
     if sent_to:

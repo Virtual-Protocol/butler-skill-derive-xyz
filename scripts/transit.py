@@ -599,7 +599,22 @@ def _item(r, tx=None):
         item["txHash"] = r.get("txHash") or tx
     if r.get("deliveredAt"):
         item["deliveredAt"] = r["deliveredAt"]
+    if isinstance(r.get("wallet"), dict):
+        item["wallet"] = dict(r["wallet"])
     return item
+
+
+def note_baseline(address, rid, balance, at):
+    def change(d):
+        for r in d["records"].get(address.lower(), []):
+            if r["id"] == rid and not isinstance(r.get("wallet"), dict):
+                r["wallet"] = {"balance": balance, "at": int(at)}
+    try:
+        _update(change)
+    except OSError as exc:
+        sys.stderr.write("transit: could not note a withdrawal's wallet balance: %s\n" % exc)
+        return False
+    return True
 
 
 def withdrawals_in_transit(address, now=time.time, account=True, deadline=None):

@@ -113,8 +113,8 @@ and `CLOSE_MAX_COST`.
 
 - `precheck` reports free USDC, each option (`closable` while it has not expired), resting orders and
   what they hold back. A withdrawal Derive accepted is recorded (`scripts/transit.py`) and
-  counts as `inTransitUsd` until its USDC lands on Ethereum or Derive marks it settled (then it stays
-  listed in `moves` as delivered for 30 minutes); one
+  counts as `inTransitUsd` until its USDC lands on Ethereum or Derive marks it settled (then it leaves
+  `inTransitUsd` but stays listed in `moves` as delivered for 30 minutes); one
   that failed or is not seen after an hour makes the wallet unreadable. A balance no larger than Derive's $1 withdrawal fee is a `held`
   row. A wallet with no Derive account is empty; one whose key is not in the vault is
   unreadable, never empty.
@@ -169,8 +169,11 @@ the proof itself.
 ### Moves
 
 `closeOut` and `venue.py precheck` list every unfinished movement once in `moves` (the `SKILL_STANDARD.md`
-venue contract; the rule bevo-server applies is in its `docs/butler.md` § Money in transit), and
-`inTransitUsd` is always the sum of their `usd` (each rounded to the cent), kept for older servers.
+venue contract; the rule bevo-server applies is in its `docs/butler.md` § Money in transit).
+`inTransitUsd` is the sum of the `usd` of the moves **without** `deliveredAt` (each rounded to the cent): a
+Butler or server that ignores `moves` falls back to `inTransitUsd` and `landing`, and would count a landed
+withdrawal twice otherwise. `landing` is sent only while that sum is above 0. The `withdraw` step's usd uses
+the same undelivered amount.
 
 | Field | Withdrawal (`dir: "out"`) | Deposit pending at Derive (`dir: "in"`) |
 | --- | --- | --- |
@@ -178,14 +181,15 @@ venue contract; the rule bevo-server applies is in its `docs/butler.md` § Money
 | `usd` | the amount asked | the amount Derive lists |
 | `startedAt` | when the withdrawal was recorded | Derive's timestamp for the deposit |
 | `maxFeeUsd` | `WITHDRAW_MAX_FEE_USD` ($1) | - |
-| `txHash` | Derive's payout transaction, once its history or the chain gives it | the deposit transaction |
+| `txHash` | Derive's payout transaction, once its history or the chain gives it (at most 120 characters, else left out) | the deposit transaction (same limit) |
 | `deliveredAt` | when it was proven landed (the payout block's time; the time of the proof for a `Settled` status) | - |
-| `wallet` | `{chainId: 1, token: USDC, balance, at}`: the wallet's USDC on Ethereum read in this run after the withdrawal's state was checked (same 20 s budget as `landing`); left out alone when that read fails | - |
+| `wallet` | `{chainId: 1, token: USDC, balance, at}`: the first reading of the wallet's USDC on Ethereum taken after the withdrawal's state was checked (same 20 s budget as `landing`), stored on its ledger record and sent unchanged on every later reading, delivered included; while none is stored each reading tries again, and the move is sent without `wallet` when that read fails | - |
 | `tradeId` | - | the `acp trade` id that sent it, when known |
 
 A withdrawal proven landed is not dropped at once: its record stays as delivered for 30 minutes and is
-listed with `deliveredAt` (still counted in `usd` and `inTransitUsd`, so bevo-server can match it against its
-wallet read), then dropped. A delivered withdrawal is not the current `withdraw` step.
+listed with `deliveredAt` and its `usd` (so bevo-server can match it against its wallet read), but no longer
+counted in `inTransitUsd`, then dropped. A delivered withdrawal is not the current `withdraw` step. No move
+carries `venue` (Derive pays out only to the wallet).
 
 A deposit `derive.py deposit` plans or files is noted in the same ledger with its key, amount and Derive's
 deposit address (the plan's recipient, which becomes `depositTo: [{chainId: 1, address}]`). A duty's
