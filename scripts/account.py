@@ -303,7 +303,7 @@ def ethereum_usdc(wallet):
 def derive_read_cred(wallet):
     """The trading key, which reads the account too, or NEEDS_SETUP: a read never files a card."""
     cred = rail.load_cred(wallet)
-    if cred.get("header") and cred.get("expiry_sec", 0) > time.time() + 3600:
+    if cred.get("session_key") and cred.get("expiry_sec", 0) > time.time() + 3600:
         return cred
     return NEEDS_SETUP
 
@@ -370,8 +370,14 @@ def derive_account_of(views, names):
     }
 
 
-def derive_subaccount_ids(wallet):
+def derive_subaccount_ids(wallet, headers=None):
     """Keyless: a wallet Derive does not know yet has no account, and needs no login to say so."""
+    if headers:
+        try:
+            return (derive.rpc("private/get_subaccounts", {"wallet": wallet}, headers) or {}).get("subaccount_ids") or []
+        except derive.DeriveError as exc:
+            if derive.throttled(exc):
+                raise
     try:
         body = derive.rpc("public/get_subaccounts", {"wallet": wallet}) or {}
     except derive.DeriveError as exc:
@@ -381,22 +387,22 @@ def derive_subaccount_ids(wallet):
     return body.get("subaccount_ids") or []
 
 
-def read_derive(wallet):
+def read_derive(wallet, ids=None, universes=True):
     body = {"wallet": wallet}
     try:
         body["ethereum"] = ethereum_usdc(wallet)
     except Unreadable as exc:
         body["ethereum"] = {"usdc": None, "error": str(exc)}
     names = {int(num(u.get("risk_universe_id"))): str(u.get("name") or u.get("risk_universe_id"))
-             for u in derive.risk_universes()}
-    ids = derive_subaccount_ids(wallet)
+             for u in (derive.risk_universes() if universes else [])}
+    ids = derive_subaccount_ids(wallet) if ids is None else ids
     if not ids:
         body["account"] = derive_account_of([], names)
         return body
     cred = derive_read_cred(wallet)
     if cred is NEEDS_SETUP:
         return {**body, **NEEDS_SETUP}
-    headers = rail.derive_headers(wallet, cred["header"]["timestamp"], cred["header"]["signature"])
+    headers = rail.login_headers(cred)
     def read(sid):
         sub = derive.rpc("private/get_subaccount", {"subaccount_id": sid}, headers) or {}
         # The fallback subaccount Derive also creates (manager 0) trades nothing.
@@ -411,6 +417,32 @@ def read_derive(wallet):
     views = [v for v in rail.parallel(*[(lambda s=sid: read(s)) for sid in ids]) if v is not None]
     body["account"] = derive_account_of(views, names)
     return body
+
+
+def derive_settlements(wallet, since_sec):
+    """Every option of the wallet that settled at or after `since_sec`, from Derive's settlement
+    history under the trading key, as {instrument, subaccountId, size, price, value, pnl, expirySec}
+    (the numbers None when Derive sent none). A key the wallet lacks raises Refused: nothing is read."""
+    cred = derive_read_cred(wallet)
+    if cred is NEEDS_SETUP:
+        raise Refused("this butler has no trading key for the wallet")
+    headers = rail.login_headers(cred)
+    body = derive.rpc("private/get_option_settlement_history", {"wallet": wallet}, headers) or {}
+    out = []
+    for row in body.get("settlements") or []:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("instrument_name") or "")
+        parts = derive_parts(name)
+        raw = price(row.get("expiry"))
+        expiry = (raw / 1000 if raw > 1e11 else raw) if raw else (parts or {}).get("expirySec")
+        if not parts or not expiry or expiry < since_sec or not price(row.get("amount")):
+            continue
+        out.append({"instrument": name, "subaccountId": int(num(row.get("subaccount_id"))),
+                    "size": price(row.get("amount")), "price": price(row.get("settlement_price")),
+                    "value": price(row.get("settlement_value")), "pnl": price(row.get("option_settlement_pnl")),
+                    "expirySec": int(expiry)})
+    return out
 
 
 def derive_lines(body):

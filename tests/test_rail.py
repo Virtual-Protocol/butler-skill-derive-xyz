@@ -8,6 +8,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 import urllib.error
@@ -27,8 +28,8 @@ DIRECT = "Spend 25 USDC -> receive ~24.9 USDC (min 24.78 after 0.5% slippage)"
 class World:
     """What `acp`, `bevo-read` and Derive answer, recording every call."""
 
-    def __init__(self, sub=7, cash=100.0, preview=DIRECT, derive=None):
-        self.sub, self.cash, self.preview, self.derive = sub, cash, preview, derive
+    def __init__(self, sub=7, preview=DIRECT, derive=None):
+        self.sub, self.preview, self.derive = sub, preview, derive
         self.calls, self.http = [], []
         self.needs_setup = False
 
@@ -36,8 +37,6 @@ class World:
         self.calls.append(list(argv))
         if argv[:2] == ["bevo-read", "me"]:
             body = {"user": {"agentWalletAddress": WALLET}}
-        elif argv[:2] == ["bevo-read", "assets"]:
-            body = {"cashUsd": self.cash, "spot": {"available": True, "tokens": []}}
         elif argv[:2] == ["acp", "trade"] and "--dry-run" in argv:
             body = {"dryRun": True, "summary": self.preview}
         elif argv[:2] == ["acp", "trade"]:
@@ -181,18 +180,14 @@ class NeverShort(unittest.TestCase):
         self.assertIn("minimum deposit is $11", err)
         self.assertEqual(world.calls, [])
 
-    def test_a_wallet_short_of_the_amount_files_nothing(self):
-        world = World(cash=24.9)
+    def test_a_wallet_short_of_the_amount_files_nothing_and_says_what_it_holds(self):
+        world = World(preview="Dry run: would FAIL as-is. ⚠ Would fail: Not enough USDC: you have 24.9, "
+                              "this needs 25.")
         code, _, err = run(world, "--amount", "25", *KEY)
         self.assertEqual(code, 2)
-        self.assertIn("under the $25.00", err)
+        self.assertIn("Not enough USDC: you have 24.9", err)
         self.assertEqual(world.trades, [])
-
-    def test_a_wallet_holding_exactly_the_amount_files_it(self):
-        world = World(cash=25.0)
-        code, _, _ = run(world, "--amount", "25", *KEY)
-        self.assertEqual(code, 0)
-        self.assertEqual(len(world.trades), 1)
+        self.assertNotIn(["bevo-read", "assets"], [c[:2] for c in world.calls])
 
     def test_a_route_the_bot_would_refuse_is_never_filed(self):
         world = World(preview="⚠ Would fail: no route")
@@ -213,9 +208,29 @@ class Plan(unittest.TestCase):
         self.assertEqual(out["plan"], {"amount_in": "25", "chain_out": 1, "recipient": DERIVE_DEPOSIT,
                                        "slippage": "0.5"})
 
+    def test_a_plan_starts_the_balance_watch_and_notes_the_deposit_for_the_duty_s_own_trade(self):
+        import transit
+        world, watched, noted = World(), [], []
+        with mock.patch.object(rail, "watch_balance", lambda wallet, **kw: watched.append((wallet, kw))), \
+                mock.patch.object(transit, "note_deposit", lambda wallet: noted.append(wallet)):
+            code, out, _ = run(world, "--amount", "25", "--plan", *KEY)
+        self.assertEqual((code, out["filed"]), (0, False))
+        self.assertEqual(noted, [WALLET])
+        self.assertEqual(len(watched), 1)
+        self.assertEqual(watched[0][0], WALLET)
+        self.assertEqual((watched[0][1]["deposit"], watched[0][1]["deposit_key"]), (True, "ot:eth:1:deposit"))
+
+    def test_a_dry_run_starts_no_watch(self):
+        import transit
+        world, watched = World(), []
+        with mock.patch.object(rail, "watch_balance", lambda wallet, **kw: watched.append(wallet)), \
+                mock.patch.object(transit, "note_deposit", lambda wallet: 1 / 0):
+            code, _, _ = run(world, "--amount", "25", "--dry-run", *KEY)
+        self.assertEqual((code, watched), (0, []))
+
 
 class TradingKeyInTheVault(unittest.TestCase):
-    """The key lives in Butler's vault; options-trading's old key file is moved there once."""
+    """The key lives in Butler's vault, which signs; options-trading's old key file is only deleted."""
 
     def setUp(self):
         self.vault = fake_vault.install(self)
@@ -231,35 +246,52 @@ class TradingKeyInTheVault(unittest.TestCase):
                                     "expiry_sec": expiry_sec, "header": {"timestamp": "1", "signature": "0xsig"}}))
         return path
 
-    def test_a_good_old_key_moves_into_the_vault_and_its_file_goes(self):
+    def test_an_old_key_file_is_never_imported_and_left_to_its_own_skill(self):
         path = self.old_file(int(rail.time.time()) + 60 * 86400)
-        cred = rail.load_cred(WALLET)
-        self.assertEqual((cred["key"], cred["session_key"], cred["header"]["signature"]),
-                         ("0x1234", "0x" + "ab" * 20, "0xsig"))
-        self.assertEqual(self.vault.items[WALLET.lower()]["key"], "0x1234")
-        self.assertFalse(path.exists())
+        self.assertEqual(rail.load_cred(WALLET), {"keys": []})
+        self.assertTrue(path.exists())
+        self.assertEqual([c for c in self.vault.calls if c[0] != "read"], [])
+        self.assertEqual(self.vault.keys[WALLET.lower()], {})
+
+    def test_a_session_whose_key_the_vault_no_longer_holds_is_not_set_up(self):
+        self.vault.put(WALLET, {"session_key": "0x" + "cd" * 20, "expiry_sec": 4102444800})
+        self.assertNotIn("session_key", rail.load_cred(WALLET))
+
+    def test_a_login_header_left_by_an_older_version_is_deleted_on_read(self):
+        self.vault.put(WALLET, {"session_key": "0x" + "cd" * 20, "expiry_sec": 4102444800,
+                                "header": {"timestamp": "1", "signature": "0xsig"}})
+        rail.load_cred(WALLET)
+        self.assertNotIn("header", self.vault.items[WALLET])
+
+    def test_no_python_state_holds_a_key(self):
+        address = rail.vault_keygen(WALLET)
+        rail.save_cred(WALLET, {"session_key": address, "expiry_sec": 4102444800})
         rail._SESSIONS.clear()
-        self.assertEqual(rail.load_cred(WALLET)["key"], "0x1234")
+        cred = rail.load_cred(WALLET)
+        self.assertEqual(cred["session_key"], address)
+        self.assertEqual(set(cred), {"wallet", "session_key", "expiry_sec", "keys"})
+        secret = "%x" % self.vault.keys[WALLET.lower()][address.lower()]
+        self.assertNotIn(secret, json.dumps([cred, rail._SESSIONS, self.vault.items]))
+        signature = rail.vault_sign_message(WALLET, address, "1764000000000")
+        self.assertEqual(rail.recover_address(rail.eip191_digest("1764000000000"), signature), address)
 
-    def test_an_expiring_old_key_is_left_alone(self):
-        path = self.old_file(int(rail.time.time()) + 5 * 86400)
-        self.assertEqual(rail.load_cred(WALLET), {})
-        self.assertTrue(path.exists())
-        self.assertEqual([c for c in self.vault.calls if c[0] == "set"], [])
+    def test_a_signature_that_recovers_to_another_key_is_refused(self):
+        address = rail.vault_keygen(WALLET)
+        self.vault.forge = 0x1234
+        with self.assertRaises(rail.Unreadable):
+            rail.vault_sign_message(WALLET, address, "1764000000000")
 
-    def test_the_vault_wins_over_an_old_file(self):
-        self.vault.put(WALLET, {"key": "0xvault", "session_key": "0x" + "cd" * 20, "expiry_sec": 4102444800,
-                                "header": {"timestamp": "2", "signature": "0xv"}})
-        path = self.old_file(int(rail.time.time()) + 60 * 86400)
-        self.assertEqual(rail.load_cred(WALLET)["key"], "0xvault")
-        self.assertTrue(path.exists())
+    def test_a_key_never_goes_into_the_session(self):
+        with self.assertRaises(rail.Refused):
+            rail._vault("set", WALLET, json.dumps({"key": "0x1234"}))
+        with self.assertRaises(rail.Refused):
+            rail._vault("set", WALLET, json.dumps({"pending": {"key": "0x1234", "address": "0x" + "ab" * 20}}))
+        self.assertEqual(self.vault.items[WALLET.lower()], {})
 
     def test_saving_drops_what_the_new_value_leaves_out(self):
         rail.save_cred(WALLET, {"pending": {"tag": "t"}})
-        rail.save_cred(WALLET, {"key": "0x9", "session_key": "0x" + "ef" * 20, "expiry_sec": 1,
-                                "header": {"timestamp": "3", "signature": "0x"}})
+        rail.save_cred(WALLET, {"session_key": "0x" + "ef" * 20, "expiry_sec": 1})
         self.assertNotIn("pending", self.vault.items[WALLET.lower()])
-
 
 
 @unittest.skipUnless(shutil.which("node"), "needs node")
@@ -269,32 +301,123 @@ class SessionScript(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        self.vault_file = pathlib.Path(self.tmp.name) / "vault.json"
         env = {"DERIVE_XYZ_SIGNER": str(pathlib.Path(__file__).with_name("dev-signer.mjs")),
-               "DEV_SIGNER_VAULT": str(pathlib.Path(self.tmp.name) / "vault.json")}
+               "DEV_SIGNER_VAULT": str(self.vault_file)}
         patch = mock.patch.dict(os.environ, env)
         patch.start()
         self.addCleanup(patch.stop)
         rail._SESSIONS.clear()
         self.addCleanup(rail._SESSIONS.clear)
 
-    def test_a_key_saved_reads_back_and_nothing_is_printed(self):
-        self.assertEqual(rail.load_cred(WALLET), {})
+    def stored(self):
+        return json.loads(self.vault_file.read_text())
+
+    def test_a_key_made_in_the_vault_signs_there_and_nothing_is_printed(self):
+        self.assertEqual(rail.load_cred(WALLET), {"keys": []})
         rail._SESSIONS.clear()
-        cred = {"wallet": WALLET, "session_key": "0x" + "ab" * 20, "key": "0x1234", "expiry_sec": 4102444800,
-                "header": {"timestamp": "1", "signature": "0xsig"}}
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
+            address = rail.vault_keygen(WALLET)
+            cred = {"wallet": WALLET, "session_key": address, "expiry_sec": 4102444800}
             rail.save_cred(WALLET, cred)
             rail._SESSIONS.clear()
             got = rail.load_cred(WALLET)
+            signature = rail.vault_sign_message(WALLET, address, "1764000000000")
+            typed = rail.derive_action(7, "1764000000000123456", rail.DERIVE_MATCHING, "0x12", 1764000300,
+                                       WALLET, address)
+            action = rail.vault_sign_action(WALLET, address, typed)
         self.assertEqual(out.getvalue(), "")
-        self.assertEqual((got["key"], got["expiry_sec"], got["header"]), ("0x1234", 4102444800, cred["header"]))
-        stored = json.loads((pathlib.Path(self.tmp.name) / "vault.json").read_text())
-        self.assertEqual(list(stored), ["derive." + WALLET.lower()])
-
-    def test_an_unknown_field_is_refused(self):
+        self.assertEqual((got["session_key"], got["expiry_sec"]), (address, 4102444800))
+        self.assertEqual(got["keys"], [address.lower()])
+        self.assertEqual(rail.recover_address(rail.eip191_digest("1764000000000"), signature), address)
+        self.assertEqual(rail.recover_address(rail.derive_action_digest(typed), action), address)
+        self.assertEqual(list(self.stored()), ["derive." + WALLET.lower()])
+        rail.vault_dropkey(WALLET, address)
         with self.assertRaises(rail.Refused):
-            rail._vault("set", WALLET, json.dumps({"secret": "x"}))
+            rail.vault_sign_message(WALLET, address, "1764000000000")
+
+    def test_an_unknown_field_or_a_key_is_refused(self):
+        for patch in ({"secret": "x"}, {"key": "0x1234"}, {"pending": {"key": "0x1234"}}):
+            with self.assertRaises(rail.Refused, msg=patch):
+                rail._vault("set", WALLET, json.dumps(patch))
+        self.assertFalse(self.vault_file.exists())
+
+    def test_a_legacy_key_in_the_vault_is_lifted_and_never_read_back(self):
+        secret = 0x4C0883A69102937D6231471B5DBB6204FE5129617082792AE468D01A3F362318
+        address = fake_vault.address_of(secret)
+        value = {"session": {"key": hex(secret), "address": address, "expirySec": 4102444800,
+                             "header": {"timestamp": "1", "signature": "0x"}}}
+        self.vault_file.write_text(json.dumps({"derive." + WALLET.lower(): {
+            "label": "Derive", "kind": "venue_credentials", "value": json.dumps(value)}}))
+        reply = rail._vault("read", WALLET)
+        self.assertNotIn("key", reply["session"])
+        self.assertEqual(reply["keys"], [address.lower()])
+        self.assertNotIn("%x" % secret, json.dumps(reply))
+        signature = rail.vault_sign_message(WALLET, address, "1")
+        self.assertEqual(rail.recover_address(rail.eip191_digest("1"), signature), address)
+
+    def test_an_image_whose_vault_cannot_sign_is_refused(self):
+        old = pathlib.Path(self.tmp.name) / "old-signer.mjs"
+        old.write_text(pathlib.Path(__file__).with_name("dev-signer.mjs").read_text()
+                       .replace("export const VAULT_SIGNS = true;", ""))
+        with mock.patch.dict(os.environ, {"DERIVE_XYZ_SIGNER": str(old)}):
+            with self.assertRaises(rail.Refused) as raised:
+                rail._vault("read", WALLET)
+        self.assertEqual(str(raised.exception), rail.VAULT_REFUSALS["signer_outdated"])
+
+
+class PlacedFrom(unittest.TestCase):
+    DUTY = "11111111-2222-3333-4444-555555555555"
+    NAME = "ETH-20261225-3000-P"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        env = {"BEVO_SKILL_DATA_DIR": self.tmp.name, "BEVO_SESSION_ID": "", "BEVO_TURN_SESSION_KEY": ""}
+        patch = mock.patch.dict(os.environ, env)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.dir = pathlib.Path(self.tmp.name) / "derive-xyz" / "placed-from"
+
+    def test_the_source_is_a_duty_key_else_the_chat_key_else_none(self):
+        self.assertIsNone(rail.placed_from())
+        os.environ["BEVO_TURN_SESSION_KEY"] = "agent:main:bevo:chat-1"
+        self.assertEqual(rail.placed_from(), {"sessionKey": "agent:main:bevo:chat-1"})
+        os.environ["BEVO_SESSION_ID"] = "agent:main:bevo:duty:" + self.DUTY
+        self.assertEqual(rail.placed_from(), {"dutyId": self.DUTY})
+        os.environ["BEVO_SESSION_ID"] = "agent:main:bevo:main"
+        self.assertEqual(rail.placed_from(), {"sessionKey": "agent:main:bevo:chat-1"})
+
+    def test_a_remembered_source_is_read_back_per_wallet_and_instrument_until_it_lapses(self):
+        os.environ["BEVO_SESSION_ID"] = "agent:main:bevo:duty:" + self.DUTY
+        rail.remember_placed_from(WALLET, self.NAME, time.time() + 100)
+        self.assertEqual(rail.placed_from_of(WALLET.upper().replace("0X", "0x"), self.NAME), {"dutyId": self.DUTY})
+        self.assertIsNone(rail.placed_from_of(WALLET, "ETH-20261225-2000-P"))
+        self.assertEqual([p.suffix for p in self.dir.iterdir()], [".json"])
+        row = json.loads(next(self.dir.iterdir()).read_text())
+        self.assertEqual(set(row), {"placedFrom", "at", "until"})
+        later = time.time() + 200
+        with mock.patch.object(rail.time, "time", lambda: later):
+            self.assertIsNone(rail.placed_from_of(WALLET, self.NAME))
+
+    def test_a_write_prunes_expired_files_and_keeps_at_most_the_cap(self):
+        os.environ["BEVO_TURN_SESSION_KEY"] = "agent:main:bevo:chat-1"
+        rail.remember_placed_from(WALLET, "ETH-20201225-3000-P", time.time() - 1)
+        with mock.patch.object(rail, "PLACED_FROM_CAP", 2):
+            for n in range(4):
+                rail.remember_placed_from(WALLET, "ETH-2026122%d-3000-P" % n, time.time() + 100)
+        self.assertIsNone(rail.placed_from_of(WALLET, "ETH-20201225-3000-P"))
+        self.assertEqual(len(list(self.dir.iterdir())), 2)
+
+    def test_nothing_is_written_without_the_data_dir_or_a_source(self):
+        rail.remember_placed_from(WALLET, self.NAME, time.time() + 100)
+        self.assertFalse(self.dir.exists())
+        os.environ["BEVO_TURN_SESSION_KEY"] = "agent:main:bevo:chat-1"
+        del os.environ["BEVO_SKILL_DATA_DIR"]
+        rail.remember_placed_from(WALLET, self.NAME, time.time() + 100)
+        self.assertIsNone(rail.placed_from_of(WALLET, self.NAME))
+
 
 if __name__ == "__main__":
     unittest.main()

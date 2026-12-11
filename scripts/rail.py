@@ -25,7 +25,6 @@ import subprocess
 import sys
 import time
 import hashlib
-import hmac
 import http.client
 import io
 import ssl
@@ -132,7 +131,7 @@ def run_json(argv, what):
         raise Unreadable("%s did not answer JSON" % what)
 
 
-def http_json(url, body=None, headers=None, not_found=None):
+def http_json(url, body=None, headers=None, not_found=None, timeout=20):
     """One keyless call: GET, or POST `body` as JSON."""
     sent = {"User-Agent": USER_AGENT, "Accept": "application/json", **(headers or {})}
     if body is not None:
@@ -140,7 +139,7 @@ def http_json(url, body=None, headers=None, not_found=None):
     request = urllib.request.Request(url, headers=sent, data=None if body is None else json.dumps(body).encode())
     host = urllib.parse.urlsplit(url).netloc
     try:
-        with urlopen(request, timeout=20) as response:
+        with urlopen(request, timeout=timeout) as response:
             text = response.read().decode()
             return json.loads(text) if text.strip() else {}
     except urllib.error.HTTPError as exc:
@@ -167,44 +166,6 @@ def derive_prime(wallet):
     return body["account"].get("subaccountId"), None, body["account"]
 
 
-#: Circle's USDC and Tether's USDT on the chains a deposit gathers from, by chain id: the rows a
-#: fallback counts, so a token that only calls itself USDC never does.
-STABLECOINS = {
-    1: {"0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", "0xdac17f958d2ee523a2206206994597c13d831ec7"},
-    8453: {"0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"},
-    42161: {"0xaf88d065e77c8cc2239327c5edb3a432268e5831", "0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9"},
-    10: {"0x0b2c639c533813f4aa9d7837caf62653d097ff85", "0x94b008aa00579c1307b0ef2c499ad98a8ce58e58"},
-    137: {"0x3c499c542cef5e3811e1192ce70d8cc03d5c3359", "0xc2132d05d31c914a87c6611c10748aeb04b58e8f"},
-    56: {"0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d", "0x55d398326f99059ff775485246999027b3197955"},
-    999: {"0xb88339cb7199b77e23db6e890353e22632ba630f"},
-}
-#: Like bevo-server's Cash line: a stablecoin off Base under $2 cannot pay for its own move.
-OFF_BASE_DUST_USD = 2.0
-
-
-def wallet_stablecoins():
-    """The owner's spendable stablecoins on every chain (`cashUsd`), what a trade gathers from. The
-    headline counts only rows the token registry verified, so when that lookup fails it reads $0 with
-    the money still there (live 2026-12-07: $35.94 USDC on Arbitrum read as $0); then the wallet's
-    own USDC and USDT rows are added up instead. The trade's dry run still decides what it can gather."""
-    body = run_json(["bevo-read", "assets"], "bevo-read assets")
-    cash = body.get("cashUsd")
-    if isinstance(cash, bool) or not isinstance(cash, (int, float)):
-        raise Unreadable("bevo-read assets gave no cashUsd")
-    if cash > 0:
-        return float(cash)
-    held = 0.0
-    for t in (body.get("spot") or {}).get("tokens") or []:
-        chain, address = t.get("chainId"), str(t.get("tokenAddress") or "").lower()
-        try:
-            balance = float(t.get("balance") or 0)
-        except (TypeError, ValueError):
-            continue
-        if address in STABLECOINS.get(chain, ()) and (chain == BASE or balance >= OFF_BASE_DUST_USD):
-            held += balance
-    return max(float(cash), held)
-
-
 def trade_argv(amount, chain_out, key, recipient=None):
     argv = ["acp", "trade", "--token-in", "usdc", "--chain-in", str(BASE), "--amount-in", amount,
             "--token-out", "usdc", "--chain-out", str(chain_out)]
@@ -229,13 +190,8 @@ def preview(argv):
 
 
 def file_trade(argv, amount, floor=None):
-    """Check the wallet covers it and the route lands enough, then file it (unless a dry run)."""
-    # No headroom: gathering from other chains costs a few cents, which the bot takes out of the
-    # amount, and the arrival floor below refuses a route that would land short.
-    cash = wallet_stablecoins()
-    if cash < amount:
-        raise Refused("your wallet holds $%.2f of stablecoins, under the $%.2f this needs; nothing was filed"
-                      % (cash, amount))
+    """Check the route lands enough, then file it (unless a dry run). Whether the wallet covers it is
+    the trade rail's answer: its dry run reads "would fail" with how much the wallet holds."""
     summary, lands = preview(argv)
     if floor is not None:
         if lands is None:
@@ -282,7 +238,12 @@ def deposit_derive(amount, text, key, mode):
                         "deposit address on Ethereum, which Derive gave for your wallet. Derive credits "
                         "what lands there a few minutes after the bridge." % (text, address)}
     out = finish(out, argv, mode)
-    if out["filed"]:
+    if out["filed"] or mode == "plan":
+        here = os.path.dirname(os.path.abspath(__file__))
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import transit
+        transit.note_deposit(wallet)
         watch_balance(wallet, deposit=True, usdc=(account or {}).get("usdc"), deposit_key=key)
     return out
 
@@ -317,18 +278,93 @@ def deposit(amount, key, mode="file"):
 # --- the trading key, in Butler's vault ----------------------------------------------------
 
 #: What this skill keeps on disk: approvals waiting for the owner and their locks. Never a key.
+PLACED_FROM_CAP = 2000
+DUTY_SESSION = re.compile(r"^agent:main:bevo:duty:([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$")
+
+
+def placed_from():
+    """Where this run was started from, read only from the environment: a duty's run is
+    {"dutyId": uuid}, a chat's {"sessionKey": key}, anything else None."""
+    duty = DUTY_SESSION.match(os.environ.get("BEVO_SESSION_ID") or "")
+    if duty:
+        return {"dutyId": duty.group(1).lower()}
+    key = (os.environ.get("BEVO_TURN_SESSION_KEY") or "").strip()
+    return {"sessionKey": key} if key and len(key) <= 200 else None
+
+
+def _placed_dir():
+    base = os.environ.get("BEVO_SKILL_DATA_DIR")
+    return os.path.join(base, "derive-xyz", "placed-from") if base else None
+
+
+def _placed_path(directory, wallet, instrument):
+    name = hashlib.sha256(("%s|%s" % (str(wallet).lower(), instrument)).encode()).hexdigest()[:32]
+    return os.path.join(directory, name + ".json")
+
+
+def remember_placed_from(wallet, instrument, until):
+    """Keep where an order for `instrument` came from, one file per wallet and instrument, until
+    `until` (unix seconds). Expired files are pruned and at most PLACED_FROM_CAP are kept. Nothing
+    happens without BEVO_SKILL_DATA_DIR or a known source; a failure to write never fails the trade."""
+    directory, source = _placed_dir(), placed_from()
+    if not directory or not source:
+        return
+    now = time.time()
+    try:
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        path = _placed_path(directory, wallet, instrument)
+        tmp = "%s.%d.tmp" % (path, os.getpid())
+        with open(tmp, "w") as f:
+            json.dump({"placedFrom": source, "at": now, "until": until}, f)
+        os.replace(tmp, path)
+        kept = []
+        for entry in os.listdir(directory):
+            if not entry.endswith(".json"):
+                continue
+            full = os.path.join(directory, entry)
+            try:
+                with open(full) as f:
+                    row = json.load(f)
+                if float(row["until"]) < now:
+                    os.remove(full)
+                else:
+                    kept.append((float(row["at"]), full))
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+        for _, full in sorted(kept)[:max(0, len(kept) - PLACED_FROM_CAP)]:
+            os.remove(full)
+    except OSError:
+        return
+
+
+def placed_from_of(wallet, instrument):
+    directory = _placed_dir()
+    if not directory:
+        return None
+    try:
+        with open(_placed_path(directory, wallet, instrument)) as f:
+            row = json.load(f)
+        source = row["placedFrom"]
+        if float(row["until"]) >= time.time() and isinstance(source, dict) and len(source) == 1:
+            return source
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return None
+
+
 STATE_DIR = os.environ.get("DERIVE_XYZ_HOME") or os.path.expanduser("~/.derive-xyz")
-#: Where options-trading kept the key before this skill; read once, moved into the vault, deleted.
+#: Where options-trading kept a key in a file before this skill: never read, only deleted.
 LEGACY_CRED_DIR = os.path.expanduser("~/.options-trading")
 SESSION_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "session.mjs")
 #: In a duty, the vault item is labelled as a duty wallet's.
 IN_DUTY = False
 VAULT_REFUSALS = {
     "signer_missing": "this Butler's vault cannot be reached (no BEVO_SIGNER); nothing was done",
-    "signer_outdated": "this Butler's image keeps no venue credentials in its vault; it must be redeployed. "
+    "signer_outdated": "this Butler's image cannot sign with a key kept in its vault; it must be redeployed. "
                        "Nothing was done",
     "vault_forbidden": "Butler's vault refused it here (a teardown reads only); nothing was done",
     "vault_full": "Butler's vault is full; nothing was done",
+    "vault_rate_limited": "Butler's vault is signing too often right now; try again in a minute. Nothing was done",
 }
 DERIVE_API = "https://api.derive.xyz/v3"
 #: Derive's action domain (the v2 Matching contract, on every network) and its key module.
@@ -452,50 +488,9 @@ def checksummed(address):
     return "0x" + "".join(c.upper() if c.isalpha() and int(digest[i], 16) >= 8 else c for i, c in enumerate(raw))
 
 
-def address_of(key):
-    """The checksummed address of a private key (int)."""
-    x, y = _mul(key)
-    return checksummed("0x" + keccak256(x.to_bytes(32, "big") + y.to_bytes(32, "big"))[-20:].hex())
-
-
-def _nonce(key, digest):
-    """RFC 6979 with HMAC-SHA256: the same k every signer uses for this key and hash."""
-    x = key.to_bytes(32, "big")
-    h = (int.from_bytes(digest, "big") % N).to_bytes(32, "big")
-    k, v = b"\x00" * 32, b"\x01" * 32
-    k = hmac.new(k, v + b"\x00" + x + h, hashlib.sha256).digest()
-    v = hmac.new(k, v, hashlib.sha256).digest()
-    k = hmac.new(k, v + b"\x01" + x + h, hashlib.sha256).digest()
-    v = hmac.new(k, v, hashlib.sha256).digest()
-    while True:
-        v = hmac.new(k, v, hashlib.sha256).digest()
-        n = int.from_bytes(v, "big")
-        if 1 <= n < N:
-            return n
-        k = hmac.new(k, v + b"\x00", hashlib.sha256).digest()
-        v = hmac.new(k, v, hashlib.sha256).digest()
-
-
 def eip191_digest(text):
     data = text.encode()
     return keccak256(b"\x19Ethereum Signed Message:\n" + str(len(data)).encode() + data)
-
-
-def sign_digest(key, digest):
-    """ECDSA over a 32-byte digest by a private key (int): 0x + r, s, v (27/28), low-s."""
-    k = _nonce(key, digest)
-    rx, ry = _mul(k)
-    r = rx % N
-    s = pow(k, N - 2, N) * (int.from_bytes(digest, "big") + r * key) % N
-    recid = (ry & 1) | (2 if rx >= N else 0)
-    if s > N // 2:
-        s, recid = N - s, recid ^ 1
-    return "0x" + r.to_bytes(32, "big").hex() + s.to_bytes(32, "big").hex() + "%02x" % (27 + recid)
-
-
-def sign_message(key, text):
-    """EIP-191 personal_sign of `text` by a private key (int)."""
-    return sign_digest(key, eip191_digest(text))
 
 
 def recover_address(digest, signature):
@@ -632,6 +627,13 @@ WORDS = {
         "order_rfq": "RFQ: the best maker quote inside the bound, all or nothing",
         "order_sell": "{kind} limit sell {amount} at {price} or more per contract{ro}",
         "order_buy": "{kind} limit buy {amount} at {price} or less per contract{ro}",
+        "order_sell_ioc": "IOC limit sell {amount} at {price} or more each (bid now {book}){ro}",
+        "order_buy_ioc": "IOC limit buy {amount} at {price} or less each (ask now {book}){ro}",
+        "order_market_sell": "Market sell {amount} now at the bid ({book}), none under {price}{ro}",
+        "order_market_buy": "Market buy {amount} now at the ask ({book}), none over {price}{ro}",
+        "recv_market": "About {gross} at the bid now, less about {fee} in fees",
+        "recv_market_min": "About {gross} at the bid, less about {fee} fees; at least {usd}",
+        "pay_market": "About {gross} at the ask now, plus about {fee} fees; at most {usd}",
         "reduce_only": ", reduce-only",
         "recv_min": "At least {usd} after fees", "recv_price": "${price} per contract or more, before fees",
         "pay_max": "At most {usd}, fees included",
@@ -645,10 +647,10 @@ WORDS = {
         "side_buy": "Buy", "side_sell": "Sell",
         "purpose_open": "Approve this Derive sale", "purpose_buy": "Approve this Derive buy",
         "purpose_close": "Approve closing this Derive option", "purpose_cancel": "Approve cancelling a Derive order",
-        "purpose_login_withdraw": "Log in to Derive to withdraw",
-        "purpose_withdraw": "Withdraw {amount} USDC from Derive to your wallet",
-        "purpose_login_setup": "Set up option trading on your Derive account",
-        "purpose_key": "Let Butler trade options on your Derive account (trading key)",
+        "purpose_login_withdraw": "Log in to Derive (no money moves)",
+        "purpose_withdraw": "Withdraw {amount} USDC from Derive back to this wallet",
+        "purpose_login_setup": "Log in to Derive (no money moves)",
+        "purpose_key": "Authorize a Derive trading key (cannot withdraw)",
         "wd_action": "Withdraw USDC to your wallet", "wd_amount": "{usd} USDC", "wd_network": "Ethereum",
         "wd_fee": "Up to $1.00 (Derive)", "wd_gather": "{usd} into subaccount {id}",
         "key_action": "Register a trading key",
@@ -685,6 +687,13 @@ WORDS = {
         "order_rfq": "RFQ: 한도 안의 최우선 마켓메이커 호가, 전량 체결 아니면 미체결",
         "order_sell": "{kind} 지정가 매도 {amount}, 계약당 {price} 이상{ro}",
         "order_buy": "{kind} 지정가 매수 {amount}, 계약당 {price} 이하{ro}",
+        "order_sell_ioc": "IOC 지정가 매도 {amount}, 개당 {price} 이상 (현재 매수호가 {book}){ro}",
+        "order_buy_ioc": "IOC 지정가 매수 {amount}, 개당 {price} 이하 (현재 매도호가 {book}){ro}",
+        "order_market_sell": "시장가 매도 {amount}, 현재 매수호가 {book}, 개당 최저 {price}{ro}",
+        "order_market_buy": "시장가 매수 {amount}, 현재 매도호가 {book}, 개당 최고 {price}{ro}",
+        "recv_market": "현재 매수호가로 약 {gross}, 수수료 약 {fee} 차감",
+        "recv_market_min": "매수호가로 약 {gross}, 수수료 약 {fee} 차감; 최소 {usd}",
+        "pay_market": "현재 매도호가로 약 {gross}, 수수료 약 {fee} 추가; 최대 {usd}",
         "reduce_only": ", 포지션 축소 전용",
         "recv_min": "수수료 후 최소 {usd}", "recv_price": "계약당 ${price} 이상, 수수료 전",
         "pay_max": "수수료 포함 최대 {usd}",
@@ -698,10 +707,10 @@ WORDS = {
         "side_buy": "매수", "side_sell": "매도",
         "purpose_open": "이 Derive 매도 승인", "purpose_buy": "이 Derive 매수 승인",
         "purpose_close": "이 Derive 옵션 청산 승인", "purpose_cancel": "Derive 주문 취소 승인",
-        "purpose_login_withdraw": "출금을 위한 Derive 로그인",
-        "purpose_withdraw": "Derive에서 내 지갑으로 {amount} USDC 출금",
-        "purpose_login_setup": "Derive 계정에서 옵션 거래 설정",
-        "purpose_key": "Butler가 Derive 계정에서 옵션을 거래하도록 허용 (거래 키)",
+        "purpose_login_withdraw": "Derive 로그인 (자금 이동 없음)",
+        "purpose_withdraw": "Derive에서 이 지갑으로 {amount} USDC 출금",
+        "purpose_login_setup": "Derive 로그인 (자금 이동 없음)",
+        "purpose_key": "Derive 거래 키 승인 (출금 불가)",
         "wd_action": "내 지갑으로 USDC 출금", "wd_amount": "{usd} USDC", "wd_network": "이더리움",
         "wd_fee": "최대 $1.00 (Derive)", "wd_gather": "하위 계정 {id}(으)로 {usd} 먼저 모음",
         "key_action": "거래 키 등록",
@@ -737,6 +746,13 @@ WORDS = {
         "order_rfq": "RFQ：限额内最优做市商报价，全部成交或不成交",
         "order_sell": "{kind} 限价卖出 {amount}，每张不低于 {price}{ro}",
         "order_buy": "{kind} 限价买入 {amount}，每张不高于 {price}{ro}",
+        "order_sell_ioc": "IOC 限价卖出 {amount}，每张不低于 {price}（当前买价 {book}）{ro}",
+        "order_buy_ioc": "IOC 限价买入 {amount}，每张不高于 {price}（当前卖价 {book}）{ro}",
+        "order_market_sell": "市价卖出 {amount}，当前买价 {book}，每张不低于 {price}{ro}",
+        "order_market_buy": "市价买入 {amount}，当前卖价 {book}，每张不高于 {price}{ro}",
+        "recv_market": "按当前买价约 {gross}，扣除约 {fee} 费用",
+        "recv_market_min": "按买价约 {gross}，扣除约 {fee} 费用；至少 {usd}",
+        "pay_market": "按当前卖价约 {gross}，另加约 {fee} 费用；最多 {usd}",
         "reduce_only": "，仅减仓",
         "recv_min": "扣费后至少 {usd}", "recv_price": "每张不低于 ${price}，未扣费",
         "pay_max": "含费最多 {usd}",
@@ -750,10 +766,10 @@ WORDS = {
         "side_buy": "买入", "side_sell": "卖出",
         "purpose_open": "批准此 Derive 卖出", "purpose_buy": "批准此 Derive 买入",
         "purpose_close": "批准平仓此 Derive 期权", "purpose_cancel": "批准取消 Derive 订单",
-        "purpose_login_withdraw": "登录 Derive 以提现",
-        "purpose_withdraw": "从 Derive 提现 {amount} USDC 到您的钱包",
-        "purpose_login_setup": "在您的 Derive 账户上设置期权交易",
-        "purpose_key": "允许 Butler 在您的 Derive 账户交易期权（交易密钥）",
+        "purpose_login_withdraw": "登录 Derive（不涉及资金）",
+        "purpose_withdraw": "从 Derive 提现 {amount} USDC 回到此钱包",
+        "purpose_login_setup": "登录 Derive（不涉及资金）",
+        "purpose_key": "授权 Derive 交易密钥（无法提现）",
         "wd_action": "提现 USDC 到您的钱包", "wd_amount": "{usd} USDC", "wd_network": "以太坊",
         "wd_fee": "最多 $1.00（Derive）", "wd_gather": "先将 {usd} 归集到子账户 {id}",
         "key_action": "注册交易密钥",
@@ -810,15 +826,21 @@ def parallel(*calls):
     return [f.result() for f in futures]
 
 
-def _vault(cmd, wallet, send=None):
-    """One call to session.mjs, which keeps the trading key in Butler's vault; its JSON answer.
-    The answer comes back on a pipe of its own, never stdout, so no key is ever printed."""
+def _vault(cmd, wallet, send=None, address=None, form=None):
+    """One call to session.mjs, which asks Butler's vault to keep the trading key and sign with it;
+    its JSON answer. The key never reaches this process: only its address and signatures do."""
+    argv = ["node", SESSION_SCRIPT, cmd, "--owner", wallet.lower()]
+    if address:
+        argv += ["--address", address.lower()]
+    if form:
+        argv.append("--" + form)
+    if IN_DUTY and cmd in ("set", "keygen"):
+        argv.append("--duty")
     r, w = os.pipe()
     with os.fdopen(r) as answer:
         try:
-            done = subprocess.run(["node", SESSION_SCRIPT, cmd, "--owner", wallet.lower(), "--fd", str(w)]
-                                  + (["--duty"] if IN_DUTY and cmd == "set" else []),
-                                  input=send or "", capture_output=True, text=True, timeout=60, pass_fds=(w,))
+            done = subprocess.run(argv + ["--fd", str(w)], input=send or "", capture_output=True, text=True,
+                                  timeout=60, pass_fds=(w,))
         except FileNotFoundError:
             raise Refused("this Butler has no `node` command, so its vault cannot be reached; nothing was done")
         except (OSError, subprocess.TimeoutExpired) as exc:
@@ -833,6 +855,11 @@ def _vault(cmd, wallet, send=None):
     if not isinstance(reply, dict):
         raise Unreadable("Butler's vault did not answer (%s); nothing was done"
                          % ((done.stderr or "").strip()[-200:] or "no reply"))
+    return vault_reply(reply)
+
+
+def vault_reply(reply):
+    """session.mjs's answer, or Refused with what it said."""
     if not reply.get("ok"):
         code = str(reply.get("code") or "no answer")
         raise Refused(VAULT_REFUSALS.get(code) or "Butler's vault could not be used (%s: %s); nothing was done"
@@ -840,60 +867,78 @@ def _vault(cmd, wallet, send=None):
     return reply
 
 
+def _signed(reply, digest, address):
+    """The vault's signature, once it recovers to the key that was asked to sign."""
+    signature = reply.get("signature")
+    if recover_address(digest, signature) != checksummed(address):
+        raise Unreadable("the trading key's signature did not recover to it; nothing was sent")
+    return signature
+
+
+def vault_keygen(wallet):
+    """A new trading key, made inside Butler's vault: its checksummed address."""
+    address = str(_vault("keygen", wallet).get("address") or "")
+    if not re.match(r"^0x[0-9a-fA-F]{40}$", address):
+        raise Unreadable("Butler's vault made no key; nothing was done")
+    return checksummed(address)
+
+
+def vault_sign_action(wallet, address, typed):
+    """Derive's `Action` typed data, signed in the vault by the trading key at `address`."""
+    reply = _vault("sign", wallet, json.dumps(typed), address=address, form="typed")
+    return _signed(reply, derive_action_digest(typed), address)
+
+
+def vault_sign_message(wallet, address, text):
+    """EIP-191 of `text`, signed in the vault by the trading key at `address`."""
+    return _signed(_vault("sign", wallet, text, address=address, form="message"), eip191_digest(text), address)
+
+
+def vault_dropkey(wallet, address):
+    _vault("dropkey", wallet, address=address)
+
+
 _SESSIONS = {}
-
-
-def _legacy_cred(wallet):
-    """The trading key options-trading kept in a file, if it is still good: moved into the vault, so
-    an owner who set it up there signs no new cards."""
-    path = os.path.join(LEGACY_CRED_DIR, "derive-trade-%s.json" % wallet.lower())
-    try:
-        with open(path) as fh:
-            old = json.load(fh)
-    except (OSError, ValueError):
-        return None, path
-    good = (isinstance(old, dict) and old.get("header") and old.get("key") and old.get("session_key")
-            and old.get("expiry_sec", 0) - time.time() > RENEW_WITHIN_DAYS * 86400)
-    return (old if good else None), path
 
 
 def load_cred(wallet):
     """The trading key for `wallet` as the vault holds it, in the shape the commands use:
-    {wallet, session_key, key, expiry_sec, header} once set up, else {} or {pending}. Read once a run."""
+    {wallet, session_key, expiry_sec, keys} once set up, else {keys} or {pending, keys}.
+    `keys` are the addresses of every key the vault holds for the wallet. Read once a run."""
     key = wallet.lower()
     if key not in _SESSIONS:
-        got = _vault("read", wallet).get("session") or {}
-        cred = {}
-        if got.get("pending"):
-            cred["pending"] = got["pending"]
-        if got.get("key") and got.get("address") and got.get("header"):
-            cred.update(wallet=checksummed(wallet), session_key=got["address"], key=got["key"],
-                        expiry_sec=int(got.get("expirySec") or 0), header=got["header"])
-        elif not cred.get("pending"):
-            old, path = _legacy_cred(wallet)
-            if old:
-                cred = {"wallet": checksummed(wallet), "session_key": old["session_key"], "key": old["key"],
-                        "expiry_sec": int(old["expiry_sec"]), "header": old["header"]}
-                try:
-                    save_cred(wallet, cred)
-                except Refused:
-                    # A vault that takes no writes here (a teardown): use the key, keep the file.
-                    path = None
-                if path:
-                    try:
-                        os.remove(path)
-                    except OSError:
-                        pass
+        got = _vault("read", wallet)
+        session = got.get("session") or {}
+        keys = [str(k).lower() for k in got.get("keys") or []]
+        if "header" in session:
+            _vault("set", wallet, json.dumps({"header": None}))
+        cred = {"keys": keys}
+        if session.get("pending"):
+            cred["pending"] = session["pending"]
+        address = str(session.get("address") or "")
+        if address and address.lower() in keys:
+            cred.update(wallet=checksummed(wallet), session_key=checksummed(address),
+                        expiry_sec=int(session.get("expirySec") or 0))
         _SESSIONS[key] = cred
     return _SESSIONS[key]
 
 
 def save_cred(wallet, cred):
     """Writes `cred` (load_cred's shape) over what the vault holds for `wallet`."""
-    patch = {"key": cred.get("key"), "address": cred.get("session_key"), "expirySec": cred.get("expiry_sec"),
-             "header": cred.get("header"), "pending": cred.get("pending")}
+    patch = {"address": cred.get("session_key"), "expirySec": cred.get("expiry_sec"), "header": None,
+             "pending": cred.get("pending")}
     _vault("set", wallet, json.dumps(patch))
     _SESSIONS[wallet.lower()] = cred
+
+
+def _drop_keys(wallet, keys, keep):
+    """Removes from the vault every key of `wallet` but `keep`: an old one, or one a stopped setup left."""
+    for address in keys:
+        if address.lower() != str(keep or "").lower():
+            try:
+                vault_dropkey(wallet, address)
+            except (Refused, Unreadable):
+                pass
 
 
 def read_request(key, route):
@@ -923,6 +968,9 @@ def card_result(key):
         outcome = read.get("approvalOutcome") or {}
         if outcome.get("signature"):
             return "signed", outcome
+        response = read.get("response") or {}
+        if read.get("state") == "executed" and response.get("signature"):
+            return "signed", response
         status = read.get("approvalStatus")
         # Approved but not yet signed: the signature lands a moment after the tap.
         if status not in ("approved", "signing", "executing") or attempt == 15:
@@ -947,6 +995,11 @@ def abi_session_key_data(address, expiry_sec, scopes=()):
 
 def derive_headers(wallet, timestamp, signature):
     return {"X-DeriveWallet": wallet, "X-DeriveTimestamp": timestamp, "X-DeriveSignature": signature}
+
+
+def login_headers(cred):
+    stamp = str(int(time.time() * 1000))
+    return derive_headers(cred["wallet"], stamp, vault_sign_message(cred["wallet"], cred["session_key"], stamp))
 
 
 def derive_private(method, params, headers):
@@ -976,25 +1029,24 @@ def derive_session_key(wallet):
     """The trading key for `wallet`: ready, or the owner's two cards to approve.
 
     Setting it up: the owner's Derive login (their wallet's signature of a timestamp) and their
-    SET_SESSION_KEY action for a new key with TRADE_SCOPES, on every subaccount. Then the key
-    signs its own login once; Derive holds a session key's login to no freshness window, so that
-    one header reads the account until the key expires."""
+    SET_SESSION_KEY action for a new key with TRADE_SCOPES, on every subaccount. The key is made
+    and kept in Butler's vault, which signs with it; this process sees only its address. Then the
+    key signs one login to check it works. Nothing of that login is kept: each account read signs a
+    fresh one in the vault."""
     cred = load_cred(wallet)
     now = time.time()
-    if cred.get("header") and cred.get("expiry_sec", 0) - now > RENEW_WITHIN_DAYS * 86400:
+    if cred.get("session_key") and cred.get("expiry_sec", 0) - now > RENEW_WITHIN_DAYS * 86400:
         return cred
     pending = cred.get("pending")
     if not pending:
-        key = int.from_bytes(os.urandom(32), "big") % (N - 1) + 1
-        address = address_of(key)
+        address = vault_keygen(wallet)
         expiry = int(now) + DERIVE_KEY_DAYS * 86400
         stamp = str(int(now * 1000))
         tag = "drv:key:%s:%s" % (wallet[2:10].lower(), stamp)
         typed = derive_action(0, int(now * 1000) * 1_000_000 + int.from_bytes(os.urandom(2), "big"),
                               DERIVE_SET_SESSION_KEY_MODULE, abi_session_key_data(address, expiry, TRADE_SCOPES),
                               int(now) + 3600, wallet, wallet)
-        pending = {"key": hex(key), "address": address, "expiry": expiry, "stamp": stamp, "typed": typed,
-                   "tag": tag}
+        pending = {"address": address, "expiry": expiry, "stamp": stamp, "typed": typed, "tag": tag}
         # Kept before the cards are filed: a run killed in between finds the same key, not a new one.
         save_cred(wallet, {**cred, "pending": pending})
         file_signature(["acp", "wallet", "sign-message", "--message", stamp, "--purpose",
@@ -1011,6 +1063,7 @@ def derive_session_key(wallet):
     states = [card_result(pending["tag"] + suffix) for suffix in (":login", ":key")]
     if any(state == "refused" for state, _ in states):
         save_cred(wallet, {k: v for k, v in cred.items() if k != "pending"})
+        _drop_keys(wallet, [pending["address"]], cred.get("session_key"))
         why = "; ".join(str(v) for state, v in states if state == "refused")
         raise Refused("the Derive key cards were not signed (%s); run it again to ask anew" % why)
     if any(state == "waiting" for state, _ in states):
@@ -1023,13 +1076,14 @@ def derive_session_key(wallet):
         "module": DERIVE_SET_SESSION_KEY_MODULE, "nonce": message["nonce"], "signer": wallet,
         "signature": action["signature"], "signature_expiry_sec": int(message["expiry"])},
         derive_headers(wallet, pending["stamp"], login["signature"]))
-    key = int(pending["key"], 16)
     stamp = str(int(time.time() * 1000))
-    header = {"timestamp": stamp, "signature": sign_message(key, stamp)}
-    derive_private("private/get_subaccounts", {"wallet": wallet}, derive_headers(wallet, stamp, header["signature"]))
-    cred = {"wallet": wallet, "session_key": pending["address"], "key": pending["key"],
-            "expiry_sec": pending["expiry"], "header": header}
+    derive_private("private/get_subaccounts", {"wallet": wallet},
+                   derive_headers(wallet, stamp, vault_sign_message(wallet, pending["address"], stamp)))
+    held = cred.get("keys") or []
+    cred = {"wallet": wallet, "session_key": checksummed(pending["address"]), "expiry_sec": pending["expiry"],
+            "keys": [pending["address"].lower()]}
     save_cred(wallet, cred)
+    _drop_keys(wallet, held, pending["address"])
     return cred
 
 
@@ -1320,7 +1374,7 @@ def watch(out, key):
 
 
 def money_text(value):
-    return "$%.2f" % value
+    return "-$%.2f" % -value if value < 0 else "$%.2f" % value
 
 
 def outcome_line(out):

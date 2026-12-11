@@ -101,6 +101,9 @@ and the line it crossed, and `waived`.
    Quote again with `--waive fees`, file from it, and say the new share as you hand them the
    card ("fees are now 32% of the premium"). Never ask a second time. A `spread`
    safeguard, or any other change, asks again.
+5. Already accepted: their own words already accept that loss or price ("sell it
+   whatever it gets", "I know it loses"): quote with `--waive`, file, say the text once,
+   and never ask again.
 
 ## The minimum, before an amount
 
@@ -117,6 +120,7 @@ lowest strike, or `null` when the put is that one. Puts only.
 | --- | --- |
 | `instrument` | Derive's name, e.g. `ETH-20261030-2300-P`; passed to `--instrument` as is |
 | `strike`, `expiry`, `days_to_expiry` | the price and the instant the note turns on, as Derive states it |
+| `pct_otm`, `moneyness` | how far the strike is from spot, in percent, positive when out of the money (a put below spot, a call above it) and negative in the money; `moneyness` says `otm` or `itm`. Say "2.3% below the current price" for an `otm` put, never "in the money" |
 | `size` | contracts, which are units of the asset; passed to `--size` as is |
 | `collateral.amount` | what the note locks: USDC for a put, units of the asset for a call; passed to `--max-collateral` |
 | `collateral.usd` | the same in dollars |
@@ -124,7 +128,8 @@ lowest strike, or `null` when the put is that one. Puts only.
 | `fee_usd` | the whole fee: Derive's taker fee plus the Virtuals platform fee |
 | `venue_fee_usd`, `platform_fee_usd` | `fee_usd` in its two parts: Derive's, and the Virtuals platform fee (`0`: none). Every quote carries them |
 | `net_premium_usd` | what the owner receives: `premium_usd` less `fee_usd` |
-| `min_premium_usd` | 95% of `net_premium_usd`, rounded down to the cent; passed to `--min-premium` |
+| `min_premium_usd` | 95% of what the bid nets at Derive's fee ceiling, rounded down to the cent; passed to `--min-premium` |
+| `market` | the `--order market` terms when the book has a bid: `worst_price`, `worst_net_usd`, and `line`, said as written (`buying.md` § Market order) |
 | `apr_pct` | the net premium over the collateral, annualised - "if you kept doing this" |
 | `breakeven` | strike less the bid for a put, plus it for a call |
 | `bad_case` | put only: `price`, the asset `fall_pct` (25) below spot, and `loss_usd`, what the note is down at expiry there, premium already counted. The bad case is said with these, first |
@@ -149,8 +154,22 @@ what they hold). `--otm-pct` defaults to 5 for a buy: the strike nearest spot mo
 up for a call, down for a put. `--delta 0.30` picks by delta instead. `--strike 2100`
 takes exactly the strike the owner named (sell quotes too); an expiry that does not list
 it is refused with the strikes it does. On a sell, `--otm-pct 8 --max-delta 0.15` is
-auto-roll's rule (`duty.md`): the strike nearest spot at least 8% out of the money whose
+put income's rule (`duty.md`): the strike nearest spot at least 8% out of the money whose
 delta is 0.15 or less and that has a bid; none fits, it is refused saying so.
+
+`--risk conservative|aggressive` (sell `cash_secured_put` only) sets the tenor, `--otm-pct` and
+`--max-delta` from the `STRATEGIES` table, so leave `--tenor`, `--otm-pct`, `--delta` and `--strike`
+out with it. The owner's own limits go with it as `--min-below-pct`, `--max-delta` and
+`--min-apr-pct` (also on `minimum`), each refused outside `OWN_LIMITS`. The quote then carries a
+`strategy` block: `name` (`put-income`), `risk` (`custom` when an own limit differs from the
+version's), `based_on` (the version), `tenor`, `roll`, `min_below_pct`, `max_delta`,
+`min_apr_pct` (the yearly premium floor) and `below_floor` (true when `apr_pct` is under that floor,
+so a duty on this version would not sell it).
+
+`--roll daily|weekly|monthly` (sell `cash_secured_put` and `minimum` only; with `--risk` or alone with
+`--otm-pct` and `--max-delta`; never with `--tenor` or `--expiry`) picks the expiry by the roll in place
+of the tenor: the nearest to 1, 9 or 28 days out, at least 12, 24 or 24 hours away. `--risk` alone rolls
+weekly.
 
 | Field | Means |
 | --- | --- |
@@ -161,7 +180,8 @@ delta is 0.15 or less and that has a bid; none fits, it is refused saying so.
 | `fee_usd` | Derive's taker fee plus the Virtuals platform fee, split as on a sell |
 | `total_cost_usd` | `premium_usd` plus `fee_usd`: what the owner pays at today's ask |
 | `max_cost_usd` | the ceiling: about 5% over `total_cost_usd`, rounded up to the cent, never over the budget; passed to `--max-cost` unless the owner sets their own. It is what the owner agrees they can lose |
-| `cost_line` | the price as the owner hears it: today's total with its premium and fee, then the ceiling and its room. Said as written |
+| `cost_line` | the price as the owner hears it: today's total with its premium and fee, then that it buys at the ask and never over the ceiling. Said as written |
+| `market` | the `--order market` terms when the book has an ask: `worst_price`, `max_cost_usd` (what `--max-cost` takes) and `line`, said as written; absent when the ceiling is under today's total |
 | `breakeven` | at expiry: strike plus total cost per contract for a call, minus it for a put |
 | `overpay_vs_fair_vol_pts` | how far the ask sits over Derive's own mark; positive for a buyer |
 | `fair_value_usd` | Derive's mark times the size |
@@ -186,16 +206,21 @@ Prices selling back `--size` contracts of `--instrument`, an option the owner ho
 | `proceeds_usd` | the bid times the size, before fees |
 | `fee_usd` | Derive's fee for the sale plus the Virtuals platform fee, split as on a sell |
 | `net_proceeds_usd` | what the owner receives: `proceeds_usd` less `fee_usd` |
-| `min_proceeds_usd` | 95% of `net_proceeds_usd`, rounded down; the suggested `--min-proceeds` |
+| `min_proceeds_usd` | 95% of what the bid nets at Derive's fee ceiling, rounded down; the suggested `--min-proceeds`; `null` when the fee takes all the bid pays (market order only) |
+| `market` | as for a sale: `worst_price`, `worst_net_usd`, `line` |
 | `fair_value_usd` | Derive's mark times the size |
 | `edge_vs_fair_vol_pts` | how far the bid sits under mark; negative is the spread |
 | `warnings` | the market is wide, or fees take a big share: say so, it does not stop a close |
 
-A close is refused (`tradeable: false`) only when there is no bid or the fee is more
-than the bid pays; a bid thinner than the size warns it may fill part-way. An owner
+A close is refused (`tradeable: false`) only when there is no bid; a fee that takes all the
+bid pays is the `fees` safeguard (`waivable`, `--waive fees`), and a bid thinner than the
+size warns it may fill part-way. An owner
 cutting a loss may accept a wide market; tell them it is wide.
 
 ## The buy-back quote, field by field
+
+A short position (negative size) is `--side buyback` with the size positive and `--premium-received` the position's `costUsd` scaled to it.
+
 
 Prices buying back `--size` contracts of `--instrument`, a note the owner **sold** (a
 negative `size` in `account`), on the ask now. `--premium-received` is
@@ -209,6 +234,7 @@ what they got for it: `net_usd` from the open's fill, or the position's `costUsd
 | `fee_usd` | Derive's fee for the buy-back plus the Virtuals platform fee, split as on a sell |
 | `total_cost_usd` | `cost_usd` plus `fee_usd`: what ending the note costs at today's ask |
 | `max_cost_usd` | about 5% over `total_cost_usd`, rounded up to the cent; the suggested `--max-cost` |
+| `market` | as for a buy: `worst_price`, `max_cost_usd`, `line` |
 | `premium_received_usd` | as given (absent without `--premium-received`) |
 | `result_usd` | `premium_received_usd` less `total_cost_usd`: what the note made, or lost if negative, once bought back |
 | `frees` | the collateral it releases: USDC for a put, units of the asset for a call |
@@ -220,6 +246,21 @@ A buy-back is refused only when there is no ask; an ask thinner than the size wa
 may fill part-way. An owner getting out of a falling put may accept a wide market; tell
 them it is wide.
 
+
+## After the card
+
+Asked later, the same command again reports the fill, maybe partial: `filled_size` (0: none),
+`avg_price`, open `net_usd` and `collateral`, buy `total_cost_usd`, close `net_usd` or
+`total_cost_usd`; `moved_first`: USDC moved first, say so; fees `venue_fee_usd` and
+`platform_fee_usd`, Virtuals named, at 0 too. `resting`: on the book.
+
+Offering a quote: a sale gives `bad_case` first, then `net_premium_usd`, the lock to `expiry`,
+`apr_pct` last, then on its own *"Happy to own 0.13 ETH at $2,200 on 30 October?"*. A buy is not
+yield: `cost_line`, the ceiling is all they can lose, `breakeven`; with `worked`, the three
+routes, then `route_question` and *"you can lose the whole $199.54 - yes?"*. A sell-back gives
+`net_proceeds_usd` against what they paid (`costUsd`) and asks the floor (`min_proceeds_usd`
+suggested; `null`: market order only). A buy-back gives `total_cost_usd`, then `result_usd`
+and `frees`, and asks the ceiling (`max_cost_usd` suggested); waiting costs nothing.
 
 ## The scripts
 
@@ -233,15 +274,18 @@ does it. A link install fetches the scripts named here.
   reads a duty's own wallet; `--full` lists each subaccount whole.
 - `scripts/derive.py`: `setup`, `deposit`, `open`, `buy`, `close`, `cancel`, `orders`,
   `withdraw` (steps 4 to 8). Each trade is two runs of one command: the first files an
-  approval card of exactly what it will do (SKILL.md step 9), the second, once the owner
+  approval card of exactly what it will do (SKILL.md step 8), the second, once the owner
   approved it, trades with the trading key. A background run does the second the moment
   they approve. Exit 0: done or waiting; 1: a read failed; 2: refused, nothing done; 3: it
   may have traded, never re-run.
 - `scripts/rail.py`: what every command shares: Butler's commands, the approval card,
   the deposit, and the trading key's setup.
-- `scripts/session.mjs`: the trading key in Butler's vault (`derive.<wallet>`), run by
-  `rail.py` only; it prints nothing.
+- `scripts/session.mjs`: the trading key in Butler's vault (`derive.<wallet>`), made and
+  signed with there, run by `rail.py` only; it prints nothing.
 - `scripts/portfolio.py`: the Platforms row, run by Butler's sync, never in chat.
 - `scripts/venue.py`: `precheck` and `withdraw` for a duty wallet's teardown, run by
   Butler, never in chat.
+- `scripts/transit.py`: money on its way out of Derive. `derive.py withdraw` records each
+  withdrawal before sending it, and `venue.py precheck` counts it in transit until its USDC
+  lands on Ethereum or Derive marks it settled.
 - `scripts/make_duty.py`, `scripts/duty_program.py`: building a custom duty (`duty.md`).

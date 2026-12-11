@@ -1,10 +1,74 @@
 # Changelog
 
+## 0.2.0
+
+- **The close-out says what is left to do.** `closeOut` and `venue.py precheck` carry `steps`, in the order `withdraw --all` runs them: `cancel_orders` (count), `close_positions` (count; a kept option gives `price_too_far` or `no_counterparty` and `holdUntil`), `withdraw` (USD; `current` with `since` while a withdrawal is on its way). They are worked out from the current reading, so the two always agree, and a venue with nothing to do reports every step `skipped`.
+
+- **A deposit Derive has not credited counts as in transit.** Money already at the account's deposit address is read from Derive's pending deposits, checked against its applied actions, and counted in `inTransitUsd` until Derive credits it; a failed read is unreadable, never 0. A deposit status the skill does not know is unreadable, and money in transit is read before the account, so a credit in between can only count twice. A deposit under Derive's minimum is shown in `held`. A wallet with no account yet but a deposit sent in the last 2 h is no longer `not_used`. The bridge leg before the deposit address is bevo-server's to hold.
+
+- **A duty's own deposit refreshes Platforms.** `deposit --plan` now starts the same balance watch as a filed deposit, so the duty's own `acp trade` refreshes the row once Derive credits it; a trade that is refused ends the watch.
+
+- **The portfolio read carries the close-out view.** A `done` envelope adds a top-level `closeOut` (free cash, in transit, each position with its mark, the closing side of the book, entry price, expiry and whether the fair-close rule can close it now, resting orders, `held`, `holdUntil`), and an error envelope adds `knownAccount: true` when this butler holds a trading key or a withdrawal record for the wallet. `venue.py precheck` is now a thin wrapper over the same function (`venue.close_out`), so the two always agree. A wallet that never used Derive stays `not_used` and reads no price.
+
+- **The fees safeguard is back at 30% and can be tuned.** The temporary 90% L4 setting is reverted. `DERIVE_FEE_GUARD_SHARE` (a fraction above 0 and at most 1; anything else means 30%) overrides it, fleet-wide through bevo-server's `BUTLER_EXTRA_ENV` or per Butler through `hosted_agents.extra_env`.
+
+- **Money leaving Derive counts as in transit.** A withdrawal is recorded when Derive accepts it and stays in `inTransitUsd` until its USDC lands on Ethereum or Derive marks it settled, so a duty can't be deleted while its money is on the way. The surest proof is checked first: the payout `tx_hash` from Derive's history, confirmed as a successful Ethereum transfer to the wallet; with two withdrawals open it is read before the amount match, so two of the same size are never confused.
+
+- **A duty's close-out closes options at a fair price.** `venue.py withdraw --all` buys back or sells each option at market when the book is within 10% of Derive's mark or no more than $1 off it for the whole position, never past that limit; otherwise it keeps it, says why, and retries on the next pass. The cash leaves once, after every position is closed, so Derive's withdrawal fee is paid once; while any option is kept, the cash waits for the next pass. `--cash` still closes nothing.
+
+- **The Platforms read rides out Derive's rate limit.** On staging the hourly sync failed most hours with
+  `RATE_LIMITED`, so the app showed no Derive row. A read now waits as often as Derive asks (up to 20 s in
+  all, inside the sync's 30 s), and only then reports `RATE_LIMITED`. It makes fewer calls: the subaccount
+  list is read once, under the wallet's trading key when it has one (Derive's per-wallet limit, not the
+  per-IP one staging Butlers share), and the risk universes, which the row never shows, are not read.
+
+- **Orders are priced from the book, and the owner's bound is only a check.** A sale used to be priced
+  backwards from the least the owner would take (on staging, a floor of $0.20 became a limit of 7.5 while
+  the best bid was 2.7, so nothing could fill). Now a sale goes just under the best bid and a buy just over
+  the best ask; a bound the book cannot meet is refused before any card, saying what the book pays. New
+  `--order market` (Derive's market order, the owner's choice in chat, refused in a duty); quotes carry a
+  `market` block. A close whose fees take the whole bid is now a `fees` safeguard, not a refusal, and the
+  suggested floors are set at Derive's fee ceiling.
+
+- **The login header is no longer kept in the vault:** each account read signs a fresh one in the vault.
+
+- **The skill never holds a key.** The trading key is made inside Butler's vault
+  (`keygen`) and the vault signs with it (`signWith`): Derive's actions, and the key's login. The
+  skill keeps only its address and checks every signature recovers to it. The session in
+  `derive.<wallet>` no longer carries `key` or `pending.key`. A renewed key, or one a refused setup
+  left, is dropped from the vault (`dropKey`). An image whose vault cannot sign is refused as
+  `signer_outdated`, and must be redeployed. A key file in `~/.options-trading` is never
+  imported; it stays for the options-trading skill that owns it.
+
+- **Signatures follow the server's rule: chat asks, duties sign.** A signature started from chat is
+  always a card; a duty's own code signs without asking. Setup in chat is two cards again (the
+  login, then the trading key). Card titles now come from each signature's purpose, reworded as a
+  short sentence of what is signed.
+
 ## 0.1.0
 
 The Derive half of `options-trading` 2.19.0 as a skill of its own, built like `aster-dex`
 and `ondoperps-xyz`.
 
+- **Expiry notices come from the portfolio sync; the `derive-lifecycle` template is removed.**
+  `scripts/portfolio.py` returns `notices` (a heads-up within a day of an option's expiry and
+  the outcome from Derive's `private/get_option_settlement_history`, each once, in en, ko and zh)
+  and `awakeUntil`, seven hours past the latest expiry held. The wording moved from the old template. A duty's
+  `REPORTS_OWN_POSITIONS` (renamed from `REPORTS_OWN_OPTIONS`) or `REPORTS_POSITIONS` (new, on
+  `derive-put-delivery`, replacing its `EXCEPT` in `derive-lifecycle`) silences them. SKILL.md
+  step 7 is gone and the steps after it are renumbered.
+- **Notices record where they were placed from.** `rail.py` keeps `placedFrom` per wallet and
+  instrument when an order is accepted; the portfolio notices carry it.
+- **`pct_otm` is positive out of the money** for puts and calls, with a `moneyness` field.
+- **A staging notice preview.** With `BEVO_NOTICE_PREVIEW=1` in its environment (set by the
+  Butler only on a staging chat-asked sync) `scripts/portfolio.py` returns a notice for every
+  unexpired option held, and every key prefixed `preview:`.
+  Without it nothing changes.
+- **The put-income roll is the owner's to name**: `--roll daily|weekly|monthly` on `quote`,
+  `minimum` and `make_duty.py` (`ROLL_PERIODS` in `quote.py`: nearest to 1, 9 or 28 days out, at
+  least 12, 24 or 24 hours away), weekly when unnamed, never `custom`. A duty carries `ROLL` and
+  `ROLLS` (the rolls to `--end-at`, wording only), replacing `WEEKS`; its status line is
+  `{count} · {put} · {pnl}`. Weekly duties read exactly as before.
 - **One entry point.** `scripts/derive.py <command>`: the reads (`chain`, `screen`,
   `minimum`, `quote`, `ticker`, `settlement`, `account`), `setup`, `deposit`, `open`,
   `buy`, `close`, `cancel`, `orders` and `withdraw`. No `--venue`.
@@ -28,6 +92,15 @@ and `ondoperps-xyz`.
   (from `options-lifecycle@12`, `options-put-delivery@2` and `options-order-manager@3`),
   Derive only, each taking `DERIVE_SCRIPTS`. A quote's `worked.params` carries it.
 - `SKILL.md` fires only when Derive is named.
+- **Put income**, a weekly put sold from a duty's own AI duty wallet in a Conservative or an
+  Aggressive version: `make_duty.py --preset put-income --risk ...` pins the numbers of the
+  `STRATEGIES` table in `quote.py` (`quote --risk` quotes by it and adds a `strategy` block);
+  the duty tells the owner of each put itself, holds a put whose premium is under the version's
+  floor, closes a put early on `CLOSE_INSTRUMENT` and `CLOSE_MAX_COST`, and stops at a loss
+  limit. It replaces `--preset auto-roll`. `derive-lifecycle` skips its wallet.
+  The owner may name their own limits in place of the version's (`--min-below-pct`,
+  `--max-delta`, `--min-apr-pct` on `quote`, `minimum` and `make_duty.py`), each refused outside
+  `OWN_LIMITS`; such a duty is pinned with `RISK` `custom`.
 - **The Platforms row is refreshed for what the Butler cannot see.** The Butler syncs 8 s
   after a chat command or a duty note that runs this skill; the skill adds the background run
   that carries out an approved card (15 s after, once Derive lists the fill) and a balance

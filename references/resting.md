@@ -14,7 +14,7 @@ price ("sell it at $41 or better", "leave a limit order", "only if it gets to $8
 | `gtc` | Waits at their price; if the book already pays that, it fills at once | The default for "at my price" |
 | `post-only` | The same, but refused if it would fill at once | Only when they asked never to take the book |
 
-No other kind: a market order has no price they agreed to.
+No other kind rests; a market order fills at once or not at all (`buying.md` § Market order).
 
 ## The command
 
@@ -65,11 +65,12 @@ the option can expire. Never say where an order or position stands from earlier 
 conversation. Read `account` first and say what it shows; an order no longer in
 `openOrders` has ended.
 
-## The lifecycle duty
+## Notices
 
-Nothing is filed for a resting order. SKILL.md step 7's lifecycle duty watches what the
-account holds, so it picks the option up from its first fill, at what it cost, and an
-order that ends with nothing filled leaves it nothing to watch.
+Nothing is filed for a resting order, and its fill, cancel or expiry sends no notice. The
+portfolio sync reads what the account holds, so it picks the option up from its first fill and
+gives that option's expiry and settlement notices; an order that ends with nothing filled
+leaves it nothing to tell.
 
 ## When the market passes their price
 

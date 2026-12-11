@@ -78,6 +78,9 @@ class World:
                 return {"result": {"wallet": body["wallet"], "subaccount_ids": self.derive_ids}}
             if method == "private/get_subaccount":
                 assert headers["X-DeriveWallet"] == WALLET, headers
+                assert headers["X-DeriveTimestamp"] == str(NOW_SEC * 1000), headers
+                assert venue.recover_address(venue.eip191_digest(headers["X-DeriveTimestamp"]),
+                                            headers["X-DeriveSignature"]) == fake_vault.address_of(1), headers
                 return {"result": self.subaccounts[body["subaccount_id"]]}
             if method == "private/get_open_orders":
                 return {"result": {"orders": []}}
@@ -99,8 +102,7 @@ class Case(unittest.TestCase):
                       mock.patch.object(account.time, "time", lambda: NOW_SEC)):
             patch.start()
             self.addCleanup(patch.stop)
-        self.vault.put(WALLET, {"key": "0x1", "session_key": "0x" + "ab" * 20, "expiry_sec": NOW_SEC + 80 * DAY,
-                                "header": {"timestamp": "1", "signature": "0xsig"}})
+        self.vault.put(WALLET, {"key": "0x1", "session_key": fake_vault.address_of(1), "expiry_sec": NOW_SEC + 80 * DAY})
 
     def run_main(self, *argv):
         out, err = io.StringIO(), io.StringIO()
@@ -229,14 +231,16 @@ class DeriveAccount(Case):
         self.assertEqual([c[0] for c in self.vault.calls if c[0] == "set"], [])
 
     def test_an_expiring_key_is_not_read_with(self):
-        self.vault.put(WALLET, {"key": "0x1", "session_key": "0x" + "ab" * 20, "expiry_sec": NOW_SEC + 60,
-                                "header": {"timestamp": "1", "signature": "0xsig"}})
+        self.vault.put(WALLET, {"key": "0x1", "session_key": fake_vault.address_of(1), "expiry_sec": NOW_SEC + 60})
         self.assertEqual(account.read(WALLET)["action"], "setup")
 
     def test_the_vault_key_signs_the_reads(self):
         account.read_derive(WALLET)
         sent = [c[2] for c in self.world.calls if "private/get_subaccount" in c[0]]
-        self.assertEqual(sent[0]["X-DeriveSignature"], "0xsig")
+        stamp = sent[0]["X-DeriveTimestamp"]
+        self.assertEqual(stamp, str(NOW_SEC * 1000))
+        self.assertEqual(venue.recover_address(venue.eip191_digest(stamp), sent[0]["X-DeriveSignature"]),
+                         fake_vault.address_of(1))
 
     def test_an_unreadable_ethereum_balance_is_null_not_zero(self):
         self.world.fail = {"publicnode.com", "llamarpc.com", "cloudflare-eth.com"}

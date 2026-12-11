@@ -14,8 +14,8 @@ no key: `account.exists` is `false`.
 
 `bevo-read assets` knows nothing about Derive. Its `perps` block, `futuresUsd` and
 `hlAccountUsd` are the owner's **Hyperliquid** account, and its `cashUsd` is spendable
-cash in their wallet. A `perps.accountValueUsd` of 0 says nothing about Derive. Read it
-only to see what a deposit can draw on (step 4).
+cash in their wallet. A `perps.accountValueUsd` of 0 says nothing about Derive. Never read
+it: whether the wallet covers a deposit is the deposit's own answer (step 4).
 
 An account that could not be read carries `error` (its line says "This is NOT an empty
 account"), and exits 1: say Butler cannot see Derive now. Never fall back to `bevo-read
@@ -84,7 +84,7 @@ delay, not a discrepancy: answer from the read.
 ## A withdrawal
 
 "Withdraw my free USDC" means out of Derive, to the owner's wallet. It is `derive.py
-withdraw` (step 8), never an `acp trade` from the wallet to the owner's own address: that
+withdraw` (step 7), never an `acp trade` from the wallet to the owner's own address: that
 moves nothing and still costs a fee.
 
 - The amount is at most this turn's `freeForNewPutsUsd` (the total across accounts; the
@@ -113,9 +113,10 @@ try, and never deposit into it from a chat. "Bring my duty's money home":
 
 1. **A duty of this skill, still running or paused:** `duty_delete`, on their yes (it moves
    money). Its teardown (`scripts/venue.py`) runs in the duty itself: resting orders
-   cancelled and free USDC withdrawn to the duty's wallet, then swept home. An open option
-   is never sold at the market; it settles to cash at expiry, and the delete says it is
-   still held. A duty built with `--withdraw-on-finish` does this itself on `STOP`
+   cancelled, each option closed at market when the book is within 10% of Derive's mark or no
+   more than $1 off it for the whole position (never past that), and, once every position is closed, the free
+   USDC withdrawn in one go to the duty's wallet, then swept home. An option outside that rule is kept, with the reason and its
+   expiry, and retried on the next pass; it settles to cash at expiry. A duty built with `--withdraw-on-finish` does this itself on `STOP`
    (`references/duty.md` § Stopping it).
 2. **An old `options-trading` duty's wallet** (an `options-order-manager`, or one the old
    skill wrote): this skill holds no key for it. Its money comes out the way it went in,
@@ -141,7 +142,7 @@ account. Bought 0.5 SOL-20261106-116-C for $5.63."
 
 A duty's wallet: "Taking $<amount> out of Derive into the order's own wallet first: Derive
 keeps about $1 of it, and it lands in 15 to 30 minutes. Then a second card sends it to
-your main wallet."
+your AI Wallet."
 
 Withdraw: "Withdrawing $<amount> from Derive: two cards, a Derive login and the
 withdrawal. It reaches your wallet on Ethereum in about 15 to 30 minutes, less Derive's

@@ -21,6 +21,9 @@ Usage (through derive.py):
     derive.py screen [--tenor monthly] [--collateral 5000]
     derive.py quote --product cash_secured_put --underlying ETH \
         --collateral 5000 [--tenor monthly] [--otm-pct 10 | --delta 0.20]
+    derive.py quote --product cash_secured_put --underlying ETH --collateral 5000 \
+        --roll daily --otm-pct 10 --max-delta 0.15
+    derive.py minimum --underlying ETH --roll monthly
     derive.py quote --side buy --product call --underlying ETH \
         --budget 200 [--tenor monthly] [--otm-pct 5 | --delta 0.30]
     derive.py quote --side buy --product put --underlying ETH --size 1
@@ -144,6 +147,43 @@ KNOWN = {
 }
 
 TENOR_DAYS = {"weekly": 9, "monthly": 24, "quarterly": 80}
+ROLL_PERIODS = {
+    "daily": {"target_days": 1, "min_hours": 12, "period_days": 1},
+    "weekly": {"target_days": 9, "min_hours": 24, "period_days": 7},
+    "monthly": {"target_days": 28, "min_hours": 24, "period_days": 28},
+}
+STRATEGIES = {
+    "conservative": {"tenor": "weekly", "min_below_pct": 10, "max_delta": 0.10,
+                     "min_apr_pct": 8, "max_loss_share": 0.10},
+    "aggressive": {"tenor": "weekly", "min_below_pct": 4, "max_delta": 0.30,
+                   "min_apr_pct": 15, "max_loss_share": 0.20},
+}
+OWN_LIMITS = {
+    "min_below_pct": (1, 25, "the strike is 1% to 25% below the price: closer is a put at the money; "
+                             "further, Derive often lists no put that far down"),
+    "max_delta": (0.05, 0.45, "the delta cap is 0.05 to 0.45: lower, Derive often lists no put "
+                              "that fits; higher is a put at or in the money"),
+    "min_apr_pct": (1, 100, "the yearly floor is 1% to 100%: lower sells a put that pays next to nothing "
+                            "after fees; higher, a put rarely pays it"),
+}
+
+
+def put_income_rule(risk, min_below_pct=None, max_delta=None, min_apr_pct=None, roll=None):
+    base = STRATEGIES[risk]
+    rule = dict(base, risk=risk, based_on=risk, roll=roll or base["tenor"])
+    if rule["roll"] not in ROLL_PERIODS:
+        raise ValueError("the roll is daily, weekly or monthly, got %s" % rule["roll"])
+    named = {"min_below_pct": min_below_pct, "max_delta": max_delta, "min_apr_pct": min_apr_pct}
+    for key, value in named.items():
+        if value is None:
+            continue
+        low, high, why = OWN_LIMITS[key]
+        if not (math.isfinite(value) and low <= value <= high):
+            raise ValueError("%s, got %s" % (why, plain(value)))
+        rule[key] = int(value) if float(value).is_integer() and key != "max_delta" else value
+        if rule[key] != base[key]:
+            rule["risk"] = "custom"
+    return rule
 
 
 class VenueError(Exception):
@@ -190,6 +230,15 @@ def num(x):
     except (TypeError, ValueError):
         return 0.0
     return v if math.isfinite(v) else 0.0
+
+
+def moneyness(opt_type, strike, spot):
+    """How far the strike sits from spot, as a positive share when the option is out of the money
+    (a put below spot, a call above it) and negative when it is in the money."""
+    if not spot:
+        return 0.0, "otm"
+    pct = (spot - strike) / spot * 100 if opt_type == "P" else (strike / spot - 1) * 100
+    return rnd(pct, 2), "otm" if pct >= 0 else "itm"
 
 
 def rnd(v, places):
@@ -272,9 +321,11 @@ def listed():
             for u, es in sorted(found.items()) if u]
 
 
-def pick_expiry(insts, tenor, now, on=None):
+def pick_expiry(insts, tenor, now, on=None, roll=None):
     """The listed expiry nearest the tenor's target, never one inside 24 hours, or
-    the one on the day the owner named (`on`, YYYY-MM-DD, UTC), never one inside the hour."""
+    the one on the day the owner named (`on`, YYYY-MM-DD, UTC), never one inside the hour.
+    With a put-income `roll` the target and the shortest wait are ROLL_PERIODS' (daily 12 hours,
+    weekly and monthly 24) in place of the tenor's."""
     exps = sorted({i["option_details"]["expiry"] for i in insts})
     if on:
         day = lambda e: datetime.datetime.fromtimestamp(int(e), datetime.timezone.utc).strftime("%Y-%m-%d")
@@ -284,6 +335,12 @@ def pick_expiry(insts, tenor, now, on=None):
         listed = sorted({day(e) for e in exps if e - now >= 3600})
         raise VenueError("%s lists no expiry on %s; it lists %s"
                          % (V["name"], on, ", ".join(listed) or "none"))
+    if roll:
+        period = ROLL_PERIODS[roll]
+        far = [e for e in exps if (e - now) / 3600.0 >= period["min_hours"]]
+        if not far:
+            raise VenueError("no expiry at least %d hours out" % period["min_hours"])
+        return min(far, key=lambda e: abs((e - now) / 86400.0 - period["target_days"]))
     want = TENOR_DAYS.get(tenor, TENOR_DAYS["monthly"])
     exps = [e for e in exps if (e - now) / 86400.0 >= 1.0]
     if not exps:
@@ -306,15 +363,69 @@ def taker_fee(inst, index, size, mark):
         num(inst.get("mark_price_fee_rate_cap")) * mark * size)
 
 
-def platform_rate():
-    """The Virtuals platform fee rate on a Derive order: the skill's own setting, the one
-    `derive.py` charges, so a quote and its fill never disagree."""
+def derive_helper():
+    """`derive.py`, imported when first needed: the one place the order's price and fees are set."""
     here = os.path.dirname(os.path.abspath(__file__))
     if here not in sys.path:
         sys.path.insert(0, here)
     import derive
+    return derive
+
+
+def platform_rate():
+    """The Virtuals platform fee rate on a Derive order: the skill's own setting, the one
+    `derive.py` charges, so a quote and its fill never disagree."""
+    derive = derive_helper()
     rate = derive.PLATFORM_FEE_RATE
     return float(rate) if 0 <= rate <= derive.MAX_PLATFORM_FEE_RATE else 0.0
+
+
+def floor_cent(v):
+    return math.floor(v * 100 + 1e-6) / 100
+
+
+def ceil_cent(v):
+    return math.ceil(v * 100 - 1e-6) / 100
+
+
+def net_at_fee_ceiling(gross, venue_fee):
+    """What a sale nets after the platform fee and Derive's fee at the ceiling an order is signed with."""
+    return gross * (1 - PLATFORM["rate"]) - venue_fee * derive_helper().FEE_CEILING_SLACK
+
+
+def sale_market(inst, t, size, bid, venue_fee, net, what):
+    """A market sale's worst price, and what the owner is told it does: sells now at the bid."""
+    derive = derive_helper()
+    worst = derive.book_limit("sell", bid, inst.get("tick_size"), t, derive.MARKET_SLIPPAGE,
+                              derive.MARKET_SLIPPAGE_TICKS)
+    worst_net = rnd(worst * size * (1 - PLATFORM["rate"]) - venue_fee, 2)
+    gross = bid * size
+    if net > 0:
+        line = ("A market order sells now at the bid: about $%.2f after fees, never under %s a contract "
+                "(at worst about $%.2f after fees)." % (net, plain(worst), worst_net))
+    else:
+        line = ("A market order sells now at the bid, but the fees (about $%.2f) are more than the bid pays "
+                "(about $%.2f): %s costs you about $%.2f, and it never sells under %s a contract."
+                % (gross - net, gross, what, -net, plain(worst)))
+    return {"market": {"worst_price": worst, "worst_net_usd": worst_net, "line": line}}
+
+
+def buy_market(inst, t, size, ask, venue_fee, total, cap=None):
+    """A market buy's worst price and the most it can cost; none when the cap leaves no room to buy now."""
+    derive = derive_helper()
+    tick = num(inst.get("tick_size")) or 0.1
+    r = PLATFORM["rate"]
+    worst = derive.book_limit("buy", ask, inst.get("tick_size"), t, derive.MARKET_SLIPPAGE,
+                              derive.MARKET_SLIPPAGE_TICKS)
+    most = ceil_cent(worst * size * (1 + r) + venue_fee * derive.FEE_CEILING_SLACK)
+    if cap is not None and cap < most:
+        most = rnd(cap, 2)
+        worst = rnd(math.floor((cap - venue_fee * derive.FEE_CEILING_SLACK) / (size * (1 + r)) / tick + 1e-9) * tick, 8)
+    if most < total or worst < ask:
+        return {}
+    line = ("A market order buys now at the ask: about $%.2f with fees, never over %s a contract and never "
+            "more than $%.2f in all." % (total, plain(worst), most))
+    return {"market": {"worst_price": worst, "max_cost_usd": most, "line": line}}
 
 
 def platform_fee(premium):
@@ -330,13 +441,13 @@ def fee_fields(venue_fee, ours):
     return {"fee_usd": fee, "venue_fee_usd": rnd(fee - mine, 2), "platform_fee_usd": mine}
 
 
-def load_chain(underlying, opt_type, tenor, now, on=None):
+def load_chain(underlying, opt_type, tenor, now, on=None, roll=None):
     try:
         insts = active_options(underlying, opt_type)
         if not insts:
             raise VenueError("%s has no active %s options on %s"
                              % (underlying, "put" if opt_type == "P" else "call", V["name"]))
-        expiry = pick_expiry(insts, tenor, now, on)
+        expiry = pick_expiry(insts, tenor, now, on, roll)
         tickers = tickers_for(underlying, expiry)
     except VenueError:
         raise
@@ -364,11 +475,21 @@ def check_spread(q, share, given_usd, text):
         q["warnings"].append(said)
 
 
+def fee_guard_share():
+    """FEE_GUARD_SHARE, or the fraction in DERIVE_FEE_GUARD_SHARE when it is above 0 and at most 1."""
+    try:
+        share = float(os.environ.get("DERIVE_FEE_GUARD_SHARE", ""))
+    except ValueError:
+        return FEE_GUARD_SHARE
+    return share if 0 < share <= 1 else FEE_GUARD_SHARE
+
+
 def check_fees(q, drag):
-    """Warn past FEE_WARN_SHARE of the premium, hold back past FEE_GUARD_SHARE."""
-    if drag > FEE_GUARD_SHARE:
+    """Warn past FEE_WARN_SHARE of the premium, hold back past the fee guard share."""
+    guard = fee_guard_share()
+    if drag > guard:
         q["safeguards"].append({"id": "fees", "text": "fees are %d%% of the premium (safeguard: %d%%)"
-                                % (pct(drag), pct(FEE_GUARD_SHARE))})
+                                % (pct(drag), pct(guard))})
     elif drag > FEE_WARN_SHARE:
         q["warnings"].append("fees are %d%% of the premium: a bigger ticket or a longer tenor "
                              "keeps more of it" % pct(drag))
@@ -449,20 +570,6 @@ def worked_buy_worst(inst, ask, size, max_cost, venue_fee, own=False):
     return max(worst, tick) if own else max(ask, worst)
 
 
-def wallet_cash():
-    """Spendable cash in the owner's main wallet, which funds the order manager's own
-    wallet (rail.wallet_stablecoins: the headline, or its USDC rows when the token registry
-    could not vouch for them); None when it cannot be read."""
-    here = os.path.dirname(os.path.abspath(__file__))
-    if here not in sys.path:
-        sys.path.insert(0, here)
-    try:
-        import rail
-        return rail.wallet_stablecoins()
-    except Exception:  # noqa: BLE001 - an unread wallet only leaves the shortfall unsaid
-        return None
-
-
 def route_question(recommended, under_now=False):
     """The offer's closing route question, saying which way a yes with no pick takes.
     Under an owner's ceiling below today's total, buying now cannot fill: none."""
@@ -507,14 +614,14 @@ def offer_rfq(q):
 
 
 def build_quote(product, underlying, collateral_usd, tenor="monthly",
-                otm_pct=10.0, target_delta=None, on=None, strike=None, waived=(), max_delta=None):
+                otm_pct=10.0, target_delta=None, on=None, strike=None, waived=(), max_delta=None, roll=None):
     if product not in ("cash_secured_put", "covered_call"):
         raise VenueError("unknown product %r" % product)
     opt_type = "P" if product == "cash_secured_put" else "C"
     underlying = underlying.strip().upper()
     now = time.time()
 
-    expiry, chain, tickers = load_chain(underlying, opt_type, tenor, now, on)
+    expiry, chain, tickers = load_chain(underlying, opt_type, tenor, now, on, roll)
     spot = num(tickers[chain[0]["instrument_name"]].get("I"))
 
     inst = strike_for(chain, tickers, opt_type, spot, otm_pct, target_delta, strike, max_delta)
@@ -541,7 +648,8 @@ def build_quote(product, underlying, collateral_usd, tenor="monthly",
         "instrument": inst["instrument_name"],
         "spot": rnd(spot, 6),
         "strike": strike,
-        "pct_otm": rnd((strike / spot - 1) * 100, 2) if spot else 0.0,
+        "pct_otm": moneyness(opt_type, strike, spot)[0],
+        "moneyness": moneyness(opt_type, strike, spot)[1],
         "expiry": iso(expiry),
         "expiry_sec": expiry,
         "days_to_expiry": rnd(dte, 2),
@@ -584,7 +692,7 @@ def build_quote(product, underlying, collateral_usd, tenor="monthly",
         "premium_usd": rnd(gross, 2),
         **fee_fields(venue_fee, ours),
         "net_premium_usd": net_r,
-        "min_premium_usd": math.floor(net_r * MIN_PREMIUM_SHARE * 100 + 1e-6) / 100,
+        "min_premium_usd": floor_cent(MIN_PREMIUM_SHARE * net_at_fee_ceiling(gross, venue_fee)),
         "fair_value_usd": rnd(mark * size, 2),
         "edge_vs_fair_vol_pts": rnd(-gap, 2),
         "fee_drag_pct": rnd(fee / gross * 100, 1),
@@ -595,6 +703,7 @@ def build_quote(product, underlying, collateral_usd, tenor="monthly",
         "breakeven": rnd(strike - bid if opt_type == "P" else strike + bid, 2),
         "valid_until": iso(now + QUOTE_TTL_SEC),
     })
+    q.update(sale_market(inst, t, size, bid, venue_fee, net, "selling"))
     if opt_type == "P":
         q.update(worked("open", inst["instrument_name"], inst, size, bid, fee, mark, strike * size,
                         other=num(t.get("a")), index=spot, venue_fee=venue_fee))
@@ -621,14 +730,14 @@ def build_quote(product, underlying, collateral_usd, tenor="monthly",
     return settle(q, waived)
 
 
-def build_minimum(underlying, tenor="monthly", otm_pct=10.0, on=None, strike=None):
+def build_minimum(underlying, tenor="monthly", otm_pct=10.0, on=None, strike=None, max_delta=None, roll=None):
     """The smallest cash-secured put the venue takes, before the owner names an amount:
     the rule's strike (or theirs) and the day's lowest, each with the USDC it locks.
     No premium and no APR: nothing is priced for the owner until they name one."""
     underlying = underlying.strip().upper()
-    expiry, chain, tickers = load_chain(underlying, "P", tenor, time.time(), on)
+    expiry, chain, tickers = load_chain(underlying, "P", tenor, time.time(), on, roll)
     spot = num(tickers[chain[0]["instrument_name"]].get("I"))
-    inst = strike_for(chain, tickers, "P", spot, otm_pct, None, strike)
+    inst = strike_for(chain, tickers, "P", spot, otm_pct, None, strike, max_delta)
 
     def least(i):
         k, m = num(i["option_details"]["strike"]), num(i.get("minimum_amount"))
@@ -650,7 +759,7 @@ def build_minimum(underlying, tenor="monthly", otm_pct=10.0, on=None, strike=Non
 def strike_for(chain, tickers, opt_type, spot, otm_pct, target_delta, strike=None, max_delta=None):
     """The strike the owner named, exactly, or the strike rule, applied: nearest
     the target delta, or nearest spot moved otm_pct out of the money (down for a
-    put, up for a call). With max_delta (auto-roll's rule): the strike nearest spot
+    put, up for a call). With max_delta (put income's rule): the strike nearest spot
     that is at least otm_pct out of the money, has a delta no bigger than max_delta
     and a bid; none fits, a VenueError says so."""
     if max_delta is not None and strike is None and target_delta is None:
@@ -692,13 +801,13 @@ def strike_for(chain, tickers, opt_type, spot, otm_pct, target_delta, strike=Non
 def cost_line(premium, fee, total, ceiling):
     """The buy's price as the owner hears it. The premium and fee add up to today's
     total, never to the ceiling, which carries the room for the price to move."""
-    room = max(1, int(round((ceiling / total - 1) * 100))) if total > 0 else 0
     today = ("About $%.2f at today's price ($%.2f premium plus $%.2f in fees). "
              % (total, premium, fee))
     if ceiling <= total:
-        return today + "The order allows nothing for the price moving, so it fills only at that or less."
-    return today + ("The order allows %d%% for the price moving before it fills, so you pay "
-                    "at most $%.2f; you can set a different ceiling." % (room, ceiling))
+        return today + ("Your ceiling leaves nothing for the price moving: it buys only if the ask has "
+                        "not risen.")
+    return today + ("It buys at the ask, a little past it if the price moves, and never over $%.2f in "
+                    "all; you can set a different ceiling." % ceiling)
 
 
 def build_buy_quote(product, underlying, budget_usd=None, tenor="monthly",
@@ -734,7 +843,8 @@ def build_buy_quote(product, underlying, budget_usd=None, tenor="monthly",
         "instrument": inst["instrument_name"],
         "spot": rnd(spot, 6),
         "strike": strike,
-        "pct_otm": rnd((strike / spot - 1) * 100, 2) if spot else 0.0,
+        "pct_otm": moneyness(opt_type, strike, spot)[0],
+        "moneyness": moneyness(opt_type, strike, spot)[1],
         "expiry": iso(expiry),
         "expiry_sec": expiry,
         "days_to_expiry": rnd(dte, 2),
@@ -811,6 +921,8 @@ def build_buy_quote(product, underlying, budget_usd=None, tenor="monthly",
         "mark_iv_pct": rnd(mark_iv * 100, 2),
         "valid_until": iso(now + QUOTE_TTL_SEC),
     })
+    caps = [c for c in (budget_usd, own_ceiling) if c is not None]
+    q.update(buy_market(inst, t, size, ask, venue_fee, total_r, min(caps) if caps else None))
     # Worked, the buy may pay what the ordinary one may: its ceiling, per contract.
     worst = worked_buy_worst(inst, ask, size, max_cost, venue_fee, own=own_ceiling is not None)
     fee_worst = venue_fee + platform_fee(worst * size)
@@ -821,13 +933,6 @@ def build_buy_quote(product, underlying, budget_usd=None, tenor="monthly",
         over = ask / mark - 1 if mark > 0 else 0.0
         q["worked"]["ask_over_fair_pct"] = rnd(over * 100, 1)
         q["worked"]["recommended"] = gross >= WORK_RECOMMEND_MIN_USD and over >= WORK_RECOMMEND_OVER_FAIR
-        cash = wallet_cash()
-        if cash is not None:
-            fund = q["worked"]["fund_usdc"]
-            q["worked"]["wallet_cash_usd"] = rnd(cash, 2)
-            if cash < fund:  # its card draws on the main wallet, not on Derive
-                q["worked"]["wallet_short_usd"] = int(math.ceil(fund - cash))
-                q["worked"]["recommended"] = False
         q["route_question"] = route_question(q["worked"]["recommended"],
                                              own_ceiling is not None and max_cost < total_r)
     if own_ceiling is not None and max_cost < total_r:
@@ -867,10 +972,11 @@ def held_option(instrument):
     return name, inst, t
 
 
-def build_close_quote(instrument, size):
+def build_close_quote(instrument, size, waived=()):
     """What selling back `size` of a bought option fetches on the book now.
-    Only a missing or thin bid, or nothing left after fees, stops a close: an
-    owner cutting a loss may accept a wide market, so width is a warning."""
+    Only a missing bid stops a close. Fees that take everything the bid pays are a
+    safeguard the owner may waive, and width is a warning: an owner cutting a loss
+    may accept a wide market."""
     name, inst, t = held_option(instrument)
     now = time.time()
     op = t.get("option_pricing") or {}
@@ -892,6 +998,8 @@ def build_close_quote(instrument, size):
         "tradeable": False,
         "reasons": [],
         "warnings": [],
+        "safeguards": [],
+        "waivable": False,
     }
     if bid <= 0:
         q["reasons"].append("no live bid on %s - nobody is buying this option right now" % name)
@@ -902,6 +1010,7 @@ def build_close_quote(instrument, size):
     fee = venue_fee + ours
     net = gross - fee
     net_r = rnd(net, 2)
+    ceiling_net = net_at_fee_ceiling(gross, venue_fee)
     gap = (mark_iv - bid_iv) * 100 if mark_iv > 0 and bid_iv > 0 else 0.0
     q.update({
         "bid_price": bid,
@@ -909,27 +1018,28 @@ def build_close_quote(instrument, size):
         "proceeds_usd": rnd(gross, 2),
         **fee_fields(venue_fee, ours),
         "net_proceeds_usd": net_r,
-        "min_proceeds_usd": max(0.0, math.floor(net_r * MIN_PREMIUM_SHARE * 100 + 1e-6) / 100),
+        "min_proceeds_usd": floor_cent(MIN_PREMIUM_SHARE * ceiling_net) if ceiling_net > 0 else None,
         "edge_vs_fair_vol_pts": rnd(-gap, 2),
         "valid_until": iso(now + QUOTE_TTL_SEC),
     })
+    q.update(sale_market(inst, t, size, bid, venue_fee, net, "closing"))
     q.update(worked("close", name, inst, size, bid, fee, mark, -1.0))
     if bid_sz < size:
         q["warnings"].append(
             "the best bid is only %s contracts and this close is %s - it may fill "
             "part-way" % (plain(bid_sz), plain(size)))
-    if net <= 0:
-        q["reasons"].append(
-            "%s's fee ($%.2f) is more than the bid pays ($%.2f): closing gets nothing back"
-            % (V["name"], fee, gross))
+    if ceiling_net <= 0:
+        q["safeguards"].append({
+            "id": "fees",
+            "text": "%s's fee (about $%.2f) takes everything the bid pays ($%.2f): closing now costs you up to "
+                    "$%.2f (safeguard)" % (V["name"], fee, gross, -ceiling_net)})
     if gap > MAX_VOL_GAP_PTS:
         q["warnings"].append(
             "the market is %.1f vol points wide: selling back here gets %d%% under fair value"
             % (gap, int(math.floor((1 - bid / mark) * 100 + 0.5)) if mark else 0))
     if gross > 0 and fee / gross > MAX_FEE_DRAG:
         q["warnings"].append("fees take %d%% of what the bid pays" % int(math.floor(fee / gross * 100 + 0.5)))
-    q["tradeable"] = not q["reasons"]
-    return q
+    return settle(q, waived)
 
 
 def build_buyback_quote(instrument, size, premium_received=None):
@@ -981,6 +1091,7 @@ def build_buyback_quote(instrument, size, premium_received=None):
         "overpay_vs_fair_vol_pts": rnd(gap, 2),
         "valid_until": iso(now + QUOTE_TTL_SEC),
     })
+    q.update(buy_market(inst, t, size, ask, venue_fee, total))
     q.update(worked("close", name, inst, size, ask, fee, mark))
     if premium_received is not None:
         q["premium_received_usd"] = rnd(premium_received, 2)
@@ -1008,7 +1119,9 @@ def screen(tenor="monthly", collateral_usd=5000.0, otm_pct=10.0):
     def one(row):
         cur = row["underlying"]
         try:
-            return build_quote("cash_secured_put", cur, collateral_usd, tenor=tenor, otm_pct=otm_pct)
+            row = build_quote("cash_secured_put", cur, collateral_usd, tenor=tenor, otm_pct=otm_pct)
+            row.pop("market", None)
+            return row
         except Exception as exc:  # noqa: BLE001
             return {"underlying": cur, "tradeable": False, "reasons": [str(exc)]}
 
@@ -1072,8 +1185,44 @@ def safeguard_list(text):
     return tuple(named)
 
 
+def apply_risk(p, a, flags):
+    own = (a.min_below_pct, a.max_delta, a.min_apr_pct)
+    if a.roll is not None and (a.tenor is not None or a.expiry is not None):
+        p.error("--roll sets the expiry itself: leave out --tenor and --expiry")
+    if a.risk is None:
+        if a.min_below_pct is not None or a.min_apr_pct is not None:
+            p.error("--min-below-pct and --min-apr-pct go with --risk: the version they change")
+        a.rule = None
+        return
+    clash = [f for f in flags if getattr(a, f.replace("-", "_"), None) is not None]
+    if clash:
+        p.error("--risk sets the tenor, the strike distance and the delta itself: leave out %s; the "
+                "owner's own numbers go in --min-below-pct, --max-delta and --min-apr-pct"
+                % ", ".join("--" + f for f in clash))
+    try:
+        a.rule = put_income_rule(a.risk, *own, roll=a.roll)
+    except ValueError as exc:
+        p.error(str(exc))
+    a.tenor, a.otm_pct, a.max_delta = a.rule["tenor"], float(a.rule["min_below_pct"]), a.rule["max_delta"]
+    a.roll = a.rule["roll"]
+
+
 def run_quote(p, a):
-    return offer_rfq(build_asked_quote(p, a))
+    if a.risk is not None:
+        if a.side != "sell" or a.product != "cash_secured_put":
+            p.error("--risk goes with quote --side sell --product cash_secured_put")
+    if a.roll is not None and (a.side != "sell" or a.product != "cash_secured_put"):
+        p.error("--roll goes with quote --side sell --product cash_secured_put")
+    apply_risk(p, a, ("tenor", "otm-pct", "delta", "strike"))
+    out = offer_rfq(build_asked_quote(p, a))
+    if a.rule is not None:
+        chosen = a.rule
+        apr = out.get("apr_pct")
+        out["strategy"] = {"name": "put-income", "risk": chosen["risk"], "based_on": chosen["based_on"],
+                           "tenor": chosen["tenor"], "roll": chosen["roll"], "min_below_pct": chosen["min_below_pct"],
+                           "max_delta": chosen["max_delta"], "min_apr_pct": chosen["min_apr_pct"],
+                           "below_floor": apr is not None and apr < chosen["min_apr_pct"]}
+    return out
 
 
 def build_asked_quote(p, a):
@@ -1085,7 +1234,7 @@ def build_asked_quote(p, a):
 
     if a.side == "close":
         need("instrument", "size")
-        return build_close_quote(a.instrument, a.size)
+        return build_close_quote(a.instrument, a.size, a.waive)
     if a.side == "buyback":
         need("instrument", "size")
         return build_buyback_quote(a.instrument, a.size, a.premium_received)
@@ -1098,7 +1247,7 @@ def build_asked_quote(p, a):
         otm = 5.0 if a.otm_pct is None else a.otm_pct
         if a.max_cost is not None and not 0 < a.max_cost <= (a.budget or a.max_cost):
             p.error("--max-cost is above 0 and never over --budget")
-        return build_buy_quote(a.product, a.underlying, a.budget, a.tenor, otm, a.delta, a.size, a.expiry,
+        return build_buy_quote(a.product, a.underlying, a.budget, a.tenor or "monthly", otm, a.delta, a.size, a.expiry,
                                a.strike, a.waive, a.max_cost)
     need("collateral")
     if a.product not in ("cash_secured_put", "covered_call"):
@@ -1106,8 +1255,8 @@ def build_asked_quote(p, a):
     otm = 10.0 if a.otm_pct is None else a.otm_pct
     if a.max_delta is not None and (a.delta is not None or a.strike is not None):
         p.error("--max-delta goes with --otm-pct, never with --delta or --strike")
-    return build_quote(a.product, a.underlying, a.collateral, a.tenor, otm, a.delta, a.expiry, a.strike,
-                       a.waive, a.max_delta)
+    return build_quote(a.product, a.underlying, a.collateral, a.tenor or "monthly", otm, a.delta, a.expiry,
+                       a.strike, a.waive, a.max_delta, a.roll)
 
 
 def main(argv=None):
@@ -1134,9 +1283,15 @@ def main(argv=None):
                    help="close, buyback: contracts; buy: exact contracts instead of --budget")
     q.add_argument("--premium-received", type=float,
                    help="buyback: what the note brought in, for the result")
-    q.add_argument("--tenor", default="monthly", choices=sorted(TENOR_DAYS))
+    q.add_argument("--tenor", default=None, choices=sorted(TENOR_DAYS))
+    q.add_argument("--roll", choices=sorted(ROLL_PERIODS), default=None,
+                   help="sell a cash-secured put on the owner's own roll (daily, weekly or monthly) "
+                        "in place of --tenor; alone or with --risk, never with --tenor or --expiry")
+    q.add_argument("--risk", choices=sorted(STRATEGIES), default=None,
+                   help="sell a cash-secured put by a put-income version's rule (duty.md); never with "
+                        "--tenor, --otm-pct, --delta or --strike")
     q.add_argument("--waive", type=safeguard_list, default=(),
-                   help="sell, buy: safeguards the owner chose to trade past (%s)" % ",".join(SAFEGUARDS))
+                   help="sell, buy, close: safeguards the owner chose to trade past (%s)" % ",".join(SAFEGUARDS))
     rule = q.add_mutually_exclusive_group()
     rule.add_argument("--otm-pct", type=float, default=None,
                       help="strike this far out of the money (sell 10, buy 5 by default)")
@@ -1145,11 +1300,17 @@ def main(argv=None):
                       help="the strike the owner named, exactly; refused if the expiry does not list it")
     q.add_argument("--max-delta", type=float, default=None,
                    help="sell, with --otm-pct: the strike nearest spot at least that far out of the "
-                        "money whose delta is at most this, with a bid (auto-roll, duty.md)")
+                        "money whose delta is at most this, with a bid (put income, duty.md)")
 
     m = sub.add_parser("minimum", help="the smallest cash-secured put, before the owner names an amount")
     m.add_argument("--underlying", required=True)
-    m.add_argument("--tenor", default="monthly", choices=sorted(TENOR_DAYS))
+    m.add_argument("--tenor", default=None, choices=sorted(TENOR_DAYS))
+    m.add_argument("--roll", choices=sorted(ROLL_PERIODS), default=None,
+                   help="the owner's own roll (daily, weekly or monthly) in place of --tenor; "
+                        "never with --tenor or --expiry")
+    m.add_argument("--risk", choices=sorted(STRATEGIES), default=None,
+                   help="a put-income version's tenor and strike rule; never with --tenor or --strike")
+    m.add_argument("--max-delta", type=float, default=None, help="with --risk: the owner's own delta cap")
     m.add_argument("--strike", type=float, default=None,
                    help="the strike the owner named, exactly; refused if the expiry does not list it")
 
@@ -1158,6 +1319,13 @@ def main(argv=None):
     c.add_argument("--underlying")
     c.add_argument("--tenor", default="monthly", choices=sorted(TENOR_DAYS))
     c.add_argument("--type", default="P", choices=["P", "C"])
+    for sp in (q, m):
+        sp.add_argument("--min-below-pct", type=float, default=None,
+                        help="with --risk: the owner's own least distance below the price, in %% (%g to %g)"
+                             % OWN_LIMITS["min_below_pct"][:2])
+        sp.add_argument("--min-apr-pct", type=float, default=None,
+                        help="with --risk: the owner's own yearly floor, in %% (%g to %g)"
+                             % OWN_LIMITS["min_apr_pct"][:2])
     for sp in (q, m, c):
         sp.add_argument("--expiry", type=utc_day, default=None,
                         help="YYYY-MM-DD (UTC): that day's expiry instead of the tenor's")
@@ -1173,7 +1341,12 @@ def main(argv=None):
     elif a.cmd == "quote":
         out = run_quote(p, a)
     elif a.cmd == "minimum":
-        out = build_minimum(a.underlying, a.tenor, on=a.expiry, strike=a.strike)
+        a.otm_pct = 10.0
+        if a.risk is None and a.max_delta is not None:
+            p.error("minimum --max-delta goes with --risk: the version it changes")
+        apply_risk(p, a, ("tenor", "strike"))
+        out = build_minimum(a.underlying, a.tenor or "monthly", a.otm_pct, on=a.expiry, strike=a.strike,
+                            max_delta=a.max_delta, roll=a.roll)
     elif a.underlying:
         out = chain_rows(a.underlying, a.tenor, a.type, a.expiry)
     else:

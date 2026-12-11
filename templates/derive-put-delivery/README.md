@@ -1,6 +1,6 @@
 # derive-put-delivery
 
-Watches one cash-secured put the owner **sold** on Derive (`derive.py open`) to its outcome and, if it is assigned, **buys the asset** the put agreed to buy. Derive settles in cash, so without the buy an assigned put leaves the owner holding the loss in USDC and none of the asset. The derive-xyz skill files it only when the owner asked, before the open, to end up owning the asset, and names the put in `derive-lifecycle`'s `EXCEPT` so that duty leaves it to this one.
+Watches one cash-secured put the owner **sold** on Derive (`derive.py open`) to its outcome and, if it is assigned, **buys the asset** the put agreed to buy. Derive settles in cash, so without the buy an assigned put leaves the owner holding the loss in USDC and none of the asset. The derive-xyz skill files it only when the owner asked, before the open, to end up owning the asset, and sets `REPORTS_POSITIONS` to the put so the skill's portfolio sync leaves its notices to this duty.
 
 ## How it is filed
 

@@ -62,8 +62,9 @@ deposit as step 4 says; then:
   gathers them from every chain (USDC, USDT or USDG, each moved as USDC; also Solana's
   and Hyperliquid's free USDC), Base first. The bridge fee comes out of the amount, and
   Derive credits it a few minutes after it lands.
-- **It files only what cannot arrive short.** The wallet's stablecoins must cover the
-  amount, or it files nothing. Gathering from other chains costs a few cents, which the
+- **It files only what cannot arrive short.** The trade's dry run says whether the
+  wallet's stablecoins cover the amount; when they do not, it files nothing and says
+  how much the wallet holds. Gathering from other chains costs a few cents, which the
   bot takes out of the amount. Derive gives a deposit that arrives under $10 to its security module, so the
   preview's guaranteed arrival (or, for a route through several chains, its estimate
   less the slippage) must clear $10; under it, the reason ends `deposit at least $N`:
@@ -124,23 +125,29 @@ memory.
 
 ## Execution
 
-`derive.py` places a **limit** order, never a market order. By default it is
-immediate-or-cancel: a no-fill trades nothing, spends nothing and locks nothing. `--order
+`derive.py` prices every book order from the current book: a sale just under the best bid,
+a buy just over the best ask. The owner's bound (the least received, the most paid) is a
+check and a clamp only. By default the order is an immediate-or-cancel limit: a no-fill
+trades nothing, spends nothing and locks nothing. `--order
 gtc` or `post-only` leaves an open or a buy resting at the owner's price
 (`references/resting.md`); a close cannot rest on Derive. An RFQ to the market makers
 (`references/rfq.md`) is used only when the owner asks; it often prices better for size,
 so a quote here is the worst case.
 
 - **open** (sell): refused before any card unless free USDC covers every open put plus
-  this one; priced from the owner's minimum net premium plus the fee ceiling, rounded up
-  to the tick.
+  this one; priced from the best bid. A bid that cannot meet the minimum net premium at
+  the fee ceiling is refused before any card, saying what the book pays against it.
 - **buy**: refused before any card unless free USDC across the owner's Derive accounts
-  covers `--max-cost`; priced at (max cost - fee ceiling) / size per contract, rounded
-  down to the tick. After the fill, premium plus fee must be within the max cost.
+  covers `--max-cost`; priced from the best ask, never above (max cost - fee ceiling) /
+  size per contract. An ask past that is refused. After the fill, premium plus fee must be
+  within the max cost.
+- **market order** (`--order market`, the owner's choice in chat, never in a duty): Derive's
+  `order_type: "market"`, reaching further past the book than an IOC limit; `limit_price`
+  is its worst price. A price band that refuses the book's own price refuses the order.
 - **close**: never more than the account holds, always `reduce_only`, so the venue
   itself refuses to turn a close into a new position. With `--min-proceeds` it sells
-  back a **bought** option, priced from the minimum net proceeds plus the fee, rounded
-  up. With `--max-cost` it buys back a **sold** note, priced as a buy; it may be paid
+  back a **bought** option, priced as a sale (no floor with `--order market`). With
+  `--max-cost` it buys back a **sold** note, priced as a buy; it may be paid
   from free USDC plus, for a put, the USDC that put itself locks, never another note's
   collateral. The bound must match the position, or nothing is done.
 - A price outside Derive's own band for the option is refused before any card.

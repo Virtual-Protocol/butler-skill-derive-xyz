@@ -17,9 +17,10 @@ Money, each behind the owner's approval card:
     python3 derive.py setup                                       the trading key: two owner cards, once
     python3 derive.py deposit --amount 25 --idempotency-key K     one `acp trade` card
     python3 derive.py open  --instrument ETH-20261225-3000-P --size 0.1 --min-premium 1.2 --max-collateral 300 --idempotency-key K
+    python3 derive.py open  --instrument ... --size 0.1 --max-collateral 300 --order market --idempotency-key K
     python3 derive.py open  --instrument ... --size 0.1 --max-collateral 300 --order gtc --min-price 14 --idempotency-key K
-    python3 derive.py buy   --instrument ETH-20261225-3600-C --size 0.1 --max-cost 5 [--order ioc|gtc|post-only|rfq] --idempotency-key K
-    python3 derive.py close --instrument ... --size 0.1 (--min-proceeds 1 | --max-cost 5) [--order ioc|rfq] --idempotency-key K
+    python3 derive.py buy   --instrument ETH-20261225-3600-C --size 0.1 --max-cost 5 [--order ioc|gtc|post-only|rfq|market] --idempotency-key K
+    python3 derive.py close --instrument ... --size 0.1 (--min-proceeds 1 | --max-cost 5) [--order ioc|rfq|market] --idempotency-key K
     python3 derive.py cancel --order-id <id> [--subaccount <n>] --idempotency-key K
     python3 derive.py withdraw (--amount 25 | --all) --idempotency-key K
 
@@ -43,6 +44,7 @@ investigate (JSON on stdout when there is a fill, the reason on stderr).
 
 import argparse
 import calendar
+import contextlib
 import decimal
 import hashlib
 import json
@@ -58,6 +60,7 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rail  # noqa: E402
+import transit  # noqa: E402
 from rail import Refused, Unreadable  # noqa: E402
 
 MODULES = {
@@ -74,6 +77,9 @@ PLATFORM_FEE_RATE = 0.0
 MAX_PLATFORM_FEE_RATE = 0.05
 #: Slack on the fee ceiling for the index moving between pricing and the fill.
 FEE_CEILING_SLACK = 1.02
+#: How far past the book an IOC limit reaches (a share of the book, or this many ticks if more), and a market order.
+IOC_SLIPPAGE, IOC_SLIPPAGE_TICKS = 0.03, 2
+MARKET_SLIPPAGE, MARKET_SLIPPAGE_TICKS = 0.10, 4
 #: Slack on Derive's `max_fee` floor, which it computes at its own index as the order lands.
 MAX_FEE_FLOOR_SLACK = 1.25
 ORDER_TTL_SEC = 300
@@ -100,7 +106,7 @@ TAKER_PROTECTION = re.compile(r"taker.?cost.?too.?high", re.I)
 TAKER_PROTECTION_CODE = 11110
 BOOK_VS_QUOTE = re.compile(r'"orderbook_total_cost"\s*:\s*"([\d.]+)".*?"quote_total_cost"\s*:\s*"([\d.]+)"')
 OPTION_NAME = re.compile(r"^([A-Z0-9]+)-(\d{4})(\d{2})(\d{2})-([0-9_]+)-([PC])$")
-TIME_IN_FORCE = {"ioc": "ioc", "gtc": "gtc", "post-only": "post_only"}
+TIME_IN_FORCE = {"ioc": "ioc", "gtc": "gtc", "post-only": "post_only", "market": "ioc"}
 
 
 class NotFilled(Refused):
@@ -140,7 +146,7 @@ def down_to_cent(n):
 
 
 def money(n):
-    return "$%s" % format(n, ",.2f")
+    return "-$%s" % format(-n, ",.2f") if round(n, 2) < 0 else "$%s" % format(abs(n), ",.2f")
 
 
 # --- encoding, as Butler's server (deriveClient.ts) and Derive's SDK write it ------------------
@@ -246,17 +252,38 @@ def action_nonce():
 #: Reads Derive asks to slow down ("Retry after 2316 ms", -32000) are retried this often after the wait it names.
 RATE_RETRIES = 3
 RATE_LIMITED = -32000
+RATE_WAIT_MS = 1000
+_RATE_UNTIL = [None]
+
+
+@contextlib.contextmanager
+def rate_budget(seconds):
+    _RATE_UNTIL[0] = time.monotonic() + seconds
+    try:
+        yield
+    finally:
+        _RATE_UNTIL[0] = None
+
+
+def throttled(exc):
+    return exc.code == RATE_LIMITED or bool(re.search(r"HTTP 429|rate.?limit|too many", str(exc), re.I))
 
 
 def rpc(method, params, headers=None):
-    for attempt in range(RATE_RETRIES + 1):
+    attempt = 0
+    while True:
         try:
             return _rpc(method, params, headers)
         except DeriveError as exc:
-            wait = re.search(r"Retry after (\d+) ms", str(exc))
-            if exc.code != RATE_LIMITED or not wait or "/get_" not in method or attempt == RATE_RETRIES:
+            named = re.search(r"Retry after (\d+) ms", str(exc))
+            if "/get_" not in method or not throttled(exc) or not (named or _RATE_UNTIL[0]):
                 raise
-            time.sleep(min(int(wait.group(1)), 5000) / 1000 + 0.05)
+            wait = min(int(named.group(1)) if named else RATE_WAIT_MS * 2 ** attempt, 5000) / 1000 + 0.05
+            until = _RATE_UNTIL[0]
+            if (time.monotonic() + wait > until) if until else attempt == RATE_RETRIES:
+                raise
+            time.sleep(wait)
+            attempt += 1
 
 
 def _rpc(method, params, headers=None):
@@ -295,10 +322,9 @@ class Trader:
 
     def __init__(self, wallet, cred):
         self.wallet = rail.checksummed(wallet)
-        self.key = int(cred["key"], 16)
-        self.signer = rail.address_of(self.key)
+        self.signer = rail.checksummed(cred["session_key"])
         stamp = str(int(time.time() * 1000))
-        self.headers = rail.derive_headers(self.wallet, stamp, rail.sign_message(self.key, stamp))
+        self.headers = rail.derive_headers(self.wallet, stamp, rail.vault_sign_message(self.wallet, self.signer, stamp))
 
     def private(self, method, params):
         return rpc(method, params, self.headers)
@@ -306,10 +332,7 @@ class Trader:
     def sign_action(self, subaccount, module, data, ttl):
         typed = rail.derive_action(subaccount, action_nonce(), module, data, int(time.time()) + ttl,
                                     self.wallet, self.signer)
-        digest = rail.derive_action_digest(typed)
-        signature = rail.sign_digest(self.key, digest)
-        if rail.recover_address(digest, signature) != self.signer:
-            raise Unreadable("the trading key's signature did not recover to it; nothing was sent")
+        signature = rail.vault_sign_action(self.wallet, self.signer, typed)
         return {"nonce": typed["message"]["nonce"], "signer": self.signer, "signature": signature,
                 "signature_expiry_sec": int(typed["message"]["expiry"])}
 
@@ -504,7 +527,7 @@ def collateral_refusal(view, kind, underlying, strike, size):
     return None
 
 
-# --- pricing, as optionsExecution.ts prices it ------------------------------------------------
+# --- pricing, from the book ------------------------------------------------
 
 def platform_fee_rate():
     rate = PLATFORM_FEE_RATE
@@ -581,22 +604,77 @@ def prepare(name, size):
     return inst, ticker, index, fee_ceiling_usd(inst, index, num(ticker.get("M")), size)
 
 
+def book_limit(side, book, tick, ticker, share, ticks):
+    """The limit price, on the tick, a sale or a buy reaches past the book: `share` of the book or `ticks`
+    ticks, whichever is more, kept inside Derive's price band."""
+    t = num(tick) or 0.1
+    n = max(ticks, math.ceil(share * book / t - 1e-9))
+    minp, maxp = num((ticker or {}).get("minp")), num((ticker or {}).get("maxp"))
+    if side == "sell":
+        p = math.floor((book - n * t) / t + 1e-9) * t
+        p = max(p, t, math.ceil(minp / t - 1e-9) * t if minp > 0 else 0)
+    else:
+        p = math.ceil((book + n * t) / t - 1e-9) * t
+        if maxp > 0:
+            p = min(p, math.floor(maxp / t + 1e-9) * t)
+    return round(p, decimals_of(tick) if tick else 1)
+
+
 def plan_order(inst, ticker, index, ceiling, side, size, net_min=None, max_cost=None, price=None,
                order="ioc", reduce_only=False):
-    """The order Butler's server would place: a limit (never a market order) at the floor that nets
-    the approved minimum (a sale) or the ceiling inside the approved total (a buy), fee included;
-    or, resting, at the owner's own price per contract."""
+    """The order Butler's server would place. Resting, a limit at the owner's own price per contract.
+    Otherwise priced from the book (a sale just under the best bid, a buy just over the best ask), a
+    market order reaching further; the owner's bound (the least received, the most paid) is only a check
+    and a clamp: a book that cannot meet it is refused, and a bound tighter than the allowance narrows it."""
     tick = inst.get("tick_size")
     rate = platform_fee_rate()
-    if side == "sell":
-        limit = ceil_to_tick(price if price is not None else (net_min + ceiling) / (size * (1 - rate)), tick)
+    market = order == "market"
+    book = None
+    if price is not None:
+        limit = (ceil_to_tick if side == "sell" else floor_to_tick)(price, tick)
+        extra = order_platform_fee(side, num(limit), size, ticker)
+        if side == "buy" and not num(limit) > 0:
+            raise NotFilled("%s per contract rounds to nothing on Derive's %s tick; nothing was bought" % (price, tick))
     else:
-        limit = floor_to_tick(price if price is not None else (max_cost - ceiling) / (size * (1 + rate)), tick)
-    extra = order_platform_fee(side, num(limit), size, ticker)
-    if side == "buy" and not num(limit) > 0:
-        raise NotFilled("%s per contract rounds to nothing on Derive's %s tick; nothing was bought" % (price, tick)
-                        if price is not None else
-                        "the approved $%.2f does not cover Derive's fee; nothing was bought" % max_cost)
+        name = inst.get("instrument_name") or "this option"
+        amount = "%.*f" % (decimals_of(inst.get("amount_step")), size)
+        book = num(ticker.get("b") if side == "sell" else ticker.get("a"))
+        bound = net_min if side == "sell" else max_cost
+        if not book > 0:
+            raise NotFilled("nobody is %s %s on Derive's book right now; nothing was filed"
+                            % ("bidding for" if side == "sell" else "offering", name))
+        if bound is None and not market:
+            raise NotFilled("an immediate order needs a bound: the least received or the most paid")
+        share, ticks = (MARKET_SLIPPAGE, MARKET_SLIPPAGE_TICKS) if market else (IOC_SLIPPAGE, IOC_SLIPPAGE_TICKS)
+        p = book_limit(side, book, tick, ticker, share, ticks)
+        at_book = order_platform_fee(side, book, size, ticker)
+        if bound is not None and side == "sell":
+            if (bound + ceiling) / (size * (1 - rate)) > book + 1e-9:
+                raise NotFilled(
+                    "nobody on Derive's book pays your floor now: the best bid, %s a contract for %s, comes to %s "
+                    "after up to %s in fees, under the %s you set. Nothing was filed; a lower floor, or a market "
+                    "order, sells it now" % (book, amount, money(book * size * (1 - rate) - ceiling),
+                                             money(ceiling + at_book), money(bound)))
+            p = max(p, num(ceil_to_tick((bound + ceiling) / (size * (1 - rate)), tick)))
+        elif bound is not None:
+            if (bound - ceiling) / (size * (1 + rate)) < book - 1e-9:
+                raise NotFilled(
+                    "nobody on Derive's book sells inside your ceiling now: the best ask, %s a contract for %s, "
+                    "comes to %s with up to %s in fees, over the %s you set. Nothing was filed; a higher ceiling "
+                    "buys it now, and RFQ or the order manager may still find it at yours"
+                    % (book, amount, money(book * size * (1 + rate) + ceiling), money(ceiling + at_book),
+                       money(bound)))
+            p = min(p, num(floor_to_tick((bound - ceiling) / (size * (1 + rate)), tick)))
+        if side == "sell" and p > book + 1e-9:
+            raise NotFilled("the best bid (%s) is under Derive's current price band (%s), which refuses a sale "
+                            "there; nothing was filed" % (book, ticker.get("minp")))
+        if side == "buy" and p < book - 1e-9:
+            raise NotFilled("the best ask (%s) is over Derive's current price band (%s), which refuses a buy "
+                            "there; nothing was filed" % (book, ticker.get("maxp")))
+        limit = "%.*f" % (decimals_of(tick), p)
+        extra = order_platform_fee(side, p, size, ticker)
+        if side == "buy" and not p > 0:
+            raise NotFilled("the approved $%.2f does not cover Derive's fee; nothing was bought" % max_cost)
     if side == "sell" and num(ticker.get("maxp")) > 0 and num(limit) > num(ticker["maxp"]):
         raise NotFilled("%s per contract is above Derive's current price band (%s), which refuses it; "
                         "nothing was sold" % (limit, ticker["maxp"]))
@@ -606,7 +684,9 @@ def plan_order(inst, ticker, index, ceiling, side, size, net_min=None, max_cost=
     return {"side": side, "amount": "%.*f" % (decimals_of(inst.get("amount_step")), size), "limit_price": limit,
             "max_fee": signed_max_fee_per_unit(inst, index, num(limit), size, (ceiling + extra) / size),
             "extra_fee": extra, "fee_ceiling": round(ceiling, 6), "time_in_force": TIME_IN_FORCE[order],
-            "reduce_only": reduce_only}
+            "reduce_only": reduce_only, "order_type": "market" if market else "limit",
+            "book_price": "%.*f" % (decimals_of(tick), book) if book is not None else None,
+            "fee_estimate": taker_fee_usd(inst, index, size, num(ticker.get("M"))) + extra}
 
 
 def make_plan(inst, ticker, index, ceiling, side, size, route, net_min=None, max_cost=None, price=None,
@@ -732,7 +812,7 @@ def place(trader, inst, sub_id, name, plan, label, ttl):
             "limit_price": format_units(to_e18(plan["limit_price"], "limitPrice")),
             "amount": format_units(to_e18(plan["amount"], "amount")),
             "max_fee": format_units(to_e18(plan["max_fee"], "maxFee")),
-            "order_type": "limit", "time_in_force": plan["time_in_force"], "label": label,
+            "order_type": plan.get("order_type", "limit"), "time_in_force": plan["time_in_force"], "label": label,
             "referral_code": REFERRAL_CODE}
     if plan["reduce_only"]:
         body["reduce_only"] = True
@@ -897,9 +977,32 @@ def order_label(key):
 def describe_order(plan, route):
     if route == "rfq":
         return rail.say("order_rfq")
-    kind = {"ioc": "IOC", "gtc": "GTC", "post_only": "Post-only"}[plan["time_in_force"]]
-    return rail.say("order_sell" if plan["side"] == "sell" else "order_buy", kind=kind, amount=plan["amount"],
-                    price=plan["limit_price"], ro=rail.say("reduce_only") if plan["reduce_only"] else "")
+    sell = plan["side"] == "sell"
+    ro = rail.say("reduce_only") if plan["reduce_only"] else ""
+    if plan.get("order_type") == "market":
+        return rail.say("order_market_sell" if sell else "order_market_buy", amount=plan["amount"],
+                        book=plan["book_price"], price=plan["limit_price"], ro=ro)
+    if plan["time_in_force"] == "ioc":
+        return rail.say("order_sell_ioc" if sell else "order_buy_ioc", amount=plan["amount"],
+                        book=plan["book_price"], price=plan["limit_price"], ro=ro)
+    kind = {"gtc": "GTC", "post_only": "Post-only"}[plan["time_in_force"]]
+    return rail.say("order_sell" if sell else "order_buy", kind=kind, amount=plan["amount"],
+                    price=plan["limit_price"], ro=ro)
+
+
+def receive_row(plan, floor):
+    """The "You receive" value of a sale: a market order shows the book's pay and fees, a floor if there is one."""
+    if plan.get("order_type") != "market":
+        return rail.say("recv_min", usd=money(floor))
+    gross, fee = money(num(plan["book_price"]) * num(plan["amount"])), money(plan["fee_estimate"])
+    if floor is None:
+        return rail.say("recv_market", gross=gross, fee=fee)
+    return rail.say("recv_market_min", gross=gross, fee=fee, usd=money(floor))
+
+
+def market_pay_row(plan, ceiling_usd):
+    gross = money(num(plan["book_price"]) * num(plan["amount"]))
+    return rail.say("pay_market", gross=gross, fee=money(plan["fee_estimate"]), usd=money(ceiling_usd))
 
 
 def trade_intent(args):
@@ -911,6 +1014,10 @@ def trade_intent(args):
     if not args.size > 0:
         raise Refused("--size must be a positive number of contracts")
     resting = args.order in ("gtc", "post-only")
+    market = args.order == "market"
+    if market and rail.IN_DUTY:
+        raise Refused("a market order is the owner's choice in chat; a duty's orders carry the bound from its "
+                      "quote, so nothing was filed")
     price = getattr(args, "min_price", None) if args.op in ("open", "close") else None
     price = price if price is not None else getattr(args, "max_price", None)
     if resting and price is None:
@@ -920,7 +1027,7 @@ def trade_intent(args):
         raise Refused("--min-price and --max-price price a resting order; add --order gtc or --order post-only")
     intent = {"op": args.op, "instrument": name, "size": args.size, "order": args.order}
     if args.op == "open":
-        if not resting and args.min_premium is None:
+        if not resting and not market and args.min_premium is None:
             raise Refused("open takes --min-premium: the least you receive after fees")
         intent.update(max_collateral=args.max_collateral, min_premium=None if resting else args.min_premium,
                       price=price)
@@ -932,7 +1039,10 @@ def trade_intent(args):
         if resting:
             raise Refused("Derive cannot keep a close waiting on its book (a close is reduce-only, and Derive "
                           "fills those at once or not at all). Close now with --min-proceeds or --max-cost instead")
-        if (args.min_proceeds is None) == (args.max_cost is None):
+        if market and args.min_proceeds is not None and args.max_cost is not None:
+            raise Refused("a market close takes at most one bound: --max-cost to buy back a sold note, or "
+                          "--min-proceeds (optional) to sell back a bought option")
+        if not market and (args.min_proceeds is None) == (args.max_cost is None):
             raise Refused("close takes one bound: --min-proceeds to sell back a bought option, or --max-cost to "
                           "buy back a sold one")
         intent.update(min_proceeds=args.min_proceeds, max_cost=args.max_cost)
@@ -973,7 +1083,7 @@ def plan_trade(trader, intent, parts, label):
             sub_id = sub["subaccount_id"]
         plan = make_plan(inst, ticker, index, ceiling, "sell", size, route, net_min=intent["min_premium"],
                          price=intent.get("price"))
-        bound = (rail.say("recv_min", usd=money(intent["min_premium"])) if not resting
+        bound = (receive_row(plan, intent["min_premium"]) if not resting
                  else rail.say("recv_price", price=plan["limit_price"]))
         rows = [("Action", rail.say("act_open", amount=plan["amount"], name=name,
                                     kind=rail.say("put" if parts["type"] == "P" else "call"))),
@@ -987,8 +1097,9 @@ def plan_trade(trader, intent, parts, label):
         need = resting_buy_cost_usd(ceiling, size, intent["price"]) if resting else intent["max_cost"]
         target = universe
         move_cap, creates, sub_id = plan_funding(account, target, need)
-        bound = (rail.say("pay_max", usd=money(intent["max_cost"])) if not resting
-                 else rail.say("pay_price", price=plan["limit_price"], usd=money(need)))
+        bound = (rail.say("pay_price", price=plan["limit_price"], usd=money(need)) if resting
+                 else market_pay_row(plan, intent["max_cost"]) if route == "market"
+                 else rail.say("pay_max", usd=money(intent["max_cost"])))
         rows = [("Action", rail.say("act_buy", amount=plan["amount"], name=name)), ("Venue", "Derive"),
                 ("Order", describe_order(plan, route)), ("You pay", bound)]
     else:
@@ -1013,7 +1124,8 @@ def plan_trade(trader, intent, parts, label):
                              reduce_only=True)
             rows = [("Action", rail.say("act_buyback", amount=plan["amount"], name=name, closes=closes(size, -held))),
                     ("Venue", "Derive"), ("Order", describe_order(plan, route)),
-                    ("You pay", rail.say("pay_max", usd=money(intent["max_cost"])))]
+                    ("You pay", market_pay_row(plan, intent["max_cost"]) if route == "market"
+                     else rail.say("pay_max", usd=money(intent["max_cost"])))]
         else:
             side = "sell"
             if held < 0:
@@ -1025,7 +1137,7 @@ def plan_trade(trader, intent, parts, label):
                              reduce_only=True)
             rows = [("Action", rail.say("act_sellback", amount=plan["amount"], name=name, closes=closes(size, held))),
                     ("Venue", "Derive"), ("Order", describe_order(plan, route)),
-                    ("You receive", rail.say("recv_min", usd=money(intent["min_proceeds"])))]
+                    ("You receive", receive_row(plan, intent["min_proceeds"]))]
     name_of_account = universe["name"] if intent["op"] != "close" else universe_name(holder)
     rows.append(("Platform fee", rail.say("platform_fee", usd=money(plan["extra_fee"]))))
     rows.append(("Account", rail.say("account_sub", id=sub_id, name=name_of_account) if sub_id
@@ -1042,6 +1154,9 @@ def nothing_done(intent, side):
     if intent["op"] == "close":
         return "Nothing was sold; you still hold it." if side == "sell" else "Nothing was spent; the note is still open."
     return "Nothing was sold and no collateral is locked." if side == "sell" else "Nothing was bought or spent."
+
+
+PLACED_FROM_GRACE_SEC = 4 * 86400
 
 
 def execute_trade(trader, state):
@@ -1109,7 +1224,11 @@ def execute_trade(trader, state):
             raise NotFilled("Derive did not keep the order (%s%s). %s" % (
                 fill["status"] or "no status", ": %s" % fill["cancel_reason"] if fill["cancel_reason"] else "", none))
     if not resting and not fill["filled"] > 0:
-        raise NotFilled("nobody took it inside the approved bound. %s" % none)
+        if route == "rfq":
+            raise NotFilled("nobody took it inside the approved bound. %s" % none)
+        raise NotFilled("nobody took it at %s or %s a contract, inside the approved bound; the book moved since "
+                        "the card. %s" % (plan["limit_price"], "more" if side == "sell" else "less", none))
+    rail.remember_placed_from(trader.wallet, name, parts["expiry_sec"] + PLACED_FROM_GRACE_SEC)
     filled, gross, fee = fill["filled"], fill["gross"], fill["fee"]
     out.update(order_id=fill["order_id"], filled_size=filled, limit_price=fill["limit_price"],
                avg_price=round(gross / filled, 6) if filled else None, premium_usd=round(gross, 2),
@@ -1121,24 +1240,23 @@ def execute_trade(trader, state):
         out["resting"] = resting
         rail.watch_balance(trader.wallet, order=resting["order_id"], until=p["expiry_sec"])
     problem = None
+    book_route = route != "rfq"
     if side == "sell":
         out["net_usd"] = round(gross - fee, 2)
-        if plan["time_in_force"] != "ioc" and route != "rfq":
-            if filled > 0 and gross / filled + 1e-6 < num(plan["limit_price"]):
-                problem = "sold at $%.4f per contract, under the approved %s" % (gross / filled, plan["limit_price"])
-        else:
-            floor = intent.get("min_premium") if intent["op"] == "open" else intent.get("min_proceeds")
-            if gross - fee + 0.01 < floor * (filled / size):
-                problem = "sold for $%.2f net, under the approved minimum" % (gross - fee)
+        floor = intent.get("min_premium") if intent["op"] == "open" else intent.get("min_proceeds")
+        if book_route and filled > 0 and gross / filled + 1e-6 < num(plan["limit_price"]):
+            problem = "sold at $%.4f per contract, under the approved %s" % (gross / filled, plan["limit_price"])
+        elif route in ("ioc", "market", "rfq") and floor is not None and gross - fee + 0.01 < floor * (filled / size):
+            problem = "sold for $%.2f net, under the approved minimum" % (gross - fee)
         if intent["op"] == "open":
             out["collateral"] = ("%s USDC" % money(parts["strike"] * filled) if parts["type"] == "P"
                                  else "%s %s" % (filled, parts["underlying"]))
     else:
         out["total_cost_usd"] = round(gross + fee, 2)
-        if plan["time_in_force"] != "ioc" and route != "rfq":
-            if filled > 0 and gross / filled > num(plan["limit_price"]) + 1e-6:
-                problem = "bought at $%.4f per contract, over the approved %s" % (gross / filled, plan["limit_price"])
-        elif gross + fee > intent["max_cost"] * (filled / size) + 0.01:
+        if book_route and filled > 0 and gross / filled > num(plan["limit_price"]) + 1e-6:
+            problem = "bought at $%.4f per contract, over the approved %s" % (gross / filled, plan["limit_price"])
+        elif route in ("ioc", "market", "rfq") and intent.get("max_cost") is not None \
+                and gross + fee > intent["max_cost"] * (filled / size) + 0.01:
             problem = "bought for $%.2f including fees, over the approved maximum" % (gross + fee)
     if intent["op"] == "open" and filled > 0:
         try:
@@ -1373,6 +1491,11 @@ def withdraw(args):
         raise Refused(why)
     account = read_account(trader)
     fund(account, p["target"], p.get("need", float(p["amount"])), real_move(trader, p["target"]), cap=p["gather"])
+    try:
+        record_id = transit.begin(wallet, p["amount"], WITHDRAW_MAX_FEE_USD)
+    except Refused as exc:
+        rail.end_approval(key, str(exc))
+        raise
     rail.mark_approval(state, "executing")
     try:
         res = rpc("private/withdraw", {
@@ -1384,12 +1507,16 @@ def withdraw(args):
     except DeriveError as exc:
         if exc.answered:
             why = "Derive refused the withdrawal (%s); nothing was withdrawn" % exc
+            transit.discard(wallet, record_id)
             rail.end_approval(key, why)
             raise Refused(why)
         raise Anomaly("Derive may have taken the withdrawal (%s); it was not sent again. Check the account." % exc)
+    noted = transit.attach(wallet, record_id, transit.operation_id_of(res))
     out = {"venue": "derive", "withdrawn_usdc": p["amount"], "subaccount_id": p["subaccount_id"], "to": wallet,
            "gathered_first_usd": p["gather"], "max_fee_usd": 1.0, "arrives": "about 20 minutes, on Ethereum",
            "derive": res}
+    if not noted:
+        out["transit_record_updated"] = False
     rail.mark_approval(state, "done", outcome=out)
     return out
 
@@ -1432,7 +1559,7 @@ def read_command(name, rest):
 
 OTHER_WALLET_REFUSAL = (
     "refused: --wallet acts for another Butler wallet only inside that wallet's own duty "
-    "(--auto-execute). In a chat the cards are signed by the owner's main wallet, so nothing was "
+    "(--auto-execute). In a chat the cards are signed by the owner's AI Wallet, so nothing was "
     "filed: reading it is `account --wallet <address>`; its money comes out with its duty's own "
     "teardown, and an old options-trading duty's wallet with `acp options withdraw` "
     "(references/account.md)")
@@ -1480,10 +1607,10 @@ def main(argv=None):
         p = sub.add_parser(op, parents=[common])
         p.add_argument("--instrument", required=True)
         p.add_argument("--size", type=float, required=True)
-        p.add_argument("--order", choices=["ioc", "gtc", "post-only", "rfq"], default="ioc")
+        p.add_argument("--order", choices=["ioc", "gtc", "post-only", "rfq", "market"], default="ioc")
         p.add_argument("--idempotency-key", required=True)
         if op == "open":
-            p.add_argument("--min-premium", type=float, help="IOC/RFQ: the least received, after fees")
+            p.add_argument("--min-premium", type=float, help="IOC/RFQ/market: the least received, after fees")
             p.add_argument("--max-collateral", type=float, required=True)
             p.add_argument("--min-price", type=float, help="GTC/post-only: the price per contract, before fees")
         if op == "buy":
