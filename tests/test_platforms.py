@@ -1481,8 +1481,7 @@ class CloseOut(unittest.TestCase):
                          ("ETH $1,450 put", "sold", 0.1, -0.56, None))
         self.assertEqual({d["label"]: d["value"] for d in pos["details"]}, {
             "Expires": "11 Dec 2026 08:00 UTC", "Premium received": "$0.49 ($4.86/ETH × 0.1)",
-            "Buy back now": "$0.56 ($5.63/ETH × 0.1)", "Full collateral needed": "$145.00 ($1,450 × 0.1)",
-            "Subaccount": "126014"})
+            "Buy back now": "$0.56 ($5.63/ETH × 0.1)", "Full collateral needed": "$145.00 ($1,450 × 0.1)"})
 
     def test_a_never_used_wallet_reads_not_used_without_a_close_out_or_any_price_read(self):
         with mock.patch.object(portfolio, "read_only", lambda: None), \

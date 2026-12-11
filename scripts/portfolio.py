@@ -168,7 +168,6 @@ def _position(p, sub_id):
     else:
         details.append(("Paid", _with(_money(p["costUsd"]), per(p["entryPricePerUnitUsd"]))))
         details.append(("Worth now", _with(_money(p["valueUsd"]), per(p["markPerUnitUsd"]))))
-    details.append(("Subaccount", str(sub_id)))
     market = "%s %s %s" % (unit, account.dollars(p["strike"]), kind)
     return {"id": ("%s:%s" % (sub_id, p["instrument"]))[:120], "market": market[:120], "outcome": None,
             "side": "sold" if sold else "bought", "size": units, "unit": unit[:20],
