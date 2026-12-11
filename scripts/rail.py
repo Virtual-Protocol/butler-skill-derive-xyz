@@ -243,7 +243,9 @@ def deposit_derive(amount, text, key, mode):
         if here not in sys.path:
             sys.path.insert(0, here)
         import transit
-        transit.note_deposit(wallet)
+        trade = out.get("trade") if isinstance(out.get("trade"), dict) else {}
+        transit.note_deposit(wallet, send={"key": key, "usd": amount, "chainId": ETHEREUM, "address": address,
+                                           **({"tradeId": str(trade["tradeId"])} if trade.get("tradeId") else {})})
         watch_balance(wallet, deposit=True, usdc=(account or {}).get("usdc"), deposit_key=key)
     return out
 

@@ -2,6 +2,8 @@
 
 ## 0.2.0
 
+- **Every movement is listed once, in `moves`.** `closeOut` and `venue.py precheck` carry `moves`, one entry per unfinished movement with a stable `id`: a withdrawal is `dir: "out"` with `usd`, `startedAt`, `maxFeeUsd` ($1), `txHash` once known and `wallet` (the wallet's USDC on Ethereum read in this run after the withdrawal's state was checked; left out alone when that read fails); a deposit Derive lists as pending is `dir: "in"` with `usd`, `startedAt`, `txHash` and `tradeId` when it was sent with `acp trade`. `inTransitUsd` is the sum of `moves.usd`. A withdrawal proven landed is kept listed with `deliveredAt` for 30 minutes, then dropped. `depositTo` names Derive's deposit address from the deposit plan. A duty's own deposit notes its `acp trade` id with the new `derive.py deposit-sent`. `landing` is still sent, deprecated.
+
 - **Money that landed is not counted twice.** While money is in transit, `closeOut` and `venue.py precheck` carry `landing`, the wallet's USDC on Ethereum read with it. bevo-server counts only the part of `inTransitUsd` the wallet's live balance has not yet grown by, so a withdrawal that landed between two readings no longer shows in both the wallet and in transit. A failed balance read leaves `landing` out.
 
 - **The close-out says what is left to do.** `closeOut` and `venue.py precheck` carry `steps`, in the order `withdraw --all` runs them: `cancel_orders` (count), `close_positions` (count; a kept option gives `price_too_far` or `no_counterparty` and `holdUntil`), `withdraw` (USD; `current` with `since` while a withdrawal is on its way). They are worked out from the current reading, so the two always agree, and a venue with nothing to do reports every step `skipped`.

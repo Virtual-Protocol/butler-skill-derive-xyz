@@ -113,7 +113,8 @@ and `CLOSE_MAX_COST`.
 
 - `precheck` reports free USDC, each option (`closable` while it has not expired), resting orders and
   what they hold back. A withdrawal Derive accepted is recorded (`scripts/transit.py`) and
-  counts as `inTransitUsd` until its USDC lands on Ethereum or Derive marks it settled; one
+  counts as `inTransitUsd` until its USDC lands on Ethereum or Derive marks it settled (then it stays
+  listed in `moves` as delivered for 30 minutes); one
   that failed or is not seen after an hour makes the wallet unreadable. A balance no larger than Derive's $1 withdrawal fee is a `held`
   row. A wallet with no Derive account is empty; one whose key is not in the vault is
   unreadable, never empty.
@@ -165,6 +166,35 @@ last 24 hours of Derive's history. Someone who has checked Derive and Etherscan 
 `python3 scripts/transit.py clear --address <wallet> --id <record id>`, which removes it only when it finds
 the proof itself.
 
+### Moves
+
+`closeOut` and `venue.py precheck` list every unfinished movement once in `moves` (the `SKILL_STANDARD.md`
+venue contract; the rule bevo-server applies is in its `docs/butler.md` § Money in transit), and
+`inTransitUsd` is always the sum of their `usd` (each rounded to the cent), kept for older servers.
+
+| Field | Withdrawal (`dir: "out"`) | Deposit pending at Derive (`dir: "in"`) |
+| --- | --- | --- |
+| `id` | `wd:<ledger record id>` (`wd:op-<operation id>` for one found only in Derive's history), stable | `dep:<tx hash>` (`dep:action-<id>` without one), stable |
+| `usd` | the amount asked | the amount Derive lists |
+| `startedAt` | when the withdrawal was recorded | Derive's timestamp for the deposit |
+| `maxFeeUsd` | `WITHDRAW_MAX_FEE_USD` ($1) | - |
+| `txHash` | Derive's payout transaction, once its history or the chain gives it | the deposit transaction |
+| `deliveredAt` | when it was proven landed (the payout block's time; the time of the proof for a `Settled` status) | - |
+| `wallet` | `{chainId: 1, token: USDC, balance, at}`: the wallet's USDC on Ethereum read in this run after the withdrawal's state was checked (same 20 s budget as `landing`); left out alone when that read fails | - |
+| `tradeId` | - | the `acp trade` id that sent it, when known |
+
+A withdrawal proven landed is not dropped at once: its record stays as delivered for 30 minutes and is
+listed with `deliveredAt` (still counted in `usd` and `inTransitUsd`, so bevo-server can match it against its
+wallet read), then dropped. A delivered withdrawal is not the current `withdraw` step.
+
+A deposit `derive.py deposit` plans or files is noted in the same ledger with its key, amount and Derive's
+deposit address (the plan's recipient, which becomes `depositTo: [{chainId: 1, address}]`). A duty's
+`move_in` sends the deposit itself with `acp trade`; when that answers a `tradeId` it runs
+`derive.py deposit-sent --idempotency-key <key> --trade-id <id>`, and a chat deposit auto-executed by
+`acp trade` notes it directly. A pending deposit gets that `tradeId` when it matches a noted send one to one,
+oldest first: listed no more than 2 minutes before the send, for 90% to 100% of the amount sent. Notes are
+kept for 24 h; the deposit address is kept.
+
 ## The platforms row
 
 `scripts/portfolio.py` answers Butler's hourly sync (`portfolio/v1`): the wallet's Derive
@@ -177,9 +207,10 @@ On a `done` envelope it adds a top-level `closeOut` (next to `data`, never insid
 cash, `inTransitUsd`, each position with its size, Derive's mark per unit (`fairPrice`, `fairSource: "mark"`),
 `closePrice` (the best ask for a short, the best bid for a long, `null` when that side is empty),
 `entryPrice`, `expiresAt` and `closable` (the same fair-close rule `withdraw --all` uses), the resting
-orders, `held`, and `holdUntil`, the latest expiry among options that cannot be closed now. While money is
-in transit it also carries `landing`: the wallet's USDC on Ethereum (`chainId`, `token`, `balance`) read
-with it, so bevo-server stops counting a withdrawal as in transit once that balance has grown by it. An error
+orders, `held`, and `holdUntil`, the latest expiry among options that cannot be closed now. It lists each
+movement in `moves` (see "Money in transit") and Derive's deposit address in `depositTo`. While money is in
+transit it also carries `landing` (deprecated, kept one release for older servers): the wallet's USDC on
+Ethereum (`chainId`, `token`, `balance`) read with it. An error
 envelope carries `knownAccount: true` when this butler holds a trading key or a withdrawal record for the
 wallet. A wallet that never used Derive stays `not_used`, with no price read. `venue.py precheck` prints the
 same numbers from the same function (`venue.close_out`), so the two never disagree.

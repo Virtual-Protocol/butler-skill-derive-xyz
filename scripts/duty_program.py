@@ -216,6 +216,10 @@ def move_in(free):
     sent = bevo.run(argv + ["--slippage", plan["slippage"], "--idempotency-key", key, "--json"], timeout=170)
     S["deposits"], S["deposit_at"], S["free_before"] = n + 1, time.time(), free
     S["deposited"] = S.get("deposited", 0) + amount  # what a loss is counted from
+    sent_id = (sent.data or {}).get("tradeId") if sent.exit_code == 0 and isinstance(sent.data, dict) else None
+    noted = own(["deposit-sent", "--idempotency-key", key, "--trade-id", str(sent_id)]) if sent_id else None
+    if noted:
+        script(DERIVE_PY, *noted, timeout=60)
     bevo.status("moving", amount=amount, venue=WHERE)
     if sent.exit_code == 0 and not ACCOUNT.get("exists"):
         key_on_landing()

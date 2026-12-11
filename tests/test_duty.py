@@ -584,6 +584,9 @@ def run(world, ticks, rule=None, keep=False, **settings):
             amount = argv[argv.index("--amount") + 1]
             plan = {"amount_in": amount, "chain_out": 1, "recipient": DEPOSIT_TO, "slippage": "0.5"}
             return types.SimpleNamespace(stdout=json.dumps({"filed": False, "plan": plan}), stderr="", returncode=0)
+        if sub == "deposit-sent":
+            world.setdefault("noted", []).append(argv[2:])
+            return types.SimpleNamespace(stdout=json.dumps({"ok": True, "noted": True}), stderr="", returncode=0)
         if sub == "account":
             return types.SimpleNamespace(stdout=json.dumps(account_py(argv[3:])), stderr="", returncode=0)
         if sub in ("setup", "open", "buy", "close", "cancel", "withdraw"):
@@ -625,7 +628,8 @@ def run(world, ticks, rule=None, keep=False, **settings):
         amount = float(argv[argv.index("--amount-in") + 1])
         world["cash"] -= amount
         world["landing"] = (world["tick"] + 2, amount * 0.99)
-        return types.SimpleNamespace(stdout="{}", stderr="", returncode=0)
+        sent = {"tradeId": world["trade_id"]} if world.get("trade_id") else {}
+        return types.SimpleNamespace(stdout=json.dumps(sent), stderr="", returncode=0)
 
     def answered(argv, timeout=300):
         """bevo.run over fake_run: the Result the Butler's runtime builds from the same process."""
@@ -666,6 +670,17 @@ def count(notes, words):
 
 
 class OwnWallet(unittest.TestCase):
+    def test_its_deposit_trade_id_is_noted_for_the_in_transit_report(self):
+        world = {"free": None, "cash": 0, "px": 1800, "fates": ["executed"], "trade_id": "trade-77",
+                 "met": lambda w: w["px"] < 1500, "script": {1: {"cash": 1020}, 6: {"px": 1480}}}
+        run(world, 12)
+        self.assertEqual(world["noted"], [["deposit-sent", "--idempotency-key", "deposit:svc:0", "--trade-id",
+                                           "trade-77", "--wallet", OWN_ADDRESS, "--auto-execute"]])
+        world = {"free": None, "cash": 0, "px": 1800, "fates": ["executed"],
+                 "met": lambda w: w["px"] < 1500, "script": {1: {"cash": 1020}, 6: {"px": 1480}}}
+        run(world, 12)
+        self.assertNotIn("noted", world)
+
     def test_deposits_then_ready_then_trades_once(self):
         world = {"free": None, "cash": 0, "px": 1800, "fates": ["executed"],
                  "met": lambda w: w["px"] < 1500, "script": {1: {"cash": 1020}, 6: {"px": 1480}}}

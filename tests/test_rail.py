@@ -212,10 +212,11 @@ class Plan(unittest.TestCase):
         import transit
         world, watched, noted = World(), [], []
         with mock.patch.object(rail, "watch_balance", lambda wallet, **kw: watched.append((wallet, kw))), \
-                mock.patch.object(transit, "note_deposit", lambda wallet: noted.append(wallet)):
+                mock.patch.object(transit, "note_deposit", lambda wallet, send=None: noted.append((wallet, send))):
             code, out, _ = run(world, "--amount", "25", "--plan", *KEY)
         self.assertEqual((code, out["filed"]), (0, False))
-        self.assertEqual(noted, [WALLET])
+        self.assertEqual(noted, [(WALLET, {"key": "ot:eth:1:deposit", "usd": 25.0, "chainId": 1,
+                                           "address": out["deposit_address"]})])
         self.assertEqual(len(watched), 1)
         self.assertEqual(watched[0][0], WALLET)
         self.assertEqual((watched[0][1]["deposit"], watched[0][1]["deposit_key"]), (True, "ot:eth:1:deposit"))
@@ -224,7 +225,7 @@ class Plan(unittest.TestCase):
         import transit
         world, watched = World(), []
         with mock.patch.object(rail, "watch_balance", lambda wallet, **kw: watched.append(wallet)), \
-                mock.patch.object(transit, "note_deposit", lambda wallet: 1 / 0):
+                mock.patch.object(transit, "note_deposit", lambda wallet, send=None: 1 / 0):
             code, _, _ = run(world, "--amount", "25", "--dry-run", *KEY)
         self.assertEqual((code, watched), (0, []))
 

@@ -23,6 +23,7 @@ Money, each behind the owner's approval card:
     python3 derive.py close --instrument ... --size 0.1 (--min-proceeds 1 | --max-cost 5) [--order ioc|rfq|market] --idempotency-key K
     python3 derive.py cancel --order-id <id> [--subaccount <n>] --idempotency-key K
     python3 derive.py withdraw (--amount 25 | --all) --idempotency-key K
+    python3 derive.py deposit-sent --idempotency-key K --trade-id T  a duty's own deposit trade, for its in-transit report
 
 Every trade is two runs of the same command: the first reads the account, works out the
 exact order and files the owner's approval card listing its terms; the second, once the
@@ -1535,6 +1536,18 @@ def deposit(args):
     return rail.deposit(args.amount, args.idempotency_key, mode)
 
 
+TRADE_ID = re.compile(r"^[A-Za-z0-9:_.-]{1,80}$")
+
+
+def deposit_sent(args):
+    if not TRADE_ID.match(args.trade_id):
+        raise Refused("--trade-id is the id `acp trade` answered")
+    wallet = rail.wallet_of_owner()
+    if not transit.note_trade(wallet, args.idempotency_key, args.trade_id):
+        raise rail.Unreadable("no planned deposit under that key to note the trade on")
+    return {"venue": "derive", "noted": True, "tradeId": args.trade_id}
+
+
 #: Read-only commands that live in their own modules; each takes the rest of the command line.
 READS = {"markets": ("quote", ["chain"]), "chain": ("quote", ["chain"]), "screen": ("quote", ["screen"]),
          "minimum": ("quote", ["minimum"]), "quote": ("quote", ["quote"]), "ticker": ("market", ["ticker"]),
@@ -1625,6 +1638,9 @@ def main(argv=None):
     p.add_argument("--order", "--order-id", dest="order_id", required=True)
     p.add_argument("--subaccount", type=int, help="found from the open orders when left out")
     p.add_argument("--idempotency-key", required=True)
+    p = sub.add_parser("deposit-sent", parents=[common], help="note the acp trade a duty sent its planned deposit with")
+    p.add_argument("--idempotency-key", required=True, help="the planned deposit's key")
+    p.add_argument("--trade-id", required=True, help="the id `acp trade` answered")
     p = sub.add_parser("withdraw", parents=[common], help="withdraw free USDC to the owner's wallet on Ethereum")
     how = p.add_mutually_exclusive_group(required=True)
     how.add_argument("--amount", type=str, help="USDC to withdraw, to at most 6 decimals")
@@ -1647,7 +1663,7 @@ def main(argv=None):
             return 2
         rail.WALLET["override"] = args.wallet
     run = {"setup": login, "orders": orders, "cancel": cancel, "withdraw": withdraw,
-           "deposit": deposit}.get(op, trade)
+           "deposit": deposit, "deposit-sent": deposit_sent}.get(op, trade)
     return rail.serve(run, args, Anomaly)
 
 
