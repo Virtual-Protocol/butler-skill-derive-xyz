@@ -67,6 +67,24 @@ def _empty():
             "positions": [], "orders": []}
 
 
+def _usd(value):
+    return None if value is None else round(max(float(value), 0.0), 2)
+
+
+def account_of(view):
+    """The margin summary the app shows, from the one account read: every figure Derive's own, null when unread."""
+    usdc, worth = view.get("usdc"), view.get("worthUsd")
+    initial, maintenance = view.get("initialMarginLeftUsd"), view.get("maintenanceMarginLeftUsd")
+    need_i = None if worth is None or initial is None else worth - initial
+    need_m = None if worth is None or maintenance is None else worth - maintenance
+    usage = None
+    if need_m is not None and worth > 0:
+        usage = round(min(max(need_m / worth * 100, 0.0), 100.0), 1)
+    spend = None if usdc is None or need_m is None else max(float(usdc) - need_m, 0.0)
+    return {"cashUsd": _usd(usdc), "maintenanceMarginUsd": _usd(need_m), "initialMarginUsd": _usd(need_i),
+            "marginUsagePct": usage, "spendableUsd": _usd(spend)}
+
+
 def _title(p):
     return "%s %s %s" % ("Bought" if p["size"] > 0 else "Sold", account.js_str(abs(p["size"])), p["instrument"])
 
@@ -242,6 +260,8 @@ def close_out(address, view, now=time.time, deadline=None, moving=None):
     out = {"freeUsd": 0, "inTransitUsd": round(sum(m["usd"] for m in moves if not m.get("deliveredAt")), 2),
            "positions": [], "orders": [], "held": [], "holdUntil": None}
     out["held"].extend(moving.get("held") or [])
+    if view is not None:
+        out["account"] = account_of(view)
     unset = [i for i in moving.get("items") or [] if i.get("kind") != "deposit" and not i.get("wallet")]
     if out["inTransitUsd"] > 0 or unset:
         read_at = int(now())
@@ -331,6 +351,8 @@ def precheck(address, now=time.time):
         out["held"] = got["held"]
     if got.get("landing"):
         out["landing"] = got["landing"]
+    if got.get("account"):
+        out["account"] = got["account"]
     out["moves"] = got["moves"]
     if got.get("depositTo"):
         out["depositTo"] = got["depositTo"]

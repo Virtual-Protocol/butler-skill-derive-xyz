@@ -1454,6 +1454,39 @@ class CloseOut(unittest.TestCase):
             out = venue.close_out(WALLET, view, now=lambda: self.NOW)
         self.assertIsNone(out["holdUntil"])
 
+    def staging_view(self, **margins):
+        sub = {"subaccount_id": 7, "manager_id": 1, "subaccount_value": "99.51",
+               "collaterals": [{"asset_name": "USDC", "amount": "103.01"}],
+               "positions": [{"instrument_name": "ETH-20261225-1350-P", "amount": "-0.1", "average_price": "30",
+                              "mark_price": "20"},
+                             {"instrument_name": "ETH-20261225-1300-P", "amount": "-0.1", "average_price": "25",
+                              "mark_price": "15"}],
+               "open_orders": [], **margins}
+        return account.derive_account_of([account.derive_subaccount_view(sub, self.NOW * 1000)], {})
+
+    def test_the_entry_carries_the_margin_summary_from_the_account_read(self):
+        view = self.staging_view(initial_margin="40", maintenance_margin="70")
+        with self.patched(view, self.QUIET):
+            out = venue.close_out(WALLET, view, now=lambda: self.NOW)
+            pre = venue.precheck(WALLET, now=lambda: self.NOW)
+        self.assertEqual(out["account"], {"cashUsd": 103.01, "maintenanceMarginUsd": 29.51, "initialMarginUsd": 59.51,
+                                          "marginUsagePct": 29.7, "spendableUsd": 73.5})
+        self.assertEqual(pre["account"], out["account"])
+        got = out["account"]
+        self.assertEqual(got["cashUsd"], 103.01)
+        self.assertLessEqual(got["spendableUsd"], got["cashUsd"])
+        self.assertTrue(all(v is None or v >= 0 for v in got.values()))
+        self.assertTrue(0 <= got["marginUsagePct"] <= 100)
+
+    def test_unread_margin_leaves_those_fields_null_and_no_account_means_no_entry(self):
+        view = self.staging_view()
+        with self.patched(view, self.QUIET):
+            out = venue.close_out(WALLET, view, now=lambda: self.NOW)
+            none = venue.close_out(WALLET, None, now=lambda: self.NOW)
+        self.assertEqual(out["account"], {"cashUsd": 103.01, "maintenanceMarginUsd": None, "initialMarginUsd": None,
+                                          "marginUsagePct": None, "spendableUsd": None})
+        self.assertNotIn("account", none)
+
     def test_precheck_prints_the_numbers_close_out_does(self):
         view = self.account()
         with self.patched(view, self.WITHDRAWING):
@@ -1465,7 +1498,7 @@ class CloseOut(unittest.TestCase):
                                             for p in full["positions"]])
         self.assertTrue(all("size" in p and "fairPrice" in p for p in pre["positions"]))
         self.assertEqual(set(pre), {"venue", "readable", "reason", "freeUsd", "inTransitUsd", "positions", "orders", "steps",
-                                    "moves"})
+                                    "moves", "account"})
         self.assertEqual(pre["moves"], full["moves"])
         self.assertEqual(pre["steps"], full["steps"])
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The venue entry carries an `account` margin summary** (`close_out` and `precheck`): `cashUsd`, `maintenanceMarginUsd`, `initialMarginUsd`, `marginUsagePct` and `spendableUsd` (cash less maintenance margin, never below 0), from the account read already made; any field is null when Derive sent no figure. Everything else in the entry is unchanged.
+
 ## 0.3.0
 
 - **A venue entry no longer counts the same USDC twice.** The server adds `freeUsd` + each position's `valueUsd` + each order's `reservedUsd`; a sold put's `valueUsd` was its share of the USDC collateral pool while `freeUsd` also came out of that pool (staging: free $69.46 + puts $51.59 and $49.07 read $170 for a $101.8 deposit). Now a bought option is worth its mark x size and a sold option 0, its buy-back cost comes out of `freeUsd` (USDC less buy-backs less order reserves, never below 0, an `underwater` `held` row when the buy-backs exceed the USDC). A sold option's title is just `Sold 0.1 ETH-...-P`; its buy-back is the row's `closePrice` x negative `size`. The entry sums to Derive's subaccount value. `withdraw --all` and the withdraw step take the raw USDC left after the buy-backs, not the margin headroom.

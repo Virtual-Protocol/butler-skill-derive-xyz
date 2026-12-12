@@ -228,5 +228,10 @@ is worth if everything were closed now, Derive's own subaccount value, and no do
 - What a withdrawal gathers is the raw USDC left once the options are bought back and the orders
   cancelled; the `withdraw` step's `usd` and `withdraw --all`'s cash row use that, not `freeUsd`.
   While an option is still open, a `--cash` withdrawal takes only Derive's headroom.
+- `account` is the margin summary the app shows, from the same account read (no extra call); each field is
+  at least 0 and null when Derive did not send it: `cashUsd` (the subaccount's USDC), `maintenanceMarginUsd`
+  and `initialMarginUsd` (Derive's requirements: its subaccount value less the margin it reports left),
+  `marginUsagePct` (maintenance margin / subaccount value x 100, 0 to 100) and `spendableUsd` (`cashUsd` less
+  `maintenanceMarginUsd`, never below 0). Absent when the wallet has no Derive account. It changes no other field.
 - The portfolio's own position rows keep a sold option's signed value (negative), its "Buy back now",
   "Collateral posted" and margin lines; their total is Derive's `subaccount_value`.

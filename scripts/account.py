@@ -351,7 +351,8 @@ def derive_subaccount_view(sub, now_ms=None, pct=derive.FULL_COVER_PCT):
             "freeForNewPutsUsd": free, "assets": assets, "positions": positions,
             # Derive's own: collaterals plus positions at mark, a short negative.
             "worthUsd": price(sub.get("subaccount_value")), "reservedForOrdersUsd": reserve,
-            "openOrders": with_lines(orders, derive_parts)}
+            "openOrders": with_lines(orders, derive_parts), "initialMarginLeftUsd": headroom,
+            "maintenanceMarginLeftUsd": margin_figure(sub, "maintenance_margin")}
     if part:
         liquidating = sub.get("is_under_liquidation")
         view.update(collateralPct=pct,
@@ -385,6 +386,8 @@ def derive_account_of(views, names, pct=derive.FULL_COVER_PCT):
         "worthUsd": total(lambda a: a["worthUsd"]) if all(a["worthUsd"] is not None for a in views) else None,
         "reservedForOrdersUsd": cents(total(lambda a: a["reservedForOrdersUsd"])),
         "openOrders": [o for a in views for o in a["openOrders"]],
+        "initialMarginLeftUsd": summed(views, "initialMarginLeftUsd"),
+        "maintenanceMarginLeftUsd": summed(views, "maintenanceMarginLeftUsd"),
         "accounts": [{**a, "universe": None if a["riskUniverseId"] is None else names.get(a["riskUniverseId"])}
                      for a in views],
     }
