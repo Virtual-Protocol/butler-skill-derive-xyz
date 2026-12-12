@@ -734,7 +734,8 @@ class OwnWallet(unittest.TestCase):
         world = {"free": None, "cash": 11.5, "px": 1480, "fates": ["executed", "executed"],
                  "met": lambda w: w["tick"] in (4, 9, 12, 16), "script": {7: {"cash": 10.9}, 11: {"cash": 15}}}
         notes, _, commands = run(world, 20, ALLOCATION_USD=11, NEED_USD=9.79, TIMES=2)
-        self.assertEqual(count(notes, "Top it up by $11 and it carries on"), 1)
+        self.assertEqual(count(notes, "may refuse it. It still sends the order"), 1)
+        self.assertEqual(count(notes, "Top it up"), 0)
         self.assertEqual(count(notes, "It tries anyway"), 1)
         self.assertEqual([c.split()[7] for c in commands if c.startswith("acp trade ")], ["11.5"])
         self.assertEqual(count(notes, "done,"), 2)
@@ -761,9 +762,22 @@ class Orders(unittest.TestCase):
         world = {"free": 300, "cash": 0, "px": 1800, "met": lambda w: w["tick"] == 3, "state0": FUNDED}
         notes, statuses, commands = run(world, 5)
         self.assertEqual(kinds(commands), ["open"])
-        self.assertEqual(count(notes, "Top it up by $450"), 1)
+        self.assertEqual(count(notes, "$300 free on"), 1)
+        self.assertEqual(count(notes, "Top it up"), 0)
         self.assertEqual(count(notes, "It tries anyway"), 1)
         self.assertEqual(count(notes, "nothing traded"), 0)
+
+    def test_a_balance_that_rounds_to_nothing_reads_as_zero_dollars(self):
+        world = {"free": -0.2, "cash": 0, "px": 1800, "met": lambda w: w["tick"] == 3, "state0": FUNDED}
+        notes, _, _ = run(world, 5)
+        self.assertEqual(count(notes, "$0 free on"), 1)
+        self.assertEqual(count(notes, "$-0"), 0)
+
+    def test_a_refusal_for_funds_offers_the_top_up_as_an_option(self):
+        no = "refused:insufficient margin for this order"
+        world = {"free": 300, "cash": 0, "px": 1800, "met": lambda w: True, "state0": FUNDED, "fates": [no]}
+        notes, _, _ = run(world, 3)
+        self.assertEqual(count(notes, "If it is for funds, you can top it up by $450."), 1)
 
     def test_a_card_still_waiting_is_never_counted_as_done(self):
         world = {"free": 1000, "cash": 0, "px": 1480, "met": lambda w: True, "fates": []}
@@ -1474,6 +1488,11 @@ class OwnerClose(unittest.TestCase):
         self.assertEqual(notes[0], "ETH puts: bought back %s." % self.NAME)
         self.assertNotIn("done", world["state"])
         self.assertEqual(world["state"]["closed"], [self.NAME])
+
+    def test_the_status_says_it_is_closing_while_nobody_fills_it(self):
+        world = self.world(fates=["dropped"] * 3)
+        _, statuses, _ = run(world, 1, CLOSE_INSTRUMENT=self.NAME, CLOSE_MAX_COST=20)
+        self.assertEqual(statuses, ["closing"])
 
     def test_it_runs_while_the_duty_winds_down_and_before_the_finish(self):
         world = self.world(fates=["executed", "executed"], answers={"close": {"total_cost_usd": 19.5}})

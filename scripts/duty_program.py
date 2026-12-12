@@ -241,11 +241,11 @@ def short(free, met, seen):
     """Short of the next trade: tell the owner once per balance, and once per missed fire."""
     gap = math.ceil(NEED - free)
     # Its wallet moves nothing to the venue under the minimum deposit.
-    ask = max(gap, LIMITS["min_deposit"])
     if S.get("low_at") != round(free):
         S["low_at"] = round(free)
-        bevo.notify(f"{NAME}: ${free:,.0f} free on {WHERE}; its next trade needs ${NEED:,.0f}. "
-                    f"Top it up by ${ask:,} and it carries on.", push=f"{NAME} is ${gap:,} short")
+        bevo.notify(f"{NAME}: ${max(round(free), 0):,} free on {WHERE}; its next trade needs ${NEED:,.0f}, so "
+                    f"{WHERE} may refuse it. It still sends the order and {WHERE} decides.",
+                    push=f"{NAME} may be short")
     if met and not S.get("missed"):
         S["missed"] = True
         bevo.notify(f"{NAME}: {seen}; it looks ${gap:,} short on {WHERE}, so the trade may be refused. "
@@ -419,7 +419,7 @@ def owner_close():
     args = ["close", "--instrument", name, "--size", "%g" % abs(float(row["size"])), "--max-cost", "%g" % ceiling]
     fate, answer = trade(bevo.key("close", name, tries), *args)
     if fate in ("waiting", "unread"):
-        bevo.status("placed", order=f"buying back {name}", venue=WHERE)
+        bevo.status("closing", order=name, venue=WHERE)
         return True
     if fate == "refused":
         S["close_tries"], S["close_retry"] = tries + 1, time.time() + 1800
@@ -432,6 +432,7 @@ def owner_close():
                 text = (f"{NAME}: buying back {name} was refused ({answer}). It stays open, and I try again "
                         f"every 30 minutes.")
             bevo.notify(text, push=f"{NAME}: not bought back yet")
+        bevo.status("closing", order=name, venue=WHERE)
         return True
     S["closed"] = S.get("closed", []) + [name]
     for k in ("close_tries", "close_retry"):
@@ -443,6 +444,7 @@ def owner_close():
         text = (f"{NAME}: buying back {name} may have gone through; your options account on {WHERE} says "
                 f"for sure. It is not sent again.")
     bevo.notify(text, push=f"{NAME}: bought back")
+    bevo.status("closing", order=name, venue=WHERE)
     return True
 
 
@@ -465,9 +467,13 @@ def follow_up():
             say("missed", f"{NAME}: {line} did not fill at its bound; nothing traded. It "
                 f"keeps trying while its trigger holds.", f"{NAME}: not filled")
         else:
-            say("refused", f"{NAME}: {line} was refused ({answer}). Nothing traded. It "
-                f"tries again every five minutes; stop it if this cannot clear.",
-                f"{NAME}: refused")
+            text = (f"{NAME}: {line} was refused ({answer}). Nothing traded. It "
+                    f"tries again every five minutes; stop it if this cannot clear.")
+            if any(w in str(answer).lower() for w in ("margin", "fund", "collateral", "insufficient", "balance")):
+                free = float(ACCOUNT.get("freeForNewPutsUsd") or 0)
+                ask = max(math.ceil(NEED - free), LIMITS["min_deposit"])
+                text += f" If it is for funds, you can top it up by ${ask:,}."
+            say("refused", text, f"{NAME}: refused")
         return False
     S.pop("said", None)
     S.pop("hold", None)

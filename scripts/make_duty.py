@@ -72,7 +72,7 @@ STATUS = {
     "setting_up": "Setting up: ${free} of ${allocation} on {venue}",
     "unfunded": "Waiting for its funding card",
     "watching": "{seen} · ${free} free on {venue}",
-    "short": "${gap} short on {venue} · top it up to trade",
+    "short": "Looks ${gap} short on {venue} · it still tries, {venue} decides",
     "placed": "Placed: {order} · waiting on {venue}",
     "retrying": "{seen} · not placed yet, trying again",
     "unreadable": "Couldn't read the options account · retrying",
@@ -81,6 +81,7 @@ STATUS = {
     "holding": "{count} · {put} · {pnl}",
     "on_hold": "On hold: {why} · retry {retry}",
     "margin_low": "Under {venue}'s margin · top up ${gap} or buy back",
+    "closing": "Buying back {order} · waiting on {venue}",
     "closed_out": "Closed out by {venue} · finishing",
 }
 

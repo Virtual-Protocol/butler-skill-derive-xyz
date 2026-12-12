@@ -196,6 +196,16 @@ def trigger():
 (`--min-premium` and `--max-collateral` on a sale, `--max-cost` on a buy), or whose
 `trigger()` answers anything but `(True or False, "a line")`.
 
+## Never refuse its own order
+
+A duty you write (a custom rule, or any code that copies this program) never refuses or skips
+its own order, buyback included, because of its own cash or margin estimate (`freeForNewPutsUsd`,
+a collateral reserve, "only $N is free"). No `if cost > free: return`. It may warn, once, then
+always sends the order and lets Derive accept or refuse it; a refusal is told and tried again.
+A buyback is never blocked. Its own figure can be stale or too strict: Derive's margin is the
+only one that counts. Once it is finishing or buying back, its status says so, not the last
+"puts open" line.
+
 ## What the program does
 
 The same for every duty, and why none of it is yours to write:
@@ -492,5 +502,5 @@ $1,500. Two things first:
    $1,500 needs about $750.
 And for the put itself: which strike, what size, and once or each time it drops?"
 
-Short: "Your ETH put duty has $400 free on Derive; its next put needs $750. Want to top
-it up by $350?"
+Short: "Your ETH put duty has $400 free on Derive; its next put needs $750, so Derive may
+refuse it. It still tries. If Derive refuses for funds, want to top it up by $350?"
