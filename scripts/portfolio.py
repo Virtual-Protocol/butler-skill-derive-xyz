@@ -177,13 +177,6 @@ def _position(p, sub_id, posted=None):
     if sold:
         details.append(("Premium received", _with(_money(p["costUsd"]), per(p["entryPricePerUnitUsd"]))))
         details.append(("Buy back now", _with(_money(p["valueUsd"]), per(p["markPerUnitUsd"]))))
-        full = float(p["strike"]) * units
-        if kind == "put" and posted is not None and full > 0:
-            details.append(("Collateral posted", "%s (%d%% of %s)" % (
-                _money(posted), round(posted / full * 100), account.dollars(full))))
-        elif kind == "put":
-            details.append(("Full collateral needed", "%s (%s × %s)" % (
-                _money(full), account.dollars(p["strike"]), account.js_str(units))))
     else:
         details.append(("Paid", _with(_money(p["costUsd"]), per(p["entryPricePerUnitUsd"]))))
         details.append(("Worth now", _with(_money(p["valueUsd"]), per(p["markPerUnitUsd"]))))
