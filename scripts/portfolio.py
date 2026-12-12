@@ -184,7 +184,7 @@ def summary_of(view):
     if need is not None and worth > 0:
         usage = round(min(max(need / worth * 100, 0.0), 100.0), 1)
     spend = None if usdc is None or need is None else max(float(usdc) - need, 0.0)
-    return [_line("cash", "Cash", "usd", _cents(usdc)),
+    return [_line("cash", "Cash", "usd", None if usdc is None else round(float(usdc), 2)),
             _line("maintenance_margin", "Maintenance margin", "usd", _cents(need)),
             _line("margin_used", "Margin used", "pct", usage),
             _line("available", "Available", "usd", _cents(spend))]

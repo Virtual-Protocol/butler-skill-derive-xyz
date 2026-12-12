@@ -1485,6 +1485,20 @@ class CloseOut(unittest.TestCase):
         positions = sum(p["valueUsd"] for p in out["positions"])
         self.assertAlmostEqual(got["cash"]["value"] + positions, out["valueUsd"], places=2)
 
+    def test_negative_usdc_keeps_the_summary_adding_up(self):
+        sub = {"subaccount_id": 7, "manager_id": 1, "subaccount_value": "17.5",
+               "collaterals": [{"asset_name": "USDC", "amount": "-12.5"}],
+               "positions": [{"instrument_name": "ETH-20261225-1350-C", "amount": "1", "average_price": "25",
+                              "mark_price": "30"}],
+               "open_orders": [], "initial_margin": "5", "maintenance_margin": "8"}
+        view = account.derive_account_of([account.derive_subaccount_view(sub, self.NOW * 1000)], {})
+        out = portfolio.to_portfolio(WALLET, view)
+        got = {line["key"]: line["value"] for line in out["summary"]}
+        self.assertEqual(got["cash"], -12.5)
+        self.assertGreaterEqual(got["available"], 0)
+        positions = sum(p["valueUsd"] for p in out["positions"])
+        self.assertLessEqual(abs(got["cash"] + positions - out["valueUsd"]), 0.05)
+
     def test_unread_margin_leaves_the_summary_values_null_and_no_account_means_no_summary(self):
         out = portfolio.to_portfolio(WALLET, self.staging_view())
         got = {line["key"]: line["value"] for line in out["summary"]}
