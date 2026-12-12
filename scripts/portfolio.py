@@ -165,6 +165,40 @@ def posted_of(sub):
     return {p["instrument"]: int(cash * float(p["strike"]) * -p["size"] / full * 100) / 100 for p in puts}
 
 
+def _line(key, label, kind, value, show="card", unit=None):
+    line = {"key": key, "label": label, "kind": kind, "value": value, "show": show}
+    if unit:
+        line["unit"] = unit
+    return line
+
+
+def _cents(value):
+    return None if value is None else round(max(float(value), 0.0), 2)
+
+
+def summary_of(view):
+    usdc, worth = view.get("usdc"), view.get("worthUsd")
+    initial, maintenance = view.get("initialMarginLeftUsd"), view.get("maintenanceMarginLeftUsd")
+    need = None if worth is None or maintenance is None else worth - maintenance
+    usage = None
+    if need is not None and worth > 0:
+        usage = round(min(max(need / worth * 100, 0.0), 100.0), 1)
+    spend = None if usdc is None or need is None else max(float(usdc) - need, 0.0)
+    return [_line("cash", "Cash", "usd", _cents(usdc)),
+            _line("maintenance_margin", "Maintenance margin", "usd", _cents(need)),
+            _line("margin_used", "Margin used", "pct", usage),
+            _line("available", "Available", "usd", _cents(spend))]
+
+
+def _lines(p, sold):
+    expires = _line("expires", "Expires", "time", datetime.datetime.fromtimestamp(
+        p["expirySec"], datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    if sold:
+        return [_line("buyback_now", "Buy back now", "usd", _cents(p["valueUsd"])),
+                _line("premium_received", "Premium received", "usd", _cents(p["costUsd"])), expires]
+    return [_line("paid", "Paid", "usd", _cents(p["costUsd"])), expires]
+
+
 def _position(p, sub_id, posted=None):
     held = p["size"]
     units = abs(held)
@@ -185,7 +219,7 @@ def _position(p, sub_id, posted=None):
             "side": "sold" if sold else "bought", "size": units, "unit": unit[:20],
             "entryPrice": None, "markPrice": None,
             "valueUsd": None if p["valueUsd"] is None else (p["valueUsd"] if held > 0 else -p["valueUsd"]),
-            "pnlUsd": _num(p["pnlUsd"]),
+            "pnlUsd": _num(p["pnlUsd"]), "lines": _lines(p, sold),
             "details": [{"label": k, "value": str(v)[:120]} for k, v in details if v not in (None, "")]}
 
 
@@ -215,9 +249,12 @@ def to_portfolio(wallet, view, as_of=None):
     worth = view.get("worthUsd")
     if worth is None:
         worth = (view.get("usdc") or 0) + sum(p["valueUsd"] or 0 for p in positions)
-    return {"wallet": wallet, "asOf": as_of or _iso(time.time() * 1000), "currency": "USD",
-            "valueUsd": max(round(float(worth), 2), 0.0), "availableUsd": None,
-            "positions": positions[:LIMIT], "orders": orders[:LIMIT]}
+    out = {"wallet": wallet, "asOf": as_of or _iso(time.time() * 1000), "currency": "USD",
+           "valueUsd": max(round(float(worth), 2), 0.0), "availableUsd": None,
+           "positions": positions[:LIMIT], "orders": orders[:LIMIT]}
+    if view.get("exists", bool(subs)):
+        out["summary"] = summary_of(view)
+    return out
 
 
 def shown(value):

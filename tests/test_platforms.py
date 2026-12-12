@@ -1464,28 +1464,51 @@ class CloseOut(unittest.TestCase):
                "open_orders": [], **margins}
         return account.derive_account_of([account.derive_subaccount_view(sub, self.NOW * 1000)], {})
 
-    def test_the_entry_carries_the_margin_summary_from_the_account_read(self):
+    def test_the_entry_no_longer_carries_an_account_block(self):
         view = self.staging_view(initial_margin="40", maintenance_margin="70")
         with self.patched(view, self.QUIET):
             out = venue.close_out(WALLET, view, now=lambda: self.NOW)
             pre = venue.precheck(WALLET, now=lambda: self.NOW)
-        self.assertEqual(out["account"], {"cashUsd": 103.01, "maintenanceMarginUsd": 29.51, "initialMarginUsd": 59.51,
-                                          "marginUsagePct": 29.7, "spendableUsd": 73.5})
-        self.assertEqual(pre["account"], out["account"])
-        got = out["account"]
-        self.assertEqual(got["cashUsd"], 103.01)
-        self.assertLessEqual(got["spendableUsd"], got["cashUsd"])
-        self.assertTrue(all(v is None or v >= 0 for v in got.values()))
-        self.assertTrue(0 <= got["marginUsagePct"] <= 100)
+        self.assertNotIn("account", out)
+        self.assertNotIn("account", pre)
 
-    def test_unread_margin_leaves_those_fields_null_and_no_account_means_no_entry(self):
-        view = self.staging_view()
-        with self.patched(view, self.QUIET):
-            out = venue.close_out(WALLET, view, now=lambda: self.NOW)
-            none = venue.close_out(WALLET, None, now=lambda: self.NOW)
-        self.assertEqual(out["account"], {"cashUsd": 103.01, "maintenanceMarginUsd": None, "initialMarginUsd": None,
-                                          "marginUsagePct": None, "spendableUsd": None})
-        self.assertNotIn("account", none)
+    def test_the_portfolio_summary_is_the_margin_lines_from_the_account_read(self):
+        view = self.staging_view(initial_margin="40", maintenance_margin="70")
+        out = portfolio.to_portfolio(WALLET, view)
+        got = {line["key"]: line for line in out["summary"]}
+        self.assertEqual(list(got), ["cash", "maintenance_margin", "margin_used", "available"])
+        self.assertEqual([(l["kind"], l["show"]) for l in out["summary"]],
+                         [("usd", "card"), ("usd", "card"), ("pct", "card"), ("usd", "card")])
+        self.assertEqual({k: l["value"] for k, l in got.items()},
+                         {"cash": 103.01, "maintenance_margin": 29.51, "margin_used": 29.7, "available": 73.5})
+        self.assertEqual(out["valueUsd"], 99.51)
+        positions = sum(p["valueUsd"] for p in out["positions"])
+        self.assertAlmostEqual(got["cash"]["value"] + positions, out["valueUsd"], places=2)
+
+    def test_unread_margin_leaves_the_summary_values_null_and_no_account_means_no_summary(self):
+        out = portfolio.to_portfolio(WALLET, self.staging_view())
+        got = {line["key"]: line["value"] for line in out["summary"]}
+        self.assertEqual(got, {"cash": 103.01, "maintenance_margin": None, "margin_used": None, "available": None})
+        none = portfolio.to_portfolio(WALLET, {"exists": False, "accounts": [], "positions": [], "openOrders": []})
+        self.assertNotIn("summary", none)
+
+    def test_position_lines_carry_the_figures_and_never_a_collateral_line(self):
+        view = self.staging_view(initial_margin="40", maintenance_margin="70")
+        sold = portfolio.to_portfolio(WALLET, view)["positions"][0]
+        self.assertEqual([(l["key"], l["kind"], l["show"]) for l in sold["lines"]],
+                         [("buyback_now", "usd", "card"), ("premium_received", "usd", "card"),
+                          ("expires", "time", "card")])
+        self.assertEqual(sold["lines"][0]["value"], 2.0)
+        self.assertEqual(sold["lines"][1]["value"], 3.0)
+        self.assertEqual(sold["lines"][2]["value"], "2026-12-25T08:00:00Z")
+        self.assertTrue(sold["details"])
+        for line in sold["lines"]:
+            self.assertNotIn("ollateral", line["label"] + line["key"])
+        row = {"instrument_name": "ETH-20261225-1350-C", "amount": "0.1", "average_price": "30", "mark_price": "20"}
+        p = account.describe_position(row, account.derive_parts("ETH-20261225-1350-C"))
+        bought = portfolio._position(p, 7)
+        self.assertEqual([l["key"] for l in bought["lines"]], ["paid", "expires"])
+        self.assertEqual(bought["lines"][0]["value"], 3.0)
 
     def test_precheck_prints_the_numbers_close_out_does(self):
         view = self.account()
@@ -1498,7 +1521,7 @@ class CloseOut(unittest.TestCase):
                                             for p in full["positions"]])
         self.assertTrue(all("size" in p and "fairPrice" in p for p in pre["positions"]))
         self.assertEqual(set(pre), {"venue", "readable", "reason", "freeUsd", "inTransitUsd", "positions", "orders", "steps",
-                                    "moves", "account"})
+                                    "moves"})
         self.assertEqual(pre["moves"], full["moves"])
         self.assertEqual(pre["steps"], full["steps"])
 

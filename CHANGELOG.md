@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- **The venue entry carries an `account` margin summary** (`close_out` and `precheck`): `cashUsd`, `maintenanceMarginUsd`, `initialMarginUsd`, `marginUsagePct` and `spendableUsd` (cash less maintenance margin, never below 0), from the account read already made; any field is null when Derive sent no figure. Everything else in the entry is unchanged.
+- **The Platforms portfolio carries display lines.** `data.summary` is `cash`, `maintenance_margin`, `margin_used` (percentage points) and `available` (cash less maintenance margin, never below 0), all shown on the card and null when Derive sent no margin figure; with the positions they add up to `valueUsd`. Each position has `lines`: a sold option `buyback_now`, `premium_received`, `expires` (ISO 8601); a bought one `paid`, `expires`. No collateral line. `details` stays for one release.
+- **The venue entry no longer carries an `account` block** (it was added and withdrawn within this release): `close_out` and `precheck` money figures are unchanged, and `scripts/account.py` keeps its margin fields.
 
 ## 0.3.0
 
