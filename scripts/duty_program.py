@@ -248,9 +248,10 @@ def short(free, met, seen):
                     f"Top it up by ${ask:,} and it carries on.", push=f"{NAME} is ${gap:,} short")
     if met and not S.get("missed"):
         S["missed"] = True
-        bevo.notify(f"{NAME}: {seen}, but it is ${gap:,} short on {WHERE}, so nothing traded. "
-                    f"Top it up and it trades the next time.", push=f"{NAME} fired, short ${gap:,}")
-    bevo.status("short", gap=gap, venue=WHERE)
+        bevo.notify(f"{NAME}: {seen}; it looks ${gap:,} short on {WHERE}, so the trade may be refused. "
+                    f"It tries anyway: {WHERE} decides.", push=f"{NAME} may be ${gap:,} short")
+    if not met:
+        bevo.status("short", gap=gap, venue=WHERE)
 
 
 def missed(why):
@@ -762,7 +763,8 @@ for tick in bevo.ticks():
     locked = float(ACCOUNT.get("lockedForPutsUsd") or 0)
     if free < NEED and (met or free + locked < NEED):
         short(free, met, seen)
-        continue
+        if not met:
+            continue
     S.pop("low_at", None)
     S.pop("missed", None)
     if not met:

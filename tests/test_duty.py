@@ -729,14 +729,14 @@ class OwnWallet(unittest.TestCase):
         _, _, commands = run(world, 8)
         self.assertEqual(kinds(commands), ["deposit", "open"])
 
-    def test_short_is_said_once_and_asks_at_least_the_minimum_deposit(self):
+    def test_short_is_said_once_asks_at_least_the_minimum_deposit_and_still_tries(self):
         # It deposits all of its cash, to the cent, and nothing under Derive's $11 minimum.
         world = {"free": None, "cash": 11.5, "px": 1480, "fates": ["executed", "executed"],
                  "met": lambda w: w["tick"] in (4, 9, 12, 16), "script": {7: {"cash": 10.9}, 11: {"cash": 15}}}
         notes, _, commands = run(world, 20, ALLOCATION_USD=11, NEED_USD=9.79, TIMES=2)
         self.assertEqual(count(notes, "Top it up by $11 and it carries on"), 1)
-        self.assertEqual(count(notes, "so nothing traded. Top it up"), 1)
-        self.assertEqual([c.split()[7] for c in commands if c.startswith("acp trade ")], ["11.5", "15"])
+        self.assertEqual(count(notes, "It tries anyway"), 1)
+        self.assertEqual([c.split()[7] for c in commands if c.startswith("acp trade ")], ["11.5"])
         self.assertEqual(count(notes, "done,"), 2)
 
     def test_its_trading_key_is_set_up_hands_free_when_its_account_first_needs_one(self):
@@ -757,13 +757,13 @@ class OwnWallet(unittest.TestCase):
 
 
 class Orders(unittest.TestCase):
-    def test_warns_once_when_short_and_its_wallet_is_empty(self):
+    def test_short_warns_once_then_tries_and_derive_decides(self):
         world = {"free": 300, "cash": 0, "px": 1800, "met": lambda w: w["tick"] == 3, "state0": FUNDED}
         notes, statuses, commands = run(world, 5)
-        self.assertEqual(commands, [])
+        self.assertEqual(kinds(commands), ["open"])
         self.assertEqual(count(notes, "Top it up by $450"), 1)
-        self.assertEqual(count(notes, "so nothing traded"), 1)
-        self.assertEqual(statuses[-1], "short")
+        self.assertEqual(count(notes, "It tries anyway"), 1)
+        self.assertEqual(count(notes, "nothing traded"), 0)
 
     def test_a_card_still_waiting_is_never_counted_as_done(self):
         world = {"free": 1000, "cash": 0, "px": 1480, "met": lambda w: True, "fates": []}
