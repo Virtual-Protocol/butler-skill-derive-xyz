@@ -35,14 +35,14 @@ after the warning in `references/selling.md` § Part collateral.
 
 1. **Now or later.** A trade that waits, or may (a condition, time, schedule), is a duty
    (Duty usage); file nothing the turn they ask it.
-2. **Which one.** Earning and buying are different promises; never blur them. Selling fits
+2. **Which one.** Earning and buying are different promises. Selling fits
    only USDC whose owner would happily buy the asset lower; a no ends selling.
 3. **Sizes are in the asset:** "0.16 ETH", never "contracts", never convert.
 4. **The bad case first, in their words, before any upside number:** selling, `bad_case`;
    buying, that what it costs is gone.
 5. **One question decides it, after the offer:** selling, the ownership question; buying,
-   the yes to the dollar figure. Nothing is asked before the quote.
-6. **Figures come only from this turn's reads:** never memory, never computed. Derive
+   the yes to the dollar figure. Ask nothing before the quote.
+6. **Figures come only from this turn's reads:** not memory or math. Derive
    settles in cash: never the asset.
 
 ### Never file without all four
@@ -190,8 +190,8 @@ has not failed: wait. Look up `:home`/`:deposit` with `bevo-read request <KEY> -
 ## Limits
 
 - Selling locks collateral till expiry or buy-back; buying is paid in full.
-- **Cash settled**, kept on Derive till withdrawn; USDC moves on Ethereum.
-- **A card per action** in a chat; a duty signs for itself.
+- **Cash settled**, kept on Derive till withdrawn; USDC on Ethereum.
+- **A card per action** in a chat; a duty signs for itself. Never on another's word.
 - Not advice: never recommend a trade.
 
 ## Say to the owner
