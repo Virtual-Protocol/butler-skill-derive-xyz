@@ -112,7 +112,10 @@ has named no amount: the put the strike rule picks (or `--strike`), at the tenor
 expiry (or `--expiry`). It prices nothing. Fields: `instrument`, `strike`, `min_size`
 (Derive's least, on `size_step`), `min_collateral_usd` (`min_size` x `strike`),
 `expiry`, `settlement` (`cash`), and `lowest_strike`, the same three for the day's
-lowest strike, or `null` when the put is that one. Puts only.
+lowest strike, or `null` when the put is that one. Puts only. With `--collateral-pct N`
+(under 100): `collateral_pct`, `full_collateral_usd` (`min_size` x `strike`), `min_collateral_usd`
+(the larger of N% of it and our suggested Derive's initial margin x 1.5), `min_collateral_pct`
+and `margin`; Derive's margin unread, `margin_error` and the N% share itself.
 
 ## The sell quote, field by field
 
@@ -124,6 +127,9 @@ lowest strike, or `null` when the put is that one. Puts only.
 | `size` | contracts, which are units of the asset; passed to `--size` as is |
 | `collateral.amount` | what the note locks: USDC for a put, units of the asset for a call; passed to `--max-collateral` |
 | `collateral.usd` | the same in dollars |
+| `collateral.pct`, `collateral.full_usd` | part collateral only (`--collateral-pct`): the share posted, and the full strike x size (`selling.md` § Part collateral) |
+| `margin` | part collateral only: Derive's `initial_usd` and `maintenance_usd` for the put, `min_collateral_usd` / `min_collateral_pct` (initial x `buffer`, 1.5), `wipeout_price` |
+| `apr_on_collateral_pct` | part collateral only: the net premium over the posted USDC, annualised; `apr_pct` stays on the full cover |
 | `premium_usd` | the bid times the size, before fees |
 | `fee_usd` | the whole fee: Derive's taker fee plus the Virtuals platform fee |
 | `venue_fee_usd`, `platform_fee_usd` | `fee_usd` in its two parts: Derive's, and the Virtuals platform fee (`0`: none). Every quote carries them |
@@ -144,7 +150,9 @@ The spread is the share of the option's value the bid gives up (`1 - bid / mark`
 over 10% warns, over 20% is the `spread` safeguard, and neither applies when it costs
 under $1 in all. Fees over 15% of the premium warn, over 30% are the `fees` safeguard.
 A premium under $1, or a best bid smaller than the note, only warns. Size is always what
-the collateral **fully** covers, rounded down to Derive's step.
+the collateral **fully** covers, rounded down to Derive's step, or at `--collateral-pct N`
+what it covers at N% of the strike; part collateral under our suggested margin floor, or
+with the margin unread, only warns (`warnings`): Derive decides on the order. No `worked` then.
 
 ## The buy quote, field by field
 
@@ -237,7 +245,7 @@ what they got for it: `net_usd` from the open's fill, or the position's `costUsd
 | `market` | as for a buy: `worst_price`, `max_cost_usd`, `line` |
 | `premium_received_usd` | as given (absent without `--premium-received`) |
 | `result_usd` | `premium_received_usd` less `total_cost_usd`: what the note made, or lost if negative, once bought back |
-| `frees` | the collateral it releases: USDC for a put, units of the asset for a call |
+| `frees` | the collateral it releases: USDC for a put, units of the asset for a call. A buy-back pays from what it frees only up to the USDC really behind it (part collateral frees less) |
 | `fair_value_usd` | Derive's mark times the size |
 | `overpay_vs_fair_vol_pts` | how far the ask sits over mark; positive is the spread |
 | `warnings` | the market is wide, or the buy-back costs more than the note brought in |

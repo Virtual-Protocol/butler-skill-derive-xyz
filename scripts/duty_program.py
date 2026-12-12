@@ -37,11 +37,13 @@ STOP = P.get("STOP") is True or str(P.get("STOP")).strip().lower() == "true"  # 
 WITHDRAW = bool(P.get("WITHDRAW_ON_FINISH"))  # at the end, everything back to the AI Wallet
 OWN_REPORT = P.get("REPORTS_OWN_POSITIONS") is True
 LABEL = str(P.get("WALLET_LABEL") or "")
+PCT = float(P.get("COLLATERAL_PCT") or 100)  # its puts' USDC as a share of strike x size: under 100, part collateral
 HOME_WAIT = 24 * 3600  # how long a venue withdrawal may take to reach its wallet
 WHERE = "Derive"
 LIMITS = {
     "runs": 4,  # runs of one command while its card is signed hands-free
     "min_deposit": 11,  # Derive's minimum deposit (derive.py deposit refuses less)
+    "margin_buffer": 1.5,  # part collateral keeps this many times Derive's initial margin (quote.py MARGIN_BUFFER)
 }
 S = bevo.state
 
@@ -134,7 +136,7 @@ def read_account():
     global ACCOUNT
     if "account" in READ:
         return READ["account"]
-    args = own(["account", "--full"])
+    args = own(["account", "--full", *(["--collateral-pct", "%g" % PCT] if PCT < 100 else [])])
     if args is None:
         return None
     _, body, why = script(DERIVE_PY, *args, timeout=120)
@@ -216,6 +218,10 @@ def move_in(free):
     sent = bevo.run(argv + ["--slippage", plan["slippage"], "--idempotency-key", key, "--json"], timeout=170)
     S["deposits"], S["deposit_at"], S["free_before"] = n + 1, time.time(), free
     S["deposited"] = S.get("deposited", 0) + amount  # what a loss is counted from
+    sent_id = (sent.data or {}).get("tradeId") if sent.exit_code == 0 and isinstance(sent.data, dict) else None
+    noted = own(["deposit-sent", "--idempotency-key", key, "--trade-id", str(sent_id)]) if sent_id else None
+    if noted:
+        script(DERIVE_PY, *noted, timeout=60)
     bevo.status("moving", amount=amount, venue=WHERE)
     if sent.exit_code == 0 and not ACCOUNT.get("exists"):
         key_on_landing()
@@ -242,9 +248,10 @@ def short(free, met, seen):
                     f"Top it up by ${ask:,} and it carries on.", push=f"{NAME} is ${gap:,} short")
     if met and not S.get("missed"):
         S["missed"] = True
-        bevo.notify(f"{NAME}: {seen}, but it is ${gap:,} short on {WHERE}, so nothing traded. "
-                    f"Top it up and it trades the next time.", push=f"{NAME} fired, short ${gap:,}")
-    bevo.status("short", gap=gap, venue=WHERE)
+        bevo.notify(f"{NAME}: {seen}; it looks ${gap:,} short on {WHERE}, so the trade may be refused. "
+                    f"It tries anyway: {WHERE} decides.", push=f"{NAME} may be ${gap:,} short")
+    if not met:
+        bevo.status("short", gap=gap, venue=WHERE)
 
 
 def missed(why):
@@ -270,6 +277,111 @@ def observe_notes():
             bevo.notify(text, push=push)
         except Exception as exc:
             bevo.log(f"an observe() note was not sent: {exc}")
+
+
+def liquidated(names):
+    """Of `names` (sold puts gone or shrunk before expiry), those Derive's own record says it liquidated:
+    a set, or None when that record is unread. An auction naming no option counts for every name."""
+    seen = S.get("short_seen") or {}
+    since = min((seen.get(n, time.time() - 30 * 86400) for n in names), default=time.time()) - 3600
+    args = own(["account", "--liquidations-since", "%d" % since])
+    if args is None:
+        return None
+    code, body, why = script(DERIVE_PY, *args, timeout=120)
+    rows = body.get("liquidations")
+    if code != 0 or not isinstance(rows, list):
+        bevo.log(f"{WHERE}'s liquidation record is unread: {why or 'no answer'}")
+        return None
+    found = set()
+    for row in rows:
+        taken = row.get("instruments") if isinstance(row, dict) else None
+        found.update(names if taken is None else [n for n in names if n in taken])
+    return found
+
+
+def closed_out(what, evidence):
+    S["closed_out"] = True
+    S["finishing"] = f"{WHERE} closed out its put"
+    bevo.notify(f"{NAME}: {WHERE} closed out {what} on margin before it expired ({evidence}): the loss came "
+                f"out of what it held there. It makes no new trades and sends what is left back to your AI "
+                f"Wallet.", push=f"{NAME}: closed out by {WHERE}")
+    bevo.status("closed_out", venue=WHERE)
+    return "closed"
+
+
+def margin_watch():
+    """Part collateral only, each run while a put it sold is open: Derive's margin read with the account.
+    Under Derive's initial margin, one note per episode to top it up (a card from the AI Wallet) or buy it
+    back. A close-out is only ever Derive's own word: its account under liquidation, or Derive's liquidation
+    record naming a sold put that is gone or shrunk before expiry; then one note and it finishes. A put gone
+    any other way (bought back from chat or by anyone signing for its wallet) is booked as closed by the
+    owner and it keeps running; Derive's record unread, one note, no new trade, and it asks again next run.
+    Its margin unread with a put open, one note and no new trade. It never moves money but its own
+    wallet's. "hold", "closed" or None."""
+    if PCT >= 100:
+        return None
+    positions = held()
+    if positions is None:
+        return None
+    shorts = {str(r.get("instrument")): [abs(float(r.get("size") or 0)), float(r.get("expirySec") or 0)]
+              for r in positions if float(r.get("size") or 0) < 0}
+    before, S["shorts"] = S.get("shorts") or {}, shorts
+    seen = S.setdefault("short_seen", {})
+    for name in shorts:
+        seen.setdefault(name, time.time())
+    own_closes = S.get("closed", []) + S.get("closed_by_owner", []) + S.get("closed_out_names", [])
+    gone = [name for name, (size, expiry) in before.items()
+            if name not in own_closes and time.time() < expiry
+            and (name not in shorts or shorts[name][0] < size - 1e-9)]
+    gone += [n for n in S.get("gone_pending", []) if n not in gone and n not in own_closes]
+    if S.get("closed_out"):
+        return "closed"
+    if ACCOUNT.get("underLiquidation") is True:
+        S["closed_out_names"] = S.get("closed_out_names", []) + gone
+        S.pop("gone_pending", None)
+        return closed_out(gone[0] if gone else "its put", f"{WHERE} reports its account under liquidation")
+    if gone:
+        taken = liquidated(gone)
+        if taken is None:
+            S["gone_pending"] = gone
+            say("closeout_unread", f"{NAME}: {gone[0]} is no longer open, and {WHERE}'s liquidation record could "
+                f"not be read to say whether {WHERE} closed it out or it was bought back. It makes no new trade "
+                f"until it can tell, and does not finish on a guess.", f"{NAME}: checking a closed put")
+            return "hold"
+        S.pop("gone_pending", None)
+        S["said"] = [k for k in S.get("said", []) if k != "closeout_unread"]
+        mine = [n for n in gone if n not in taken]
+        if mine:
+            S["closed_by_owner"] = S.get("closed_by_owner", []) + mine
+            bevo.notify(f"{NAME}: {', '.join(mine)} was bought back outside this duty (from chat or by another "
+                        f"order signed for its wallet), not closed out by {WHERE}. It keeps running.",
+                        push=f"{NAME}: put bought back outside the duty")
+        if taken:
+            hit = [n for n in gone if n in taken]
+            S["closed_out_names"] = S.get("closed_out_names", []) + hit
+            return closed_out(hit[0], f"{WHERE}'s liquidation record names it")
+    if not shorts:
+        S.pop("margin_low", None)
+        return None
+    headroom = ACCOUNT.get("marginHeadroomUsd")
+    if headroom is None:
+        say("margin_unread", f"{NAME}: {WHERE} did not give its margin, and its put is posted under full "
+            f"cover, so it makes no new trade until it can read it.", f"{NAME}: margin unread")
+        return "hold"
+    headroom = float(headroom)
+    if headroom >= 0:
+        S.pop("margin_low", None)
+        return None
+    usdc = float(ACCOUNT.get("usdc") or 0)
+    need = usdc - headroom  # Derive's initial margin: what it holds less its headroom
+    gap = max(math.ceil(need * LIMITS["margin_buffer"] - usdc), LIMITS["min_deposit"])
+    if not S.get("margin_low"):
+        S["margin_low"] = True
+        bevo.notify(f"{NAME}: its put on {WHERE} is under {WHERE}'s margin, so {WHERE} may close it out at a "
+                    f"loss. Top it up by ${gap:,} (a card from your AI Wallet), or ask me to buy it back.",
+                    push=f"{NAME}: margin low on {WHERE}")
+    bevo.status("margin_low", gap=gap, venue=WHERE)
+    return "hold"
 
 
 def clock(epoch):
@@ -359,6 +471,8 @@ def follow_up():
         return False
     S.pop("said", None)
     S.pop("hold", None)
+    if sent[:1] == ["close"] and "--instrument" in sent:  # its own close, never read as a close-out
+        S["closed"] = S.get("closed", []) + [sent[sent.index("--instrument") + 1]]
     S["done"], S["traded_at"] = S.get("done", 0) + 1, time.time()  # a rule reads traded_at
     if fate == "done":
         count = f"{WORDS['unit']} {S['done']} of {ROLLS}" if ROLLS else f"Trade {S['done']} of {TIMES}"
@@ -597,6 +711,7 @@ def finish(reason):
 
 for tick in bevo.ticks():
     READ.clear()
+    watch = margin_watch()
     observe_notes()
     if follow_up():
         continue
@@ -606,6 +721,10 @@ for tick in bevo.ticks():
     if reason:
         S["finishing"] = reason
         finish(reason)
+        continue
+    if watch == "hold":
+        if not S.get("margin_low"):
+            bevo.status("unreadable")
         continue
     free = free_on_venue()
     if free is None:
@@ -644,7 +763,8 @@ for tick in bevo.ticks():
     locked = float(ACCOUNT.get("lockedForPutsUsd") or 0)
     if free < NEED and (met or free + locked < NEED):
         short(free, met, seen)
-        continue
+        if not met:
+            continue
     S.pop("low_at", None)
     S.pop("missed", None)
     if not met:

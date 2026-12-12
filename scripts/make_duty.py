@@ -39,7 +39,7 @@ import types
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
-from quote import OWN_LIMITS, ROLL_PERIODS, STRATEGIES, put_income_rule
+from quote import OWN_LIMITS, ROLL_PERIODS, STRATEGIES, checked_pct, put_income_rule
 PROGRAM = os.path.join(HERE, "duty_program.py")
 SKILL_MD = os.path.join(HERE, "..", "SKILL.md")
 DERIVE_PY = os.path.join(HERE, "derive.py")
@@ -62,11 +62,11 @@ def with_bridge(usd):
 OWN_SETTINGS = ("NAME", "ALLOCATION_USD", "NEED_USD", "TIMES", "WEEKS", "ROLL", "ROLLS", "DERIVE_PY",
                 "END_AT", "MAX_LOSS_USD", "WITHDRAW_ON_FINISH", "WALLET_LABEL", "STOP",
                 "STRATEGY", "RISK", "MIN_BELOW_PCT", "MAX_DELTA", "MIN_APR_PCT", "REPORTS_OWN_POSITIONS",
-                "SKILL_VERSION", "CLOSE_INSTRUMENT", "CLOSE_MAX_COST")
+                "SKILL_VERSION", "CLOSE_INSTRUMENT", "CLOSE_MAX_COST", "COLLATERAL_PCT")
 PROGRAM_PARTS = {"script", "own_wallet", "own", "trade", "read_account", "say", "quote", "free_on_venue",
                  "held", "move_in", "short", "missed", "follow_up", "stop_reason", "loss_check",
                  "wallet_cash", "wallet_home", "depositing", "done_home", "finish", "run_hook", "observe_notes",
-                 "clock", "holding_status", "owner_close"}
+                 "clock", "holding_status", "owner_close", "margin_watch"}
 STATUS = {
     "moving": "Moving ${amount} to {venue}",
     "setting_up": "Setting up: ${free} of ${allocation} on {venue}",
@@ -80,6 +80,8 @@ STATUS = {
     "home": "Finishing: bringing its money home",
     "holding": "{count} · {put} · {pnl}",
     "on_hold": "On hold: {why} · retry {retry}",
+    "margin_low": "Under {venue}'s margin · top up ${gap} or buy back",
+    "closed_out": "Closed out by {venue} · finishing",
 }
 
 PUT_INCOME = '''UNDERLYING = str(P["UNDERLYING"]).upper()
@@ -162,7 +164,7 @@ def figure(value):
 def book():
     b = dict(S.get("pi") or {})
     for key, zero in (("open", {}), ("done", []), ("premium", 0.0), ("fees", 0.0), ("paid", 0.0),
-                      ("bought", 0.0), ("kept", 0), ("owed", 0), ("closed", 0), ("since", 0)):
+                      ("bought", 0.0), ("kept", 0), ("owed", 0), ("closed", 0), ("since", 0), ("closed_out", 0)):
         b.setdefault(key, zero)
     return b
 
@@ -216,9 +218,10 @@ def order():
     free = free_on_venue()
     if not free:
         return None, "its free USDC unread"
+    part = ["--collateral-pct", "%g" % PCT] if PCT < 100 else []
     q = quote("quote", "--product", "cash_secured_put", "--underlying", UNDERLYING,
               "--collateral", "%.2f" % free, "--roll", ROLL,
-              "--otm-pct", "%g" % BELOW, "--max-delta", "%g" % ODDS)
+              "--otm-pct", "%g" % BELOW, "--max-delta", "%g" % ODDS, *part)
     if q.get("error"):
         return None, "the quote failed (%s)" % q["error"]
     if not q.get("tradeable") or q.get("waivable"):
@@ -234,7 +237,7 @@ def order():
     S.pop("hold", None)
     return (["open", "--instrument", q["instrument"], "--size", "%g" % q["size"],
              "--min-premium", "%g" % q["min_premium_usd"],
-             "--max-collateral", "%g" % q["collateral"]["amount"]],
+             "--max-collateral", "%g" % q["collateral"]["amount"], *part],
             "sell %g %s %s for at least $%s, about %d%% a year" % (
                 q["size"], UNDERLYING, put_line(q["instrument"]),
                 format(q["min_premium_usd"], ",.2f"), round(apr)))
@@ -296,6 +299,21 @@ def observe():
         exp = expiry_of(name)
         if not exp:
             continue
+        if PCT < 100 and name in rows:
+            entry["seen"] = True
+        mine = name in S.get("closed", [])
+        if PCT < 100 and entry.get("seen") and positions is not None and now < exp and not mine and (
+                name not in rows or abs(float(rows[name].get("size") or 0)) < entry["size"] - 1e-9):
+            by_derive = name in S.get("closed_out_names", [])
+            if not by_derive and name not in S.get("closed_by_owner", []):
+                continue
+            if name in rows:
+                entry["size"] = abs(float(rows[name].get("size") or 0))
+            else:
+                del b["open"][name]
+                b["done"] = b["done"] + [name]
+                b["closed_out" if by_derive else "closed"] += 1
+            continue
         if now >= exp:
             price = figure(quote("settlement", "--instrument", name).get("price"))
             if price > 0:
@@ -312,13 +330,17 @@ def observe():
                 entry["alerted"] = True
                 gap = round(abs(spot / k - 1) * 100)
                 locked = format(k * entry["size"], ",.0f")
+                source = "the $%s locked" % locked
+                if PCT < 100:
+                    source = ("the $%s it holds on Derive (posted at %g%% of the strike, so Derive may close it "
+                              "out first)" % (format(figure(ACCOUNT.get("usdc")), ",.0f"), PCT))
                 when = WEEKDAYS_FULL[(exp // 86400) % 7] + " 08:00 UTC"
                 if spot >= k:
                     text = ("%s is $%s, %d%% above your %s put that settles %s. Below it, you pay the difference "
-                            "from the $%s locked." % (UNDERLYING, format(spot, ",.0f"), gap, usd(k), when, locked))
+                            "from %s." % (UNDERLYING, format(spot, ",.0f"), gap, usd(k), when, source))
                 else:
-                    text = ("%s is $%s, %d%% below your %s put that settles %s. You pay the difference from the "
-                            "$%s locked." % (UNDERLYING, format(spot, ",.0f"), gap, usd(k), when, locked))
+                    text = ("%s is $%s, %d%% below your %s put that settles %s. You pay the difference from "
+                            "%s." % (UNDERLYING, format(spot, ",.0f"), gap, usd(k), when, source))
                 notes.append((text + " I'm holding it to expiry; ask me if you'd rather buy it back now.",
                               "%s is near your put's strike" % UNDERLYING))
     keep(b)
@@ -488,6 +510,20 @@ def check_rule(source):
             raise Refused("the rule file has `%s`: %s" % (banned, why))
 
 
+def part_collateral_refusal(a, rule):
+    """Why a duty posting part collateral cannot be built, or None: the owner's ask must name the share
+    ("30%"), and a rule of its own must pass --collateral-pct on its open."""
+    pct = a.collateral_pct
+    if pct is None or pct >= 100:
+        return None
+    if not re.search(r"(?<![\d.])%s\s*%%" % re.escape("%g" % pct), a.spec):
+        return ("--collateral-pct %g posts part collateral: --spec must carry the owner's own words naming it "
+                "(\"%g%%\"), said after the warning that Derive may close it out" % (pct, pct))
+    if not a.preset and "--collateral-pct" not in rule:
+        return "order() opens without --collateral-pct while the duty posts %g%%: pass it to quote and open" % pct
+    return None
+
+
 def try_trigger(rule, params):
     """Runs trigger() once against stand-ins: it must answer (True or False, a line to say).
     A rule that cannot run on stand-in figures is left to its first real run."""
@@ -571,6 +607,14 @@ def build(a):
         except OSError as exc:
             raise Refused("the rule file could not be read: %s" % exc)
     check_rule(rule)
+    if a.collateral_pct is not None:
+        try:
+            a.collateral_pct = checked_pct(a.collateral_pct)
+        except ValueError as exc:
+            raise Refused(str(exc))
+    why = part_collateral_refusal(a, rule)
+    if why:
+        raise Refused(why)
     if a.max_loss is not None and not 0 < a.max_loss <= a.set_aside:
         raise Refused("--max-loss is dollars above 0 and at most the $%g set aside" % a.set_aside)
     end_at = None
@@ -594,14 +638,17 @@ def build(a):
                           "sells puts on")
         extra["UNDERLYING"] = str(extra["UNDERLYING"]).strip().upper()
         try:
-            chosen = put_income_rule(a.risk, a.min_below_pct, a.max_delta, a.min_apr_pct, a.roll)
+            chosen = put_income_rule(a.risk, a.min_below_pct, a.max_delta, a.min_apr_pct, a.roll, a.collateral_pct)
         except ValueError as exc:
             raise Refused(str(exc))
         period = ROLL_PERIODS[chosen["roll"]]["period_days"] * 86400
         rolls = max(1, math.ceil((end_at - time.time()) / period))
         pinned = {"STRATEGY": "put-income", "RISK": chosen["risk"], "ROLL": chosen["roll"], "MIN_BELOW_PCT": chosen["min_below_pct"],
                   "MAX_DELTA": chosen["max_delta"], "MIN_APR_PCT": chosen["min_apr_pct"],
+                  "COLLATERAL_PCT": chosen["collateral_pct"],
                   "REPORTS_OWN_POSITIONS": True, "SKILL_VERSION": skill_version()}
+    elif a.collateral_pct is not None:
+        pinned = {"COLLATERAL_PCT": a.collateral_pct}
     try_trigger(rule, {**pinned, **extra})
 
     program = read(PROGRAM)
@@ -693,6 +740,9 @@ def main(argv=None):
                    help="put-income: the owner's own delta cap (%g to %g)" % OWN_LIMITS["max_delta"][:2])
     p.add_argument("--min-apr-pct", type=float, default=None,
                    help="put-income: the owner's own yearly floor, in %% (%g to %g)" % OWN_LIMITS["min_apr_pct"][:2])
+    p.add_argument("--collateral-pct", type=float, default=None,
+                   help="its puts' USDC as a share of strike x size, %g to %g (100, full cover, when left out); "
+                        "under 100, --spec must name it and Derive may close a put out" % OWN_LIMITS["collateral_pct"][:2])
     p.add_argument("--param", action="append", default=[], metavar="KEY=VALUE",
                    help="one of the rule's figures, read from P in the rule; repeat it")
     p.add_argument("--end-at", help="YYYY-MM-DD: no new trade from that day (00:00 UTC) on")

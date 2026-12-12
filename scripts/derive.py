@@ -19,10 +19,12 @@ Money, each behind the owner's approval card:
     python3 derive.py open  --instrument ETH-20261225-3000-P --size 0.1 --min-premium 1.2 --max-collateral 300 --idempotency-key K
     python3 derive.py open  --instrument ... --size 0.1 --max-collateral 300 --order market --idempotency-key K
     python3 derive.py open  --instrument ... --size 0.1 --max-collateral 300 --order gtc --min-price 14 --idempotency-key K
+    python3 derive.py open  --instrument ... --size 0.1 --min-premium 1.2 --max-collateral 90 --collateral-pct 30 --idempotency-key K
     python3 derive.py buy   --instrument ETH-20261225-3600-C --size 0.1 --max-cost 5 [--order ioc|gtc|post-only|rfq|market] --idempotency-key K
     python3 derive.py close --instrument ... --size 0.1 (--min-proceeds 1 | --max-cost 5) [--order ioc|rfq|market] --idempotency-key K
     python3 derive.py cancel --order-id <id> [--subaccount <n>] --idempotency-key K
     python3 derive.py withdraw (--amount 25 | --all) --idempotency-key K
+    python3 derive.py deposit-sent --idempotency-key K --trade-id T  a duty's own deposit trade, for its in-transit report
 
 Every trade is two runs of the same command: the first reads the account, works out the
 exact order and files the owner's approval card listing its terms; the second, once the
@@ -437,6 +439,51 @@ def resting_reserve(orders, parse=None):
     return round(usd * 1e6) / 1e6, calls
 
 
+FULL_COVER_PCT = 100
+
+
+def puts_free(usdc, positions, reserve, pct=FULL_COVER_PCT, headroom=None):
+    """(locked for sold puts, free for new ones) in one subaccount, as account.py and derive.py both
+    read it: each sold put locks strike x size, or `pct` of it when the owner posts part collateral,
+    and free is the rest less what resting orders hold back, in whole cents down. At part collateral,
+    free is never more than Derive's own initial-margin headroom (`headroom`, when read). Under full
+    cover (USDC short of every put's strike x size), free is Derive's headroom when read: a figure of
+    ours would read the cover that is not there as owed."""
+    locked = full_cover_usd(positions)
+    if pct != FULL_COVER_PCT:
+        locked = locked * pct / 100.0
+    free = down_to_cent(usdc - locked - reserve)
+    if pct != FULL_COVER_PCT and headroom is not None:
+        free = min(free, down_to_cent(headroom))
+    elif free < 0 and headroom is not None:
+        free = down_to_cent(min(usdc, headroom) - reserve)
+    return locked, free
+
+
+def figure(value):
+    """One of Derive's own figures, or None when it sent none: an unread margin is never zero."""
+    if value is None or value == "":
+        return None
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return None
+    return n if math.isfinite(n) else None
+
+
+def full_cover_usd(positions):
+    return sum(p["strike"] * -p["size"] for p in positions or [] if p["type"] == "P" and p["size"] < 0)
+
+
+def under_cover(usdc, positions, reserve, assets=None):
+    """Whether a subaccount holds less than full cover: its USDC short of every sold put's strike x size
+    (and what resting orders hold back), or an asset short of the calls sold against it. Only then does
+    Derive's margin say something full cover would not."""
+    if usdc - reserve + 1e-6 < full_cover_usd(positions):
+        return True
+    return any(h["held"] + 1e-9 < h["locked_for_calls"] for h in (assets or {}).values())
+
+
 def subaccount_view(sub):
     sid = int(sub["subaccount_id"])
     positions = []
@@ -455,7 +502,6 @@ def subaccount_view(sub):
         return 0.0
 
     usdc = collateral("USDC")
-    locked = sum(p["strike"] * -p["size"] for p in positions if p["type"] == "P" and p["size"] < 0)
     assets = {}
     for p in positions:
         if p["type"] == "C" and p["size"] < 0:
@@ -464,14 +510,17 @@ def subaccount_view(sub):
     orders = [o for o in (order_view(r, sid) for r in sub.get("open_orders") or [])
               if o["status"] == "open" and parse_option(o["instrument"])]
     reserve, calls = resting_reserve(orders)
+    headroom = figure(sub.get("initial_margin"))
+    locked, free = puts_free(usdc, positions, reserve, headroom=headroom)
     for asset, units in calls.items():
         held = assets.setdefault(asset, {"held": collateral(asset), "locked_for_calls": 0.0})
         held["locked_for_calls"] += units
     rid = sub.get("risk_universe_id")
     return {"exists": True, "subaccount_id": sid, "manager_id": int(num(sub.get("manager_id"))),
             "risk_universe_id": None if rid is None else int(num(rid)), "usdc": usdc,
-            "locked_for_puts_usd": locked, "free_usd": down_to_cent(usdc - locked - reserve), "assets": assets,
-            "positions": positions, "reserved_for_orders_usd": reserve, "open_orders": orders}
+            "locked_for_puts_usd": locked, "free_usd": free, "assets": assets,
+            "positions": positions, "reserved_for_orders_usd": reserve, "open_orders": orders,
+            "margin_headroom_usd": headroom}
 
 
 def read_account(trader):
@@ -509,22 +558,104 @@ def position_in(view, instrument):
     return next((p for p in view["positions"] if p["instrument"] == instrument), None)
 
 
-def collateral_refusal(view, kind, underlying, strike, size):
-    """Why a new short would not be fully collateralised alongside every note already open, or None."""
-    if not view or not view.get("exists"):
-        return "there is no Derive account yet; deposit USDC first"
-    if kind == "P":
-        need = strike * size
-        if need > view["free_usd"] + 1e-6:
-            return ("this note needs $%.2f of USDC fully set aside, but only $%.2f is free after the notes "
-                    "already open" % (need, max(0, view["free_usd"])))
+def posted_usd(strike, size, pct):
+    """What a put posts: strike x size, or `pct` of it up to the cent (quote.py's own figure)."""
+    return strike * size if pct == FULL_COVER_PCT else up_to_cent(strike * size * pct / 100.0)
+
+
+def quote_helper():
+    import quote
+    return quote
+
+
+def closing_price(positions, headroom, underlying):
+    """About where Derive could start closing positions: the `underlying` price at which its sold puts,
+    each worth at least strike less price, would use up Derive's maintenance headroom. None without a
+    sold put there or when even a price of 0 stays inside it."""
+    puts = [(p["strike"], -p["size"]) for p in positions
+            if p.get("type") == "P" and p["size"] < 0 and p.get("underlying") == underlying]
+    if not puts or headroom is None:
         return None
-    held = view["assets"].get(underlying, {"held": 0.0, "locked_for_calls": 0.0})
-    free = held["held"] - held["locked_for_calls"]
-    if size > free + 1e-9:
-        return "this note needs %s %s set aside, but only %s is free in the Derive account" % (
-            size, underlying, max(0, free))
-    return None
+    owed = lambda price: sum(size * max(strike - price, 0.0) for strike, size in puts)
+    if owed(0.0) <= headroom:
+        return None
+    low, high = 0.0, max(strike for strike, _ in puts)
+    for _ in range(60):
+        mid = (low + high) / 2
+        if owed(mid) > headroom:
+            low = mid
+        else:
+            high = mid
+    return round(high, 2)
+
+
+def after_positions(sub, leg):
+    """The subaccount's option positions once `leg` ({"instrument", "size"}, a sale negative) is traded."""
+    sizes = {}
+    for p in (sub or {}).get("positions") or []:
+        if p.get("size"):
+            sizes[p["instrument"]] = sizes.get(p["instrument"], 0.0) + p["size"]
+    if leg:
+        sizes[leg["instrument"]] = sizes.get(leg["instrument"], 0.0) + leg["size"]
+    out = []
+    for name, size in sizes.items():
+        parts = parse_option(name)
+        if parts and abs(size) > 1e-12:
+            out.append({"instrument": name, "size": round(size, 9), **parts})
+    return out
+
+
+def margin_check(sub, leg, usdc, posted=None):
+    """Derive's own margin for the subaccount `sub` once `leg` is traded and it holds `usdc` of USDC, as
+    a warning the order carries, never a refusal: Derive decides on the order. {initial_margin_usd,
+    maintenance_margin_usd, usdc, usage_pct, closes_below_usd, underlying, warnings, text}, or
+    {unknown: True, text} when Derive's margin is unread. `posted` (a part-collateral sale) also checks
+    the put alone against our suggested MARGIN_BUFFER x Derive's initial margin."""
+    q = quote_helper()
+    held = [{"instrument": p["instrument"], "size": p["size"]} for p in (sub or {}).get("positions") or []
+            if p.get("size")]
+    usdc = max(round(usdc, 6), 0.0)
+    calls = [lambda: q.margin_of(usdc, held, leg)]
+    if posted is not None and leg:
+        calls.append(lambda: q.margin_of(posted, [], leg))
+    try:
+        results = rail.parallel(*calls)
+    except q.MarginUnread as exc:
+        return {"unknown": True, "text": "%s, so the margin after this is unknown; the order goes and Derive "
+                                         "decides on it." % exc}
+    after = results[0]
+    underlying = (parse_option(leg["instrument"]) or {}).get("underlying") if leg else None
+    positions = after_positions(sub, leg)
+    if underlying is None:
+        underlying = next((p["underlying"] for p in positions if p["type"] == "P" and p["size"] < 0), None)
+    closes = (closing_price(positions, after["maintenance_headroom_usd"], underlying)
+              if after["maintenance_headroom_usd"] >= 0 else None)
+    usage = round(after["initial_usd"] / usdc * 100) if usdc > 0 else None
+    warnings = []
+    if after["maintenance_headroom_usd"] < 0:
+        warnings.append("that is over the USDC held at Derive's maintenance margin, so Derive may close positions "
+                        "out at a loss")
+    elif after["headroom_usd"] < 0:
+        warnings.append("that is over the USDC held at Derive's initial margin, so Derive may reject the order")
+    else:
+        cushion = (q.MARGIN_BUFFER - 1) * max(after["initial_usd"], 0.0)
+        if after["headroom_usd"] + 1e-6 < cushion:
+            warnings.append("the %s left over Derive's initial margin is under our suggested cushion of %s"
+                            % (money(after["headroom_usd"]), money(cushion)))
+    if len(results) > 1:
+        floor = q.margin_floor_usd(results[1]["initial_usd"])
+        if posted + 1e-6 < floor:
+            warnings.append("the %s posted is under our suggested %sx Derive's initial margin for this put alone, %s"
+                            % (money(posted), q.MARGIN_BUFFER, money(floor)))
+    text = ("Derive's margin after this: initial %s and maintenance %s against %s of USDC (%s%% used)"
+            % (money(after["initial_usd"]), money(after["maintenance_usd"]), money(usdc),
+               "?" if usage is None else usage))
+    if closes is not None:
+        text += "; Derive could start closing positions if %s falls to about %s" % (underlying, money(closes))
+    text += "." + "".join(" Warning: %s." % w for w in warnings)
+    return {"initial_margin_usd": after["initial_usd"], "maintenance_margin_usd": after["maintenance_usd"],
+            "usdc": round(usdc, 2), "usage_pct": usage, "closes_below_usd": closes, "underlying": underlying,
+            "warnings": warnings, "text": text}
 
 
 # --- pricing, from the book ------------------------------------------------
@@ -709,10 +840,11 @@ def resting_buy_cost_usd(ceiling, size, price):
 # --- funding: free USDC into the trade's subaccount, gap only (optionsFunding.ts) --------------
 
 def fund(account, target, need, move, cap=None):
-    """Make the target subaccount hold `need` of free USDC, moving only the gap from the owner's other
-    subaccounts, largest first. A transfer that opens the subaccount moves at least the manager's
-    minimum. `move(source, sub, amount, max_fee)` moves and returns the account read after.
-    Returns (account, sub, moved_usd, created). Refused, nothing moved, when the others cannot cover it."""
+    """Move USDC toward the target subaccount holding `need` free: only the gap, from the owner's other
+    subaccounts, largest first, and only what they hold free. Short of it, what is there moves and Derive
+    decides on the trade. A transfer that opens the subaccount moves at least the manager's minimum.
+    `move(source, sub, amount, max_fee)` moves and returns the account read after.
+    Returns (account, sub, moved_usd, created)."""
     moved, created = 0.0, False
     for i in range(MAX_TRANSFERS + 1):
         sub = next((a for a in account["accounts"] if a["manager_id"] == target["manager_id"]), None)
@@ -728,15 +860,16 @@ def fund(account, target, need, move, cap=None):
         sources = sorted((a for a in account["accounts"]
                           if a["manager_id"] != target["manager_id"] and a["free_usd"] > 0.01),
                          key=lambda a: -a["free_usd"])
-        available = sum(a["free_usd"] for a in sources)
-        if available + 1e-9 < max(gap, 0):
-            raise NotFilled("this needs %s of USDC in your Derive %s account, which %s, and your other Derive "
-                            "accounts have only %s free to move. Nothing was done."
-                            % (money(need), target["name"], "holds %s free" % money(have) if sub
-                               else "you do not have yet", money(available)))
+        if sub and not sources:
+            return account, sub, moved, created
+        if not sources:
+            raise NotFilled("you have no Derive %s account yet, and your other Derive accounts have no USDC free "
+                            "to open it. Nothing was done." % target["name"])
         source = sources[0]
         if sub:
             amount = down_to_cent(min(gap, source["free_usd"]))
+            if amount < 0.01:
+                return account, sub, moved, created
         else:
             # Derive refuses a creating transfer under the manager's minimum at USDC's price, so a cent over.
             minimum = up_to_cent(target["min_usdc"] + 0.01) if target["min_usdc"] > 0 else CREDIT_FLOOR_USDC
@@ -1026,6 +1159,19 @@ def trade_intent(args):
     if not resting and price is not None:
         raise Refused("--min-price and --max-price price a resting order; add --order gtc or --order post-only")
     intent = {"op": args.op, "instrument": name, "size": args.size, "order": args.order}
+    pct = getattr(args, "collateral_pct", None)
+    if pct is not None:
+        try:
+            pct = quote_helper().checked_pct(pct)
+        except ValueError as exc:
+            raise Refused(str(exc))
+    if pct is not None and pct != FULL_COVER_PCT:
+        if parts["type"] != "P":
+            raise Refused("part collateral is for a put; a call is sold against the asset in full")
+        if args.order not in ("ioc", "rfq"):
+            raise Refused("part collateral takes an immediate order (ioc) or an RFQ, never a resting or market "
+                          "order: its margin is checked against the book now. Nothing was filed")
+        intent["collateral_pct"] = pct
     if args.op == "open":
         if not resting and not market and args.min_premium is None:
             raise Refused("open takes --min-premium: the least you receive after fees")
@@ -1049,6 +1195,31 @@ def trade_intent(args):
     return intent, parts
 
 
+def open_margin(sub, name, parts, size, usdc, bid, pct):
+    """The margin warning an open carries, or None where full cover holds every note in the subaccount it
+    lands in (`sub`, holding `usdc` once funded) and nothing is posted under it."""
+    leg = {"instrument": name, "size": -size}
+    after = after_positions(sub, leg)
+    held = {} if parts["type"] == "P" else {parts["underlying"]: {
+        "held": ((sub or {}).get("assets") or {}).get(parts["underlying"], {}).get("held")
+        or 0.0, "locked_for_calls": sum(-p["size"] for p in after if p["type"] == "C" and p["size"] < 0
+                                         and p["underlying"] == parts["underlying"])}}
+    reserve = (sub or {}).get("reserved_for_orders_usd") or 0.0
+    if pct == FULL_COVER_PCT and not under_cover(usdc, after, reserve, held):
+        return None
+    posted = posted_usd(parts["strike"], size, pct) if pct != FULL_COVER_PCT else None
+    return margin_check(sub, leg, usdc + max(bid, 0.0) * size, posted)
+
+
+def close_margin(holder, name, size, side, usdc):
+    """The margin warning a close carries, or None where full cover holds every note left."""
+    leg = {"instrument": name, "size": size if side == "buy" else -size}
+    if not under_cover(usdc, after_positions(holder, leg), holder.get("reserved_for_orders_usd") or 0.0,
+                       holder.get("assets")):
+        return None
+    return margin_check(holder, leg, usdc)
+
+
 def plan_trade(trader, intent, parts, label):
     """Run 1: read the account and work out exactly what run 2 will do. The approval rows and the payload."""
     name, size, route = intent["instrument"], intent["size"], intent["order"]
@@ -1060,27 +1231,24 @@ def plan_trade(trader, intent, parts, label):
     if resting and parts["expiry_sec"] - time.time() < 600:
         raise NotFilled("the option expires within 10 minutes; nothing was done")
     universe = universe_of(inst, name)
-    target, need, move_cap, sub_id, creates = None, None, 0.0, None, False
+    target, need, move_cap, sub_id, creates, margin = None, None, 0.0, None, False, None
     rows = []
     if intent["op"] == "open":
-        side, lock = "sell", parts["strike"] * size if parts["type"] == "P" else size
+        pct = intent.get("collateral_pct", FULL_COVER_PCT)
+        side, lock = "sell", posted_usd(parts["strike"], size, pct) if parts["type"] == "P" else size
         if lock > intent["max_collateral"] + 1e-6:
             raise NotFilled("the note locks %s, above the approved %s" % (lock, intent["max_collateral"]))
-        refusal = collateral_refusal(account, parts["type"], parts["underlying"], parts["strike"], size)
-        if refusal:
-            raise NotFilled("%s. Nothing was sold." % refusal)
         target = universe
+        landed = next((a for a in account["accounts"] if a["manager_id"] == universe["manager_id"]), None)
         if parts["type"] == "P":
-            # A put's collateral is USDC, moved in first; funding leaves the subaccount holding the lock free.
             need = lock
             move_cap, creates, sub_id = plan_funding(account, target, need)
         else:
-            # A call's collateral is the asset itself, which never moves: the subaccount must hold it.
-            sub = next((a for a in account["accounts"] if a["manager_id"] == universe["manager_id"]), None)
-            refusal = collateral_refusal(sub, "C", parts["underlying"], parts["strike"], size)
-            if refusal:
-                raise NotFilled("%s. Nothing was sold." % refusal)
-            sub_id = sub["subaccount_id"]
+            if not landed:
+                raise NotFilled("you have no Derive %s account to sell it from. Nothing was sold." % universe["name"])
+            sub_id = landed["subaccount_id"]
+        margin = open_margin(landed, name, parts, size, ((landed or {}).get("usdc") or 0.0) + move_cap,
+                             num(ticker.get("b")), pct)
         plan = make_plan(inst, ticker, index, ceiling, "sell", size, route, net_min=intent["min_premium"],
                          price=intent.get("price"))
         bound = (receive_row(plan, intent["min_premium"]) if not resting
@@ -1088,7 +1256,9 @@ def plan_trade(trader, intent, parts, label):
         rows = [("Action", rail.say("act_open", amount=plan["amount"], name=name,
                                     kind=rail.say("put" if parts["type"] == "P" else "call"))),
                 ("Venue", "Derive"), ("Order", describe_order(plan, route)), ("You receive", bound),
-                ("Collateral", rail.say("coll_usdc", usd=money(lock)) if parts["type"] == "P"
+                ("Collateral", rail.say("coll_usdc", usd=money(lock)) if parts["type"] == "P" and pct == FULL_COVER_PCT
+                 else rail.say("coll_margin", usd=money(lock), pct=pct, full=money(parts["strike"] * size))
+                 if parts["type"] == "P"
                  else rail.say("coll_asset", size=size, asset=parts["underlying"]))]
     elif intent["op"] == "buy":
         side = "buy"
@@ -1113,13 +1283,7 @@ def plan_trade(trader, intent, parts, label):
                                 "Nothing was done." % name)
             if size > -held + 1e-9:
                 raise NotFilled("only %s %s is sold; nothing was bought back" % (-held, name))
-            frees = parts["strike"] * size if parts["type"] == "P" else 0
-            # The put's own collateral is freed as it fills, so it may pay; any more is moved into the
-            # holding subaccount from the owner's others, never taken from another note's collateral.
-            need = max(0.0, intent["max_cost"] - frees)
-            target = dict(universe, manager_id=holder["manager_id"])
-            if holder["free_usd"] + 1e-6 < need:
-                move_cap, _, _ = plan_funding(account, target, need)
+            margin = close_margin(holder, name, size, side, (holder.get("usdc") or 0.0) - intent["max_cost"])
             plan = make_plan(inst, ticker, index, ceiling, "buy", size, route, max_cost=intent["max_cost"],
                              reduce_only=True)
             rows = [("Action", rail.say("act_buyback", amount=plan["amount"], name=name, closes=closes(size, -held))),
@@ -1133,6 +1297,7 @@ def plan_trade(trader, intent, parts, label):
                                 "Nothing was done." % name)
             if size > held + 1e-9:
                 raise NotFilled("only %s %s is held; nothing was sold" % (held, name))
+            margin = close_margin(holder, name, size, side, holder.get("usdc") or 0.0)
             plan = make_plan(inst, ticker, index, ceiling, "sell", size, route, net_min=intent["min_proceeds"],
                              reduce_only=True)
             rows = [("Action", rail.say("act_sellback", amount=plan["amount"], name=name, closes=closes(size, held))),
@@ -1147,6 +1312,13 @@ def plan_trade(trader, intent, parts, label):
     payload = {"intent": intent, "plan": plan, "route": route, "side": side, "subaccount_id": sub_id,
                "target": target, "need": need, "move_cap": move_cap, "creates": creates, "label": label,
                "expiry_sec": parts["expiry_sec"]}
+    if margin:
+        payload["margin"] = margin
+    if intent.get("collateral_pct", FULL_COVER_PCT) != FULL_COVER_PCT and not rail.IN_DUTY:
+        landed = next((a for a in account["accounts"] if a["manager_id"] == universe["manager_id"]), None)
+        payload["disclosure"] = rail.say(
+            "part_risk", usd=money(need), pct=intent["collateral_pct"], full=money(parts["strike"] * size),
+            asset=parts["underlying"], name=universe["name"], held=money((landed["usdc"] if landed else 0.0) + move_cap))
     return rows, payload
 
 
@@ -1176,15 +1348,17 @@ def execute_trade(trader, state):
     if sub_id is None:
         raise NotFilled("Derive has no %s subaccount to trade in. %s" % (p["target"]["name"], none))
     sub = next((a for a in account["accounts"] if a["subaccount_id"] == sub_id), None)
+    margin = None
     if intent["op"] == "open":
-        refusal = collateral_refusal(account, parts["type"], parts["underlying"], parts["strike"], size) or \
-            collateral_refusal(sub, parts["type"], parts["underlying"], parts["strike"], size)
-        if refusal:
-            raise NotFilled("%s. Nothing was sold." % refusal)
+        pct = intent.get("collateral_pct", FULL_COVER_PCT)
+        bid = num((public("public/get_ticker", {"instrument_name": name}) or {}).get("b")) \
+            if pct != FULL_COVER_PCT or p.get("margin") else 0.0
+        margin = open_margin(sub, name, parts, size, (sub or {}).get("usdc") or 0.0, bid, pct)
     if intent["op"] == "close":
         held = position_in(sub or {"positions": []}, name)
         if not held or (held["size"] < 0) != (side == "buy") or size > abs(held["size"]) + 1e-9:
             raise NotFilled("the %s position changed since you approved; %s" % (name, none))
+        margin = close_margin(sub, name, size, side, (sub.get("usdc") or 0.0) - (intent.get("max_cost") or 0.0))
     inst = instrument_of(name)
     if time.time() >= state["expires_sec"]:
         raise NotFilled("the approval expired before the order could be sent. %s" % none)
@@ -1193,6 +1367,8 @@ def execute_trade(trader, state):
            "subaccount_id": sub_id, "approved": ["%s: %s" % (label, value) for label, value in state["rows"]]}
     if moved > 0:
         out["moved_first"] = {"usd": moved, "created_subaccount": created, "account": p["target"]["name"]}
+    if margin:
+        out["margin"] = margin
     if route == "rfq":
         bound = intent.get("min_premium") or intent.get("min_proceeds") or intent.get("max_cost")
         r = rfq_trade(trader, sub_id, name, size, side, bound, p["label"], none)
@@ -1249,8 +1425,11 @@ def execute_trade(trader, state):
         elif route in ("ioc", "market", "rfq") and floor is not None and gross - fee + 0.01 < floor * (filled / size):
             problem = "sold for $%.2f net, under the approved minimum" % (gross - fee)
         if intent["op"] == "open":
-            out["collateral"] = ("%s USDC" % money(parts["strike"] * filled) if parts["type"] == "P"
+            pct = intent.get("collateral_pct", FULL_COVER_PCT)
+            out["collateral"] = ("%s USDC" % money(posted_usd(parts["strike"], filled, pct)) if parts["type"] == "P"
                                  else "%s %s" % (filled, parts["underlying"]))
+            if pct != FULL_COVER_PCT:
+                out["collateral_pct"] = pct
     else:
         out["total_cost_usd"] = round(gross + fee, 2)
         if book_route and filled > 0 and gross / filled > num(plan["limit_price"]) + 1e-6:
@@ -1291,7 +1470,10 @@ def trade(args):
     status, value = rail.approve(rows, args.idempotency_key, wallet, payload,
                                   purpose=rail.say("purpose_" + intent["op"]))
     if status == "waiting":
-        return {"venue": "derive", **value}
+        filed = payload or (state or {}).get("payload") or {}
+        told, margin = filed.get("disclosure"), filed.get("margin")
+        return {"venue": "derive", **value, **({"disclosure": told} if told else {}),
+                **({"margin": margin} if margin else {})}
     if status == "done":
         return {**value["outcome"], "already_done": True}
     if status == "executing":
@@ -1427,12 +1609,13 @@ def withdraw(args):
                 raise Refused("your Derive accounts hold no USDC free to withdraw")
         else:
             need = float(amount)
-            if float(amount) > account["free_usd"] + 1e-9:
-                raise Refused("your Derive accounts hold %s of USDC free to withdraw, under %s"
-                              % (money(account["free_usd"]), money(float(amount))))
         amount_text = format(amount.normalize(), "f")
         target = {"manager_id": main["manager_id"], "name": universe_name(main), "min_usdc": 0}
         gather, _, _ = plan_funding(account, target, need)
+        margin = None
+        if main["positions"] and under_cover(main["usdc"] + gather - float(amount), main["positions"],
+                                             main["reserved_for_orders_usd"], main["assets"]):
+            margin = margin_check(main, None, main["usdc"] + gather - float(amount))
         usdc = usdc_asset()
         typed = rail.derive_action(main["subaccount_id"], action_nonce(), MODULES["withdrawal"],
                                     encode_withdrawal(usdc["address"], WITHDRAW_MAX_FEE_USD, wallet, amount_text,
@@ -1456,7 +1639,8 @@ def withdraw(args):
         state = {"key": key, "status": "filed", "expires_sec": int(time.time()) + 15 * 60,
                  "payload": {"amount": amount_text, "all": everything, "need": need,
                              "subaccount_id": main["subaccount_id"], "target": target,
-                             "typed": typed, "stamp": stamp, "tag": tag, "gather": gather}}
+                             "typed": typed, "stamp": stamp, "tag": tag, "gather": gather,
+                             **({"margin": margin} if margin else {})}}
         rail.save_approval(state)
     p = state["payload"]
     rail.raise_if_ended(state)
@@ -1476,7 +1660,8 @@ def withdraw(args):
                 "sign_keys": [p["tag"] + ":login", p["tag"] + ":action"],
                 "card_line": "Two cards from your wallet withdraw %s USDC from Derive to your wallet on Ethereum: a "
                              "Derive login and the withdrawal itself (Derive takes a fee of up to $1.00). Approve "
-                             "both within 15 minutes, then run the same command again." % p["amount"]}
+                             "both within 15 minutes, then run the same command again." % p["amount"],
+                **({"margin": p["margin"]} if p.get("margin") else {})}
     login, action = results[0][1], results[1][1]
     if (rail.recover_address(rail.eip191_digest(p["stamp"]), login.get("signature")) or "").lower() != wallet.lower() \
             or (rail.recover_address(rail.derive_action_digest(p["typed"]), action.get("signature")) or "").lower() \
@@ -1515,6 +1700,8 @@ def withdraw(args):
     out = {"venue": "derive", "withdrawn_usdc": p["amount"], "subaccount_id": p["subaccount_id"], "to": wallet,
            "gathered_first_usd": p["gather"], "max_fee_usd": 1.0, "arrives": "about 20 minutes, on Ethereum",
            "derive": res}
+    if p.get("margin"):
+        out["margin"] = p["margin"]
     if not noted:
         out["transit_record_updated"] = False
     rail.mark_approval(state, "done", outcome=out)
@@ -1533,6 +1720,18 @@ def login(args):
 def deposit(args):
     mode = "dry" if args.dry_run else "plan" if args.plan else "file"
     return rail.deposit(args.amount, args.idempotency_key, mode)
+
+
+TRADE_ID = re.compile(r"^[A-Za-z0-9:_.-]{1,80}$")
+
+
+def deposit_sent(args):
+    if not TRADE_ID.match(args.trade_id):
+        raise Refused("--trade-id is the id `acp trade` answered")
+    wallet = rail.wallet_of_owner()
+    if not transit.note_trade(wallet, args.idempotency_key, args.trade_id):
+        raise rail.Unreadable("no planned deposit under that key to note the trade on")
+    return {"venue": "derive", "noted": True, "tradeId": args.trade_id}
 
 
 #: Read-only commands that live in their own modules; each takes the rest of the command line.
@@ -1613,6 +1812,9 @@ def main(argv=None):
             p.add_argument("--min-premium", type=float, help="IOC/RFQ/market: the least received, after fees")
             p.add_argument("--max-collateral", type=float, required=True)
             p.add_argument("--min-price", type=float, help="GTC/post-only: the price per contract, before fees")
+            p.add_argument("--collateral-pct", type=float, default=None,
+                           help="a put: USDC posted as a share of strike x size, 1 to 100 (100 when left out); "
+                                "under 100, IOC or RFQ only, at least Derive's margin x 1.5")
         if op == "buy":
             p.add_argument("--max-cost", type=float, help="IOC/RFQ: the most paid, fees included")
             p.add_argument("--max-price", type=float, help="GTC/post-only: the price per contract, before fees")
@@ -1625,6 +1827,9 @@ def main(argv=None):
     p.add_argument("--order", "--order-id", dest="order_id", required=True)
     p.add_argument("--subaccount", type=int, help="found from the open orders when left out")
     p.add_argument("--idempotency-key", required=True)
+    p = sub.add_parser("deposit-sent", parents=[common], help="note the acp trade a duty sent its planned deposit with")
+    p.add_argument("--idempotency-key", required=True, help="the planned deposit's key")
+    p.add_argument("--trade-id", required=True, help="the id `acp trade` answered")
     p = sub.add_parser("withdraw", parents=[common], help="withdraw free USDC to the owner's wallet on Ethereum")
     how = p.add_mutually_exclusive_group(required=True)
     how.add_argument("--amount", type=str, help="USDC to withdraw, to at most 6 decimals")
@@ -1647,7 +1852,7 @@ def main(argv=None):
             return 2
         rail.WALLET["override"] = args.wallet
     run = {"setup": login, "orders": orders, "cancel": cancel, "withdraw": withdraw,
-           "deposit": deposit}.get(op, trade)
+           "deposit": deposit, "deposit-sent": deposit_sent}.get(op, trade)
     return rail.serve(run, args, Anomaly)
 
 

@@ -2,6 +2,11 @@
 
 A template takes its skill's version (`derive-put-delivery@<derive-xyz version>`).
 
+## derive-xyz 0.3.0
+
+- Unchanged: it works full cover only. The skill's part collateral (`--collateral-pct`) is not
+  passed to it.
+
 ## derive-xyz 0.1.0
 
 - **Push lines that say what happened** for the heads-up and both alarms. (Its final outcome is

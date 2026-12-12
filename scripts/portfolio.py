@@ -150,18 +150,83 @@ def _money(n):
     return "$" + account.usd2(n) if n is not None else None
 
 
-def _position(p, sub_id):
+def posted_of(sub):
+    """What each sold put in a subaccount has posted, from Derive's own figures: where its USDC (less what
+    resting orders hold back) is short of every put's strike x size, that USDC shared by strike x size;
+    nothing where it covers them all or is unread."""
+    puts = [p for p in sub.get("positions") or [] if p.get("type") == "P" and p["size"] < 0]
+    full = sum(float(p["strike"]) * -p["size"] for p in puts)
+    usdc = sub.get("usdc")
+    if not puts or usdc is None:
+        return {}
+    cash = max(float(usdc) - float(sub.get("reservedForOrdersUsd") or 0), 0.0)
+    if cash + 1e-6 >= full:
+        return {}
+    return {p["instrument"]: int(cash * float(p["strike"]) * -p["size"] / full * 100) / 100 for p in puts}
+
+
+def _line(key, label, kind, value, show="card", unit=None):
+    line = {"key": key, "label": label, "kind": kind, "value": value, "show": show}
+    if unit:
+        line["unit"] = unit
+    return line
+
+
+def _cents(value):
+    return None if value is None else round(max(float(value), 0.0), 2)
+
+
+def summary_of(view):
+    usdc, worth = view.get("usdc"), view.get("worthUsd")
+    initial, maintenance = view.get("initialMarginLeftUsd"), view.get("maintenanceMarginLeftUsd")
+    need = None if worth is None or maintenance is None else worth - maintenance
+    usage = None
+    if need is not None and worth > 0:
+        usage = round(min(max(need / worth * 100, 0.0), 100.0), 1)
+    spend = None if usdc is None or need is None else max(float(usdc) - need, 0.0)
+    return [_line("cash", "Cash", "usd", None if usdc is None else round(float(usdc), 2)),
+            _line("maintenance_margin", "Maintenance margin", "usd", _cents(need)),
+            _line("margin_used", "Margin used", "pct", usage),
+            _line("available", "Available", "usd", _cents(spend))]
+
+
+def _lines(p, sold):
+    expires = _line("expires", "Expires", "time", datetime.datetime.fromtimestamp(
+        p["expirySec"], datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    if sold:
+        return [_line("buyback_now", "Buy back now", "usd", _cents(p["valueUsd"])),
+                _line("premium_received", "Premium received", "usd", _cents(p["costUsd"])), expires]
+    return [_line("paid", "Paid", "usd", _cents(p["costUsd"])), expires]
+
+
+def _position(p, sub_id, posted=None):
     held = p["size"]
-    details = [("Strike", _money(p["strike"])), ("Expires", account.day(p["expirySec"])),
-               ("Kind", "call" if p["type"] == "C" else "put"), ("Subaccount", str(sub_id)),
-               ("Paid" if held > 0 else "Received", _money(p["costUsd"]))]
-    return {"id": ("%s:%s" % (sub_id, p["instrument"]))[:120], "market": str(p["instrument"])[:120], "outcome": None,
-            "side": "long" if held > 0 else "short", "size": abs(held), "unit": str(p["underlying"])[:20],
-            "entryPrice": _num(p["entryPricePerUnitUsd"], 0), "markPrice": _num(p["markPerUnitUsd"], 0),
-            # Sold: what buying it back costs at mark, which the account owes, so it counts against it.
+    units = abs(held)
+    unit = str(p["underlying"])
+    kind = "call" if p["type"] == "C" else "put"
+    sold = held < 0
+    per = lambda price: None if price is None else "%s/%s × %s" % (_money(price), unit, account.js_str(units))
+    expiry = time.strftime("%d %b %Y %H:%M UTC", time.gmtime(p["expirySec"])).lstrip("0")
+    details = [("Expires", expiry)]
+    if sold:
+        details.append(("Premium received", _with(_money(p["costUsd"]), per(p["entryPricePerUnitUsd"]))))
+        details.append(("Buy back now", _with(_money(p["valueUsd"]), per(p["markPerUnitUsd"]))))
+    else:
+        details.append(("Paid", _with(_money(p["costUsd"]), per(p["entryPricePerUnitUsd"]))))
+        details.append(("Worth now", _with(_money(p["valueUsd"]), per(p["markPerUnitUsd"]))))
+    market = "%s %s %s" % (unit, account.dollars(p["strike"]), kind)
+    return {"id": ("%s:%s" % (sub_id, p["instrument"]))[:120], "market": market[:120], "outcome": None,
+            "side": "sold" if sold else "bought", "size": units, "unit": unit[:20],
+            "entryPrice": None, "markPrice": None,
             "valueUsd": None if p["valueUsd"] is None else (p["valueUsd"] if held > 0 else -p["valueUsd"]),
-            "pnlUsd": _num(p["pnlUsd"]),
+            "pnlUsd": _num(p["pnlUsd"]), "lines": _lines(p, sold),
             "details": [{"label": k, "value": str(v)[:120]} for k, v in details if v not in (None, "")]}
+
+
+def _with(total, each):
+    if total is None:
+        return None
+    return total if each is None else "%s (%s)" % (total, each)
 
 
 def _order(o):
@@ -178,14 +243,18 @@ def to_portfolio(wallet, view, as_of=None):
     """The account as `portfolio/v1`. `valueUsd` is Derive's own worth of every subaccount: its
     collateral plus its positions at mark, a sold option counted against it."""
     subs = view.get("accounts") or []
-    positions = [_position(p, a["subaccountId"]) for a in subs for p in a["positions"]]
+    positions = [_position(p, a["subaccountId"], posted_of(a).get(p["instrument"])) for a in subs
+                 for p in a["positions"]]
     orders = [_order(o) for o in view.get("openOrders") or []]
     worth = view.get("worthUsd")
     if worth is None:
         worth = (view.get("usdc") or 0) + sum(p["valueUsd"] or 0 for p in positions)
-    return {"wallet": wallet, "asOf": as_of or _iso(time.time() * 1000), "currency": "USD",
-            "valueUsd": max(round(float(worth), 2), 0.0), "availableUsd": _num(view.get("freeForNewPutsUsd")),
-            "positions": positions[:LIMIT], "orders": orders[:LIMIT]}
+    out = {"wallet": wallet, "asOf": as_of or _iso(time.time() * 1000), "currency": "USD",
+           "valueUsd": max(round(float(worth), 2), 0.0), "availableUsd": None,
+           "positions": positions[:LIMIT], "orders": orders[:LIMIT]}
+    if view.get("exists", bool(subs)):
+        out["summary"] = summary_of(view)
+    return out
 
 
 def shown(value):
@@ -259,7 +328,7 @@ def heads_up_of(rec, spot, now):
     return ("heads_up_call_under" if spot <= strike else "heads_up_call_above"), v
 
 
-def outcome_of(rec, settled, pnl):
+def outcome_of(rec, settled, pnl, cash=None):
     size, call, strike = abs(rec["size"]), rec["kind"] == "C", rec["strike"]
     owed = intrinsic(rec, settled)
     bought = rec["size"] > 0
@@ -273,7 +342,8 @@ def outcome_of(rec, settled, pnl):
             return "settled_bought_paid", {**v, "paid": money(owed)}
         return "settled_bought_worthless", v
     if not call and settled >= strike:
-        return "settled_put_kept", {**v, "collateral": money(strike * size)}
+        freed = strike * size if cash is None else min(strike * size, max(cash, 0.0))
+        return "settled_put_kept", {**v, "collateral": money(freed)}
     if not call:
         return "settled_put_assigned", {**v, "size": fmt(size), "owe": money(owed)}
     if settled <= strike:
@@ -305,6 +375,14 @@ def held_of(view):
     return held
 
 
+def cash_of(view, sub):
+    """The USDC the subaccount holds now, or None when unread: a part-collateral put frees only that."""
+    for a in view.get("accounts") or []:
+        if a.get("subaccountId") == sub:
+            return a.get("usdc")
+    return None
+
+
 def notices_of(view, settlements, spots, now, preview=False, placed=None):
     """(notices, awakeUntil) for what the account held and settled. `settlements` is None when
     Derive's history could not be read (only the settled notices are then dropped); `spots` maps an
@@ -326,7 +404,7 @@ def notices_of(view, settlements, spots, now, preview=False, placed=None):
         age = now - row["expirySec"]
         if not rec or not row.get("price") or not 0 <= age <= SETTLED_SPAN_SECONDS:
             continue
-        kind, values = outcome_of(rec, row["price"], row.get("pnl"))
+        kind, values = outcome_of(rec, row["price"], row.get("pnl"), cash_of(view, row["subaccountId"]))
         n = notice("%ssettled:%s:%s" % (prefix, row["subaccountId"], row["instrument"]), row["instrument"], "settled", kind,
                    values, row["expirySec"] + SETTLED_SPAN_SECONDS, placed)
         if n:
@@ -405,6 +483,7 @@ def _read(address):
         import venue
         moving = venue.moving_now(address, True, deadline=started + READ_BUDGET_SECONDS)
         body = account.read_derive(address, ids, universes=False)
+        checked_at = time.time()
     except derive.DeriveError as exc:
         text = str(exc)
         if derive.throttled(exc):
@@ -429,7 +508,7 @@ def _read(address):
     notices, awake = notices_of(view, settlements, spots, now, preview,
                                 lambda subject: rail.placed_from_of(address, subject))
     out = {"ok": True, "status": "done", "data": to_portfolio(address, view), "notices": notices,
-           "awakeUntil": awake}
+           "awakeUntil": awake, "checkedAt": venue._iso(checked_at)}
     try:
         out["closeOut"] = venue.close_out(address, view, deadline=started + READ_BUDGET_SECONDS, moving=moving)
     except (rail.Unreadable, rail.Refused):

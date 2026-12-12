@@ -27,6 +27,15 @@ SCRIPTS = ROOT / "scripts"
 WALLET = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"
 
 
+REAL_LANDING = transit.landing
+
+
+def setUpModule():
+    patch = mock.patch.object(transit, "landing", lambda *a, **k: None)
+    patch.start()
+    unittest.addModuleCleanup(patch.stop)
+
+
 class Platforms(td.Harness):
     def setUp(self):
         super().setUp()
@@ -83,9 +92,20 @@ class Platforms(td.Harness):
         self.background(world, *td.OPEN)
         self.assertEqual(len(self.synced_now()), 1, "a replay refreshes nothing")
 
+    def test_an_accepted_withdrawal_in_chat_refreshes_at_once(self):
+        world = td.World(subs=[td.sub(7, 1, "12.34")])
+        world.d_private_withdraw = lambda p: {"status": "requested", "operation_id": "op-9"}
+        args = ["withdraw", "--amount", "5", "--idempotency-key", "k:chat"]
+        self.run_cli(world, *args)
+        world.sign(world.card("sign-message"))
+        world.sign(world.card("sign-typed-data"))
+        code, out, _ = self.run_cli(world, *args)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.synced_now(), [(0, self.sync())])
+
     def test_a_refused_trade_refreshes_nothing_and_says_so_on_stdout(self):
-        world = td.World(subs=[td.sub(7, 1, 10)])
-        code, out, err = self.run_cli(world, *td.OPEN)
+        world = td.World()
+        code, out, err = self.run_cli(world, *[a if a != "300" else "299" for a in td.OPEN])
         self.assertEqual(code, 2)
         self.assertEqual((out["ok"], out["error"]["code"]), (False, "refused"))
         self.assertIn(out["error"]["message"], err)
@@ -99,7 +119,7 @@ class Platforms(td.Harness):
         world.sign(world.card("sign-typed-data"))
         code, out, err = self.background(world, *args)
         self.assertEqual(code, 0, err)
-        self.assertEqual(self.synced_now(), [(rail.SETTLE_SEC, self.sync())])
+        self.assertEqual(self.synced_now(), [(0, self.sync())])
 
     def watcher(self, reads, plan, ledger=None):
         """Runs the balance watcher over `reads` (account views) from `plan`; the refreshes it made."""
@@ -174,6 +194,25 @@ class Platforms(td.Harness):
         self.assertEqual(spawned[0][-3:], ["watch-balance", "--wallet", td.OWNER])
         plan = rail._read_watch(td.OWNER)
         self.assertEqual((plan["deposit_from"], list(plan["orders"])), (20, ["o-9"]))
+
+    def test_a_duty_trade_refreshes_its_own_wallets_row_the_butler_does_not(self):
+        refreshed = []
+        args = types.SimpleNamespace(op="open", idempotency_key="k:open", dry_run=False)
+        with mock.patch.object(rail, "_attempt", lambda run, a, an: (0, {"order_id": "o-1"}, None, False)), \
+                mock.patch.object(rail, "refresh_platforms", lambda w, delay=0: refreshed.append((w, delay))), \
+                mock.patch.dict(rail.WALLET, {"override": td.OWNER}), \
+                mock.patch.object(rail, "IN_DUTY", True), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(rail.serve(lambda a: None, args, Exception), 0)
+        self.assertEqual(refreshed, [(rail.checksummed(td.OWNER), rail.SETTLE_SEC)])
+        refreshed.clear()
+        with mock.patch.object(rail, "_attempt", lambda run, a, an: (0, {"waiting_for": "signature"}, None, False)), \
+                mock.patch.object(rail, "refresh_platforms", lambda w, delay=0: refreshed.append((w, delay))), \
+                mock.patch.object(rail, "watch", lambda out, key: out), \
+                mock.patch.object(rail, "IN_DUTY", True), \
+                contextlib.redirect_stdout(io.StringIO()):
+            rail.serve(lambda a: None, args, Exception)
+        self.assertEqual(refreshed, [])
 
     def test_outside_a_butler_nothing_is_kept_or_run(self):
         with mock.patch.object(rail.shutil, "which", lambda name: None), \
@@ -608,7 +647,10 @@ class InTransit(unittest.TestCase):
         self.logs.append({"blockNumber": hex(block), "data": hex(int(usd * 1e6)), "transactionHash": tx, "logIndex": "0x0"})
 
     def left(self):
-        return transit._read()["records"].get(WALLET.lower(), [])
+        return [r for r in transit._read()["records"].get(WALLET.lower(), []) if not r.get("deliveredAt")]
+
+    def pending(self, got):
+        return round(sum(i["amountUsd"] for i in got["items"] if not i.get("deliveredAt")), 6)
 
     def receipt(self, tx, usd, to=None, payer=None, status="0x1"):
         pad = lambda a: "0x" + a[2:].lower().rjust(64, "0")
@@ -621,7 +663,7 @@ class InTransit(unittest.TestCase):
         self.add()
         self.history = [{"operation_id": "op-1", "batch_status": "Pending", "amount": "25", "tx_hash": tx}]
         self.receipt(tx, 24.0)
-        self.assertEqual(self.run_it()["usd"], 0.0)
+        self.assertEqual(self.pending(self.run_it()), 0.0)
         self.assertEqual(self.left(), [])
         self.assertIn("%s:0x7" % tx, [c["id"] for c in transit._read()["consumed"][WALLET.lower()]])
 
@@ -632,7 +674,7 @@ class InTransit(unittest.TestCase):
             transit._update(lambda d: d["records"].pop(WALLET.lower(), None))
             self.add()
             self.receipt(tx, kw.get("usd", 24.0), to=kw.get("to"), status=kw.get("status", "0x1"))
-            self.assertEqual(self.run_it()["usd"], 25.0, kw)
+            self.assertEqual(self.pending(self.run_it()), 25.0, kw)
 
     def test_two_withdrawals_of_the_same_amount_are_each_proved_by_their_own_tx_hash(self):
         a, b = "0x" + "aa" * 32, "0x" + "bb" * 32
@@ -642,9 +684,9 @@ class InTransit(unittest.TestCase):
                         {"operation_id": "op-2", "batch_status": "Pending", "amount": "25", "tx_hash": b}]
         self.receipt(a, 24.0)
         got = self.run_it()
-        self.assertEqual((got["usd"], [r["operationId"] for r in self.left()]), (25.0, ["op-2"]))
+        self.assertEqual((self.pending(got), [r["operationId"] for r in self.left()]), (25.0, ["op-2"]))
         self.receipt(b, 24.0)
-        self.assertEqual(self.run_it()["usd"], 0.0)
+        self.assertEqual(self.pending(self.run_it()), 0.0)
 
     def test_clear_accepts_a_tx_hash_confirmed_on_chain(self):
         tx = "0x" + "cd" * 32
@@ -663,7 +705,7 @@ class InTransit(unittest.TestCase):
         self.LATEST += 40
         self.land(24.5, block=self.LATEST - 5)
         got = self.run_it()
-        self.assertEqual((got["usd"], got["unreadable"], self.left()), (0.0, None, []))
+        self.assertEqual((self.pending(got), got["unreadable"], self.left()), (0.0, None, []))
 
     def test_it_is_scanned_from_the_block_it_was_recorded_in_and_resumes(self):
         self.add(block=19_990_000)
@@ -671,17 +713,17 @@ class InTransit(unittest.TestCase):
         self.assertEqual(self.left()[0]["scanned"], self.LATEST)
         self.LATEST += 100
         self.land(24.5, block=self.LATEST - 5)
-        self.assertEqual(self.run_it()["usd"], 0.0)
+        self.assertEqual(self.pending(self.run_it()), 0.0)
 
     def test_an_old_record_is_still_found_beyond_one_chunk(self):
         self.add(ago=40000, block=19_950_000)
         self.land(24.9, block=19_960_000)
-        self.assertEqual(self.run_it()["usd"], 0.0)
+        self.assertEqual(self.pending(self.run_it()), 0.0)
 
     def test_settled_in_derive_s_history_alone_confirms_it(self):
         self.add()
         self.history = [{"operation_id": "op-1", "batch_status": "Settled", "amount": "25"}]
-        self.assertEqual(self.run_it()["usd"], 0.0)
+        self.assertEqual(self.pending(self.run_it()), 0.0)
         self.assertEqual(self.left(), [])
 
     def test_the_history_is_not_read_when_the_chain_confirms_everything(self):
@@ -695,18 +737,18 @@ class InTransit(unittest.TestCase):
         self.land(23.9)
         self.land(25.5, tx="0xbb")
         self.land(25.0, block=18_000_000, tx="0xcc")
-        self.assertEqual(self.run_it()["usd"], 25.0)
+        self.assertEqual(self.pending(self.run_it()), 25.0)
 
     def test_one_transfer_confirms_one_record_across_calls(self):
         self.add(ago=900, op="a")
         self.add(ago=600, op="b")
         self.land(24.8)
-        self.assertEqual(self.run_it()["usd"], 25.0)
-        self.assertEqual(self.run_it()["usd"], 25.0)
+        self.assertEqual(self.pending(self.run_it()), 25.0)
+        self.assertEqual(self.pending(self.run_it()), 25.0)
         self.assertEqual(len(self.left()), 1)
         self.LATEST += 100
         self.land(24.8, block=self.LATEST - 5, tx="0xdd")
-        self.assertEqual(self.run_it()["usd"], 0.0)
+        self.assertEqual(self.pending(self.run_it()), 0.0)
 
     def test_consumed_transfers_are_pruned_after_a_week(self):
         self.add()
@@ -790,7 +832,8 @@ class InTransit(unittest.TestCase):
 
     def test_precheck_reports_what_is_in_transit_and_blocks_on_unreadable(self):
         with mock.patch.object(venue, "_read", lambda address, before=None: view(0)), mock.patch.object(
-                venue.transit, "in_transit", lambda a, n, account=True, deadline=None: {"usd": 25.0, "items": [], "unreadable": None}):
+                venue.transit, "in_transit", lambda a, n, account=True, deadline=None: {
+                    "usd": 25.0, "items": [{"amountUsd": 25.0, "at": self.NOW - 60, "id": "r"}], "unreadable": None}):
             self.assertEqual(venue.precheck(WALLET)["inTransitUsd"], 25.0)
         with mock.patch.object(venue, "_read", lambda address, before=None: view(0)), mock.patch.object(
                 venue.transit, "in_transit", lambda a, n, account=True, deadline=None: {"usd": 0, "items": [], "unreadable": "stuck"}):
@@ -916,6 +959,251 @@ class DepositsInTransit(unittest.TestCase):
         self.assertEqual(calls[1][1]["page"], 1)
 
 
+class Moves(unittest.TestCase):
+    NOW = 1_800_000_000
+    LATEST = 20_000_000
+    TX = "0x" + "ab" * 32
+    LANDED_TX = "0x" + "cd" * 32
+    DEPOSIT_TX = "0x" + "ee" * 32
+    DEPOSIT_TO = "0x" + "d0" * 20
+    KEY = "deposit:svc:0"
+    FIRST = {"chainId": 1, "token": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", "balance": 10.3,
+             "at": "2027-01-15T07:49:59+00:00"}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        patch = mock.patch.object(rail, "STATE_DIR", self.tmp.name)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.logs, self.blocks, self.history, self.pending = [], {}, [], []
+        self.balance, self.balance_down, self.clock, self.actions = 10.3, False, self.NOW, {}
+
+    def chain(self, method, params, deadline, now):
+        if method == "eth_blockNumber":
+            return hex(self.LATEST)
+        if method == "eth_getLogs":
+            lo, hi = int(params[0]["fromBlock"], 16), int(params[0]["toBlock"], 16)
+            return [l for l in self.logs if lo <= int(l["blockNumber"], 16) <= hi]
+        if method == "eth_getTransactionReceipt":
+            return None
+        if method == "eth_call":
+            if self.balance_down:
+                raise transit.Failed("rpc down")
+            return hex(int(self.balance * 1e6))
+        return {"timestamp": hex(self.blocks.get(int(params[0], 16), self.NOW))}
+
+    def patched(self):
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(transit, "_chain", self.chain))
+        stack.enter_context(mock.patch.object(transit, "_history", lambda a: transit.parse_history(self.history)))
+        stack.enter_context(mock.patch.object(transit, "_pending_deposits", lambda a, d, n: self.pending))
+        stack.enter_context(mock.patch.object(transit, "_applied_actions", lambda since, d, n: self.actions))
+        stack.enter_context(mock.patch.object(transit, "landing", REAL_LANDING))
+        stack.enter_context(mock.patch.object(venue, "_read", lambda address, before=None: before(False)))
+        return stack
+
+    def close_out(self):
+        with self.patched():
+            return venue.close_out(WALLET, None, now=lambda: self.clock)
+
+    def precheck(self):
+        with self.patched():
+            return venue.precheck(WALLET, now=lambda: self.clock)
+
+    def withdrawal(self, amount=25.0, ago=600, baseline=True):
+        rec = {"id": "r-op-1", "amountUsd": amount, "maxFeeUsd": 1.0, "at": self.NOW - ago, "operationId": "op-1",
+               "block": 19_999_000, "scanned": None}
+        if baseline:
+            rec["wallet"] = {"balance": 10.3, "at": self.NOW - ago - 1}
+        transit._update(lambda d: d["records"].setdefault(WALLET.lower(), []).append(rec))
+        self.history = [{"operation_id": "op-1", "batch_status": "Pending", "amount": str(amount), "tx_hash": self.TX}]
+
+    def deposit(self, usd, sent=25.0, trade_id="trade-77"):
+        transit.note_deposit(WALLET, lambda: self.NOW - 900, send={"key": self.KEY, "usd": sent, "chainId": 1,
+                                                                 "address": self.DEPOSIT_TO})
+        if trade_id:
+            self.assertTrue(transit.note_trade(WALLET, self.KEY, trade_id, lambda: self.NOW - 890))
+        self.pending = [{"action_id": None, "asset": transit.DEPOSIT_USDC, "amount": str(int(usd * 1e6)),
+                         "status": "detected", "below_min_deposit": False, "timestamp": (self.NOW - 300) * 1000,
+                         "tx_hash": self.DEPOSIT_TX}]
+
+    def test_a_pending_withdrawal_is_an_out_move_with_the_wallet_read_after_it(self):
+        self.withdrawal()
+        out = self.close_out()
+        self.assertEqual(out["moves"], [{
+            "id": "wd:r-op-1", "dir": "out", "usd": 25.0, "startedAt": "2027-01-15T07:50:00+00:00", "maxFeeUsd": 1.0,
+            "txHash": self.TX, "wallet": {"chainId": 1, "token": transit.USDC, "balance": 10.3,
+                                          "at": "2027-01-15T07:49:59+00:00"}}])
+        self.assertEqual((out["inTransitUsd"], out["landing"]["balance"]), (25.0, 10.3))
+        self.assertEqual(out["moves"][0]["maxFeeUsd"], float(derive.WITHDRAW_MAX_FEE_USD))
+
+    def test_a_landed_withdrawal_stays_delivered_for_30_minutes_then_is_dropped(self):
+        self.withdrawal()
+        self.close_out()
+        self.LATEST += 40
+        self.logs.append({"blockNumber": hex(self.LATEST - 5), "data": hex(int(24.5 * 1e6)),
+                          "transactionHash": self.LANDED_TX, "logIndex": "0x0"})
+        self.blocks[self.LATEST - 5] = self.NOW - 120
+        self.balance = 34.8
+        self.clock = self.NOW + 60
+        out = self.close_out()
+        move = out["moves"][0]
+        self.assertEqual(move, {"id": "wd:r-op-1", "dir": "out", "usd": 25.0, "startedAt": "2027-01-15T07:50:00+00:00",
+                                "maxFeeUsd": 1.0, "txHash": self.LANDED_TX, "deliveredAt": "2027-01-15T07:58:00+00:00",
+                                "wallet": self.FIRST})
+        self.assertEqual(out["inTransitUsd"], 0)
+        self.assertNotIn("landing", out)
+        self.assertEqual({s["key"]: s["state"] for s in out["steps"]}["withdraw"], "skipped")
+        self.clock = self.NOW + 1500
+        later = self.close_out()["moves"][0]
+        self.assertEqual((later["deliveredAt"], later["wallet"]), ("2027-01-15T07:58:00+00:00", self.FIRST))
+        self.clock = self.NOW + 1700
+        out = self.close_out()
+        self.assertEqual((out["moves"], out["inTransitUsd"]), ([], 0))
+        self.assertEqual(transit._read()["records"], {})
+
+    def test_a_pending_deposit_is_an_in_move_with_the_trade_that_sent_it(self):
+        self.deposit(24.8)
+        out = self.close_out()
+        self.assertEqual(out["moves"], [{"id": "dep:" + self.DEPOSIT_TX, "dir": "in", "usd": 24.8,
+                                         "startedAt": "2027-01-15T07:55:00+00:00", "txHash": self.DEPOSIT_TX,
+                                         "tradeId": "trade-77"}])
+        self.assertEqual(out["depositTo"], [{"chainId": 1, "address": self.DEPOSIT_TO}])
+        self.assertNotIn("wallet", out["moves"][0])
+
+    def credit(self, ago=60):
+        self.pending = [dict(self.pending[0], status="confirmed", action_id=9)]
+        self.actions = {9: {"status": "applied", "at": self.NOW - ago}}
+
+    def test_a_credited_deposit_stays_listed_delivered_for_30_minutes_out_of_in_transit(self):
+        self.deposit(24.8)
+        self.assertNotIn("deliveredAt", self.close_out()["moves"][0])
+        self.credit()
+        out = self.close_out()
+        self.assertEqual(out["moves"], [{"id": "dep:" + self.DEPOSIT_TX, "dir": "in", "usd": 24.8,
+                                         "startedAt": "2027-01-15T07:55:00+00:00", "txHash": self.DEPOSIT_TX,
+                                         "tradeId": "trade-77", "deliveredAt": "2027-01-15T07:59:00+00:00"}])
+        self.assertEqual(out["inTransitUsd"], 0)
+        self.assertNotIn("landing", out)
+        self.assertEqual({s["key"]: s["state"] for s in out["steps"]}["withdraw"], "skipped")
+        self.clock = self.NOW + 1739
+        self.assertEqual(self.close_out()["moves"][0]["deliveredAt"], "2027-01-15T07:59:00+00:00")
+        self.clock = self.NOW + 1740
+        self.assertEqual((self.close_out()["moves"], self.close_out()["inTransitUsd"]), ([], 0))
+
+    def test_a_deposit_credited_before_it_was_ever_seen_pending_is_listed_delivered(self):
+        self.deposit(24.8)
+        self.credit(ago=600)
+        out = self.precheck()
+        self.assertEqual((out["moves"][0]["deliveredAt"], out["moves"][0]["tradeId"], out["inTransitUsd"]),
+                         ("2027-01-15T07:50:00+00:00", "trade-77", 0))
+        self.assertLessEqual(out["moves"][0]["startedAt"], out["moves"][0]["deliveredAt"])
+        self.assertEqual(out["moves"], self.close_out()["moves"])
+        self.actions = {9: "applied"}
+        self.assertEqual(self.close_out()["moves"], [])
+
+    def test_the_credit_time_is_the_applied_action_s_update(self):
+        body = {"result": {"actions": [{"action_id": 9, "status": "applied", "updated_at": 1796976134428}],
+                           "pagination": {"num_pages": 1}}}
+        with mock.patch.object(transit.rail, "http_json", lambda *a, **k: body):
+            got = transit._applied_actions(0, self.NOW + 20, lambda: self.NOW)
+        self.assertEqual(got, {9: {"status": "applied", "at": 1796976134.428}})
+
+    def test_a_deposit_no_trade_explains_carries_no_trade_id(self):
+        self.deposit(5.0)
+        self.assertNotIn("tradeId", self.close_out()["moves"][0])
+        self.deposit(24.8, trade_id=None)
+        self.assertNotIn("tradeId", self.close_out()["moves"][0])
+        self.assertFalse(transit.note_trade(WALLET, "other:key", "t-9", lambda: self.NOW))
+
+    def test_in_transit_is_the_sum_of_the_moves_and_precheck_agrees_with_close_out(self):
+        self.withdrawal(amount=12.345)
+        self.deposit(24.8)
+        full, pre = self.close_out(), self.precheck()
+        self.assertEqual([m["dir"] for m in full["moves"]], ["out", "in"])
+        self.assertEqual(full["inTransitUsd"], round(sum(m["usd"] for m in full["moves"]), 2))
+        self.assertEqual(full["inTransitUsd"], 37.15)
+        self.assertEqual(len({m["id"] for m in full["moves"]}), 2)
+        for k in ("moves", "inTransitUsd", "depositTo", "landing", "steps"):
+            self.assertEqual(pre[k], full[k], k)
+
+    def test_a_failed_balance_read_leaves_out_only_the_wallet(self):
+        self.withdrawal(baseline=False)
+        self.balance_down = True
+        out = self.close_out()
+        self.assertNotIn("wallet", out["moves"][0])
+        self.assertEqual((out["moves"][0]["id"], out["moves"][0]["txHash"], out["inTransitUsd"]), ("wd:r-op-1", self.TX, 25.0))
+        self.assertNotIn("landing", out)
+
+    def test_a_reading_taken_after_the_withdrawal_started_is_never_its_baseline(self):
+        self.withdrawal(baseline=False)
+        out = self.close_out()
+        self.assertNotIn("wallet", out["moves"][0])
+        self.assertEqual(out["landing"]["balance"], 10.3)
+        self.assertNotIn("wallet", transit._read()["records"][WALLET.lower()][0])
+        transit.note_baseline(WALLET, "r-op-1", 10.3, self.NOW)
+        self.assertNotIn("wallet", transit._read()["records"][WALLET.lower()][0])
+        self.assertTrue(transit.note_baseline(WALLET, "r-op-1", 9.0, self.NOW - 700))
+        self.assertEqual(transit._read()["records"][WALLET.lower()][0]["wallet"], {"balance": 9.0, "at": self.NOW - 700})
+
+    def test_begin_stores_the_wallet_balance_read_before_the_withdrawal_as_its_baseline(self):
+        with self.patched():
+            rid = transit.begin(WALLET, 25.0, 1.0, now=lambda: self.NOW)
+        [rec] = transit._read()["records"][WALLET.lower()]
+        self.assertEqual(rec["id"], rid)
+        self.assertEqual(rec["wallet"], {"balance": 10.3, "at": self.NOW})
+        self.assertLessEqual(rec["wallet"]["at"], rec["at"])
+
+    def test_begin_without_a_balance_reading_starts_nothing(self):
+        self.balance_down = True
+        with self.patched(), self.assertRaisesRegex(rail.Unreadable, "nothing was withdrawn"):
+            transit.begin(WALLET, 25.0, 1.0, now=lambda: self.NOW)
+        self.assertEqual(transit._read()["records"].get(WALLET.lower(), []), [])
+
+    def test_the_baseline_is_the_first_reading_even_once_a_later_one_holds_the_landed_money(self):
+        self.withdrawal()
+        self.assertEqual(self.close_out()["moves"][0]["wallet"], self.FIRST)
+        self.balance, self.clock = 34.8, self.NOW + 60
+        out = self.close_out()
+        self.assertEqual((out["moves"][0]["wallet"], out["landing"]["balance"]), (self.FIRST, 34.8))
+        self.assertEqual(transit._read()["records"][WALLET.lower()][0]["wallet"], {"balance": 10.3, "at": self.NOW - 601})
+
+    def test_in_transit_leaves_out_delivered_moves_and_the_withdraw_step_matches_it(self):
+        self.withdrawal()
+        self.close_out()
+        rec = {"id": "r-op-2", "amountUsd": 7.5, "maxFeeUsd": 1.0, "at": self.NOW - 60, "operationId": "op-2",
+               "block": 19_999_900, "scanned": None}
+        transit._update(lambda d: d["records"][WALLET.lower()].append(rec))
+        self.history.append({"operation_id": "op-2", "batch_status": "Pending", "amount": "7.5"})
+        self.LATEST += 40
+        self.logs.append({"blockNumber": hex(self.LATEST - 5), "data": hex(int(24.5 * 1e6)),
+                          "transactionHash": self.LANDED_TX, "logIndex": "0x0"})
+        self.clock = self.NOW + 60
+        full, pre = self.close_out(), self.precheck()
+        undelivered = [m for m in full["moves"] if not m.get("deliveredAt")]
+        self.assertEqual([m["id"] for m in full["moves"]], ["wd:r-op-1", "wd:r-op-2"])
+        self.assertEqual((full["inTransitUsd"], round(sum(m["usd"] for m in undelivered), 2)), (7.5, 7.5))
+        self.assertEqual((pre["inTransitUsd"], pre["moves"]), (7.5, full["moves"]))
+        withdraw = {s["key"]: s for s in pre["steps"]}["withdraw"]
+        self.assertEqual((withdraw["state"], withdraw["usd"]), ("current", 7.5))
+
+    def test_the_cli_notes_a_duty_s_deposit_trade(self):
+        transit.note_deposit(WALLET, send={"key": self.KEY, "usd": 25.0, "chainId": 1, "address": self.DEPOSIT_TO})
+        with mock.patch.object(rail, "IN_DUTY", False), mock.patch.object(rail, "AUTO_EXECUTE", False), \
+                mock.patch.dict(rail.WALLET, {"override": None}), \
+                contextlib.redirect_stdout(io.StringIO()) as printed, contextlib.redirect_stderr(io.StringIO()):
+            code = derive.main(["deposit-sent", "--idempotency-key", self.KEY, "--trade-id", "trade-77",
+                                "--wallet", WALLET, "--auto-execute"])
+        self.assertEqual((code, json.loads(printed.getvalue())["tradeId"]), (0, "trade-77"))
+        self.assertEqual(transit._read()["sends"][WALLET.lower()][0]["tradeId"], "trade-77")
+        with mock.patch.object(rail, "IN_DUTY", False), mock.patch.object(rail, "AUTO_EXECUTE", False), \
+                mock.patch.dict(rail.WALLET, {"override": None}), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(derive.main(["deposit-sent", "--idempotency-key", self.KEY, "--trade-id", "bad id!",
+                                          "--wallet", WALLET, "--auto-execute"]), 2)
+
+
 class ReadOrder(unittest.TestCase):
     NOW = 1_800_000_000
 
@@ -941,6 +1229,25 @@ class ReadOrder(unittest.TestCase):
                 mock.patch.object(venue.transit, "in_transit", moving):
             out = venue.precheck(WALLET, now=lambda: self.NOW)
         self.assertEqual((out["freeUsd"], out["inTransitUsd"]), (25.0, 25.0))
+
+    def test_the_portfolio_stamps_checked_at_after_both_reads_and_the_delivered_moves_precede_it(self):
+        moving = lambda address, now, account=True, deadline=None: {
+            "usd": 25.0, "unreadable": None,
+            "items": [{"kind": "deposit", "amountUsd": 25.0, "at": self.NOW - 60, "deliveredAt": self.NOW - 30}]}
+        view = lambda *a, **k: {"account": {"exists": True, "freeForNewPutsUsd": 25.0, "positions": [],
+                                            "openOrders": [], "usdc": 25.0, "worthUsd": 25.0, "accounts": []}}
+        with mock.patch.object(portfolio, "read_only", lambda: None), \
+                mock.patch.object(portfolio, "_login", lambda a: None), \
+                mock.patch.object(portfolio.account, "derive_subaccount_ids", lambda a, h=None: [7]), \
+                mock.patch.object(portfolio.account, "read_derive", view), \
+                mock.patch.object(portfolio, "venue_inputs", lambda *a: ([], [])), \
+                mock.patch.object(portfolio.time, "time", lambda: self.NOW + 5), \
+                mock.patch.object(venue.transit, "in_transit", moving):
+            out = portfolio.read(WALLET)
+        self.assertEqual(out["checkedAt"], venue._iso(self.NOW + 5))
+        [move] = out["closeOut"]["moves"]
+        self.assertLessEqual(move["deliveredAt"], out["checkedAt"])
+        self.assertEqual((out["closeOut"]["freeUsd"], out["closeOut"]["inTransitUsd"]), (25.0, 0))
 
     def test_the_portfolio_reads_money_in_transit_before_the_account(self):
         moving, view = self.credited_between_reads()
@@ -1005,6 +1312,8 @@ class CloseOutSteps(unittest.TestCase):
 
 class CloseOut(unittest.TestCase):
     NOW = 1_800_000_000
+    WITHDRAWING = {"usd": 25.0, "items": [{"amountUsd": 25.0, "at": NOW - 600, "operationId": "op", "id": "r"}],
+                   "unreadable": None}
     NAME = "ETH-20261225-3000-C"
     LATER = "ETH-20271225-3000-P"
     INST = {**td.Pricing.INST, "instrument_name": NAME, "amount_step": "0.01"}
@@ -1051,15 +1360,87 @@ class CloseOut(unittest.TestCase):
         self.assertEqual(out["orders"][0]["key"], "o-1")
         self.assertEqual(out["held"], [])
 
-    def test_a_sold_put_is_worth_its_locked_collateral_less_its_buy_back(self):
-        view = self.account(free=7.43)
-        view["positions"] = [{"instrument": "ETH-20261211-1450-P", "size": -0.1, "valueUsd": -0.77,
-                              "markPerUnitUsd": 7.7, "entryPricePerUnitUsd": 4.86, "expirySec": self.NOW + 86400}]
-        view["openOrders"] = []
+    STAGING_PUTS = [
+        {"instrument": "ETH-20261218-1350-P", "size": -0.1, "valueUsd": 9.4, "markPerUnitUsd": 94.0,
+         "entryPricePerUnitUsd": 70.0, "expirySec": 1_800_000_000 + 86400 * 7},
+        {"instrument": "ETH-20261218-1250-P", "size": -0.1, "valueUsd": 2.5, "markPerUnitUsd": 25.0,
+         "entryPricePerUnitUsd": 20.0, "expirySec": 1_800_000_000 + 86400 * 7}]
+
+    def staging(self, usdc=101.8, puts=None, orders=()):
+        puts = [dict(p) for p in (self.STAGING_PUTS if puts is None else puts)]
+        return {"exists": True, "usdc": usdc, "freeForNewPutsUsd": 69.46, "positions": puts,
+                "openOrders": list(orders), "accounts": [{"usdc": usdc, "positions": puts}]}
+
+    def entry(self, view):
         with self.patched(None):
             out = venue.close_out(WALLET, view, now=lambda: self.NOW)
-        self.assertEqual(out["positions"][0]["valueUsd"], 144.23)
-        self.assertEqual(round(out["freeUsd"] + out["positions"][0]["valueUsd"], 2), 151.66)
+        total = out["freeUsd"] + sum(p["valueUsd"] for p in out["positions"]) + sum(
+            o["reservedUsd"] or 0 for o in out["orders"])
+        return out, round(total, 2)
+
+    def test_the_staging_account_is_worth_its_usdc_less_the_buy_backs_never_the_sum_of_collateral_shares(self):
+        out, total = self.entry(self.staging())
+        self.assertEqual(out["freeUsd"], 89.9)
+        self.assertEqual([p["valueUsd"] for p in out["positions"]], [0.0, 0.0])
+        self.assertEqual(total, 89.9)
+        self.assertLess(total, 101.8)
+        self.assertEqual([p["title"] for p in out["positions"]],
+                         ["Sold 0.1 ETH-20261218-1350-P", "Sold 0.1 ETH-20261218-1250-P"])
+        self.assertEqual([p["size"] for p in out["positions"]], [-0.1, -0.1])
+        self.assertEqual(out["held"], [])
+        withdraw = {s["key"]: s for s in out["steps"]}["withdraw"]
+        self.assertEqual(withdraw["usd"], 89.9)
+
+    def test_a_rising_mark_lowers_the_total(self):
+        _, before = self.entry(self.staging())
+        worse = [dict(p, valueUsd=p["valueUsd"] * 2) for p in self.STAGING_PUTS]
+        _, after = self.entry(self.staging(puts=worse))
+        self.assertLess(after, before)
+        self.assertEqual(round(before - after, 2), 11.9)
+
+    def test_a_bought_option_adds_its_mark_value_and_a_sold_one_adds_nothing(self):
+        bought = {"instrument": "ETH-20261225-3000-P", "size": 0.5, "valueUsd": 5.0, "markPerUnitUsd": 10.0,
+                  "entryPricePerUnitUsd": 8.0, "expirySec": self.NOW + 86400 * 400}
+        out, total = self.entry(self.staging(puts=self.STAGING_PUTS + [bought]))
+        self.assertEqual([p["valueUsd"] for p in out["positions"]], [0.0, 0.0, 5.0])
+        self.assertEqual(total, 94.9)
+
+    def test_resting_orders_are_counted_once_not_in_cash_and_in_their_reserve(self):
+        order = {"orderId": "o-1", "accountId": 7, "side": "buy", "size": 1, "filledSize": 0, "status": "open",
+                 "reduceOnly": False, "instrument": "ETH-20261225-3000-C", "limitPricePerUnitUsd": 2}
+        out, total = self.entry(self.staging(orders=[order]))
+        self.assertEqual(out["orders"][0]["reservedUsd"], 2.0)
+        self.assertEqual((out["freeUsd"], total), (87.9, 89.9))
+
+    def test_an_account_whose_buy_backs_exceed_its_usdc_counts_no_cash_and_says_so(self):
+        out, total = self.entry(self.staging(usdc=8.0))
+        self.assertEqual((out["freeUsd"], total), (0, 0.0))
+        [row] = [h for h in out["held"] if h["key"] == "underwater"]
+        self.assertIn("$11.90", row["title"])
+        self.assertIn("$8.00", row["title"])
+        self.assertEqual(row["valueUsd"], 0)
+
+    def test_the_staging_entry_as_it_is_posted(self):
+        out, _ = self.entry(self.staging())
+        posted = {"freeUsd": out["freeUsd"], "positions": [{k: p[k] for k in ("key", "title", "valueUsd", "closable")}
+                                                           for p in out["positions"]]}
+        self.assertEqual(posted["freeUsd"], 89.9)
+
+    def test_withdraw_takes_the_whole_usdc_once_nothing_is_left_open(self):
+        calls = []
+        reads = iter([{"exists": True, "usdc": 101.8, "freeForNewPutsUsd": 69.46, "positions": [dict(self.STAGING_PUTS[0])],
+                       "openOrders": []},
+                      {"exists": True, "usdc": 92.4, "freeForNewPutsUsd": 30.0, "positions": [], "openOrders": []}])
+
+        def helper(address, *argv, **kw):
+            calls.append(argv[0])
+            return ({"filled_size": 0.1, "total_cost_usd": 9.4}, None) if argv[0] == "close" else ({}, None)
+
+        with mock.patch.object(venue, "_read", lambda address, before=None: next(reads)), \
+                mock.patch.object(venue, "_helper", helper), mock.patch.object(venue, "_book", self.book):
+            out = venue.withdraw(WALLET, True, now=lambda: self.NOW)
+        self.assertEqual(calls, ["close", "withdraw"])
+        self.assertEqual((out["pending"][0]["key"], out["pending"][0]["valueUsd"]), ("cash", 91.4))
 
     def test_an_empty_side_has_no_close_price_and_no_hold_when_everything_closes(self):
         view = self.account()
@@ -1073,17 +1454,120 @@ class CloseOut(unittest.TestCase):
             out = venue.close_out(WALLET, view, now=lambda: self.NOW)
         self.assertIsNone(out["holdUntil"])
 
+    def staging_view(self, **margins):
+        sub = {"subaccount_id": 7, "manager_id": 1, "subaccount_value": "99.51",
+               "collaterals": [{"asset_name": "USDC", "amount": "103.01"}],
+               "positions": [{"instrument_name": "ETH-20261225-1350-P", "amount": "-0.1", "average_price": "30",
+                              "mark_price": "20"},
+                             {"instrument_name": "ETH-20261225-1300-P", "amount": "-0.1", "average_price": "25",
+                              "mark_price": "15"}],
+               "open_orders": [], **margins}
+        return account.derive_account_of([account.derive_subaccount_view(sub, self.NOW * 1000)], {})
+
+    def test_the_entry_no_longer_carries_an_account_block(self):
+        view = self.staging_view(initial_margin="40", maintenance_margin="70")
+        with self.patched(view, self.QUIET):
+            out = venue.close_out(WALLET, view, now=lambda: self.NOW)
+            pre = venue.precheck(WALLET, now=lambda: self.NOW)
+        self.assertNotIn("account", out)
+        self.assertNotIn("account", pre)
+
+    def test_the_portfolio_summary_is_the_margin_lines_from_the_account_read(self):
+        view = self.staging_view(initial_margin="40", maintenance_margin="70")
+        out = portfolio.to_portfolio(WALLET, view)
+        got = {line["key"]: line for line in out["summary"]}
+        self.assertEqual(list(got), ["cash", "maintenance_margin", "margin_used", "available"])
+        self.assertEqual([(l["kind"], l["show"]) for l in out["summary"]],
+                         [("usd", "card"), ("usd", "card"), ("pct", "card"), ("usd", "card")])
+        self.assertEqual({k: l["value"] for k, l in got.items()},
+                         {"cash": 103.01, "maintenance_margin": 29.51, "margin_used": 29.7, "available": 73.5})
+        self.assertEqual(out["valueUsd"], 99.51)
+        positions = sum(p["valueUsd"] for p in out["positions"])
+        self.assertAlmostEqual(got["cash"]["value"] + positions, out["valueUsd"], places=2)
+
+    def test_negative_usdc_keeps_the_summary_adding_up(self):
+        sub = {"subaccount_id": 7, "manager_id": 1, "subaccount_value": "17.5",
+               "collaterals": [{"asset_name": "USDC", "amount": "-12.5"}],
+               "positions": [{"instrument_name": "ETH-20261225-1350-C", "amount": "1", "average_price": "25",
+                              "mark_price": "30"}],
+               "open_orders": [], "initial_margin": "5", "maintenance_margin": "8"}
+        view = account.derive_account_of([account.derive_subaccount_view(sub, self.NOW * 1000)], {})
+        out = portfolio.to_portfolio(WALLET, view)
+        got = {line["key"]: line["value"] for line in out["summary"]}
+        self.assertEqual(got["cash"], -12.5)
+        self.assertGreaterEqual(got["available"], 0)
+        positions = sum(p["valueUsd"] for p in out["positions"])
+        self.assertLessEqual(abs(got["cash"] + positions - out["valueUsd"]), 0.05)
+
+    def test_unread_margin_leaves_the_summary_values_null_and_no_account_means_no_summary(self):
+        out = portfolio.to_portfolio(WALLET, self.staging_view())
+        got = {line["key"]: line["value"] for line in out["summary"]}
+        self.assertEqual(got, {"cash": 103.01, "maintenance_margin": None, "margin_used": None, "available": None})
+        none = portfolio.to_portfolio(WALLET, {"exists": False, "accounts": [], "positions": [], "openOrders": []})
+        self.assertNotIn("summary", none)
+
+    def test_position_lines_carry_the_figures_and_never_a_collateral_line(self):
+        view = self.staging_view(initial_margin="40", maintenance_margin="70")
+        sold = portfolio.to_portfolio(WALLET, view)["positions"][0]
+        self.assertEqual([(l["key"], l["kind"], l["show"]) for l in sold["lines"]],
+                         [("buyback_now", "usd", "card"), ("premium_received", "usd", "card"),
+                          ("expires", "time", "card")])
+        self.assertEqual(sold["lines"][0]["value"], 2.0)
+        self.assertEqual(sold["lines"][1]["value"], 3.0)
+        self.assertEqual(sold["lines"][2]["value"], "2026-12-25T08:00:00Z")
+        self.assertTrue(sold["details"])
+        for line in sold["lines"]:
+            self.assertNotIn("ollateral", line["label"] + line["key"])
+        row = {"instrument_name": "ETH-20261225-1350-C", "amount": "0.1", "average_price": "30", "mark_price": "20"}
+        p = account.describe_position(row, account.derive_parts("ETH-20261225-1350-C"))
+        bought = portfolio._position(p, 7)
+        self.assertEqual([l["key"] for l in bought["lines"]], ["paid", "expires"])
+        self.assertEqual(bought["lines"][0]["value"], 3.0)
+
     def test_precheck_prints_the_numbers_close_out_does(self):
         view = self.account()
-        with self.patched(view, {"usd": 25.0, "items": [], "unreadable": None}):
+        with self.patched(view, self.WITHDRAWING):
             pre = venue.precheck(WALLET, now=lambda: self.NOW)
             full = venue.close_out(WALLET, view, now=lambda: self.NOW)
         self.assertEqual((pre["freeUsd"], pre["inTransitUsd"], pre["orders"]),
                          (full["freeUsd"], full["inTransitUsd"], full["orders"]))
-        self.assertEqual(pre["positions"], [{k: p[k] for k in ("key", "title", "valueUsd", "closable")}
+        self.assertEqual(pre["positions"], [{k: p[k] for k in venue.POSITION_FIELDS if p.get(k) is not None}
                                             for p in full["positions"]])
-        self.assertEqual(set(pre), {"venue", "readable", "reason", "freeUsd", "inTransitUsd", "positions", "orders", "steps"})
+        self.assertTrue(all("size" in p and "fairPrice" in p for p in pre["positions"]))
+        self.assertEqual(set(pre), {"venue", "readable", "reason", "freeUsd", "inTransitUsd", "positions", "orders", "steps",
+                                    "moves"})
+        self.assertEqual(pre["moves"], full["moves"])
         self.assertEqual(pre["steps"], full["steps"])
+
+    def test_money_in_transit_carries_the_wallet_usdc_seen_with_it(self):
+        view = self.account()
+        seen = {"chainId": 1, "token": transit.USDC, "balance": 10.3}
+        with self.patched(view, self.WITHDRAWING), \
+                mock.patch.object(transit, "landing", lambda *a, **k: seen):
+            pre = venue.precheck(WALLET, now=lambda: self.NOW)
+            full = venue.close_out(WALLET, view, now=lambda: self.NOW)
+        self.assertEqual((pre["landing"], full["landing"]), (seen, seen))
+        with self.patched(view), mock.patch.object(transit, "landing", lambda *a, **k: seen):
+            self.assertNotIn("landing", venue.close_out(WALLET, view, now=lambda: self.NOW))
+
+    def test_the_landing_balance_is_the_wallets_usdc_on_ethereum(self):
+        calls = []
+
+        def chain(method, params, deadline, now):
+            calls.append((method, params))
+            return hex(150_830_000)
+
+        with mock.patch.object(transit, "_chain", chain):
+            got = REAL_LANDING(WALLET, self.NOW + 20, lambda: self.NOW)
+        self.assertEqual(got, {"chainId": 1, "token": transit.USDC, "balance": 150.83})
+        self.assertEqual(calls[0][1][0]["to"], transit.USDC)
+        self.assertTrue(calls[0][1][0]["data"].endswith(WALLET[2:].lower()))
+
+        def broken(*a):
+            raise transit.Failed("down")
+
+        with mock.patch.object(transit, "_chain", broken):
+            self.assertIsNone(REAL_LANDING(WALLET, self.NOW + 20, lambda: self.NOW))
 
     def portfolio_read(self, view):
         with self.patched(None), mock.patch.object(portfolio, "read_only", lambda: None), \
@@ -1108,6 +1592,32 @@ class CloseOut(unittest.TestCase):
         self.assertEqual([(p["key"], p["closable"]) for p in close["positions"]],
                          [(p["key"], p["closable"]) for p in pre["positions"]])
 
+    def test_a_sold_put_reads_as_premium_buy_back_and_full_collateral_with_no_available_cash(self):
+        row = {"instrument_name": "ETH-20261211-1450-P", "amount": "-0.1", "average_price": "4.8598",
+               "mark_price": "5.63"}
+        p = account.describe_position(row, account.derive_parts("ETH-20261211-1450-P"))
+        out = portfolio.to_portfolio(WALLET, {"exists": True, "usdc": 152.43, "worthUsd": 151.87,
+                                             "freeForNewPutsUsd": 7.43,
+                                             "accounts": [{"subaccountId": 126014, "positions": [p]}]})
+        self.assertEqual((out["valueUsd"], out["availableUsd"]), (151.87, None))
+        pos = out["positions"][0]
+        self.assertEqual((pos["market"], pos["side"], pos["size"], pos["valueUsd"], pos["entryPrice"]),
+                         ("ETH $1,450 put", "sold", 0.1, -0.56, None))
+        self.assertEqual({d["label"]: d["value"] for d in pos["details"]}, {
+            "Expires": "11 Dec 2026 08:00 UTC", "Premium received": "$0.49 ($4.86/ETH × 0.1)",
+            "Buy back now": "$0.56 ($5.63/ETH × 0.1)"})
+
+    def test_puts_share_one_cross_margin_account_so_no_put_claims_its_own_collateral(self):
+        rows = [("ETH-20261225-1200-P", "-0.13"), ("ETH-20261225-1150-P", "-0.1"), ("ETH-20261225-1000-P", "-0.2")]
+        positions = [account.describe_position({"instrument_name": name, "amount": size, "average_price": "5",
+                                                "mark_price": "5"}, account.derive_parts(name))
+                     for name, size in rows]
+        for usdc in (97.58, 1000):
+            out = portfolio.to_portfolio(WALLET, {"exists": True, "usdc": usdc, "worthUsd": usdc, "accounts": [
+                {"subaccountId": 7, "usdc": usdc, "reservedForOrdersUsd": 0.0, "positions": positions}]})
+            self.assertEqual([d["label"] for pos in out["positions"] for d in pos["details"]
+                              if "ollateral" in d["label"]], [])
+
     def test_a_never_used_wallet_reads_not_used_without_a_close_out_or_any_price_read(self):
         with mock.patch.object(portfolio, "read_only", lambda: None), \
                 mock.patch.object(portfolio.account, "derive_subaccount_ids", lambda a, h=None: []), \
@@ -1120,7 +1630,7 @@ class CloseOut(unittest.TestCase):
 
     def test_a_wallet_with_a_withdrawal_on_its_way_is_never_not_used(self):
         ledger = {"records": {WALLET.lower(): [{"id": "r", "amountUsd": 25.0}]}, "consumed": {}}
-        moving = {"usd": 25.0, "items": [], "unreadable": None}
+        moving = {"usd": 25.0, "items": [{"amountUsd": 25.0, "at": self.NOW - 60, "id": "r"}], "unreadable": None}
         with mock.patch.object(portfolio, "read_only", lambda: None), \
                 mock.patch.object(portfolio.account, "derive_subaccount_ids", lambda a, h=None: []), \
                 mock.patch.object(portfolio, "_login", lambda a: None), \

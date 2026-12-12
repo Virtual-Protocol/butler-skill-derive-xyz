@@ -37,6 +37,7 @@ assets`, and never report an unreadable account as empty.
 | `positions[].expiresIn` | "in 10 days": never work a date out yourself. |
 | `account.openOrders` | Resting orders (`references/resting.md`): `orderId`, `side`, `size`, `limitPricePerUnitUsd`, `filledSize`. What they hold back is out of `freeForNewPutsUsd` already. |
 | `ethereum.usdc` | USDC already in the owner's wallet on Ethereum, such as a withdrawal that has arrived. |
+| `collateralPct`, `fullCoverUsd`, `marginHeadroomUsd`, `maintenanceHeadroomUsd`, `underLiquidation` | Only with `account --collateral-pct N` (puts posted on part collateral, `selling.md` § Part collateral), on the account and each subaccount: `lockedForPutsUsd` is then N% of each sold put's strike x size (`fullCoverUsd` is the full), `freeForNewPutsUsd` never more than Derive's initial-margin headroom; the headrooms are Derive's own (under 0: under its margin), `null` when Derive sent none. Without the flag nothing changes. |
 
 ## A check
 
@@ -63,9 +64,10 @@ memory.
 The trade script handles this itself once the owner approves, never you:
 
 - If that account holds less free USDC than the trade needs, `derive.py` moves **only
-  the gap** into it from their other Derive accounts, largest first, then trades. The
-  first time, it opens the account. The card says so under `Moves first` ("up to $N"),
-  and it never moves more than that.
+  the gap** into it from their other Derive accounts, largest first, then trades; short of
+  it, it moves what they hold free and Derive decides on the trade. The first time, it opens
+  the account. The card says so under `Moves first` ("up to $N"), and it never moves more
+  than that. A buy-back moves nothing: its only bound is its ceiling.
 - What is left over stays where it is; the next trade, or a withdrawal, moves it again.
   So free USDC is the total across accounts: never ask the owner to move it, and never
   deposit just because one account is short while the total covers the trade.
@@ -89,8 +91,9 @@ moves nothing and still costs a fee.
 
 - The amount is at most this turn's `freeForNewPutsUsd` (the total across accounts; the
   script gathers it into one before paying out, `Gathers first` on the card), rounded
-  down to the cent. "All of it" is that figure. More is refused with what is free:
-  nothing is filed.
+  down to the cent. "All of it" is that figure. More is the owner's call: the answer then
+  carries Derive's `margin` after it (`venue.md` § Margin); say its `text` first, and Derive
+  decides.
 - The first run files two cards from the owner's own wallet: a Derive login and the
   withdrawal itself. Both within 15 minutes; it withdraws once, the moment both are signed, and
   sends the owner a note.

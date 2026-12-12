@@ -308,7 +308,13 @@ def derive_read_cred(wallet):
     return NEEDS_SETUP
 
 
-def derive_subaccount_view(sub, now_ms=None):
+def margin_figure(sub, field):
+    """One of Derive's own margin figures for the subaccount (headroom: collateral less the requirement,
+    below 0 when short), or None when it sent none."""
+    return price(sub.get(field))
+
+
+def derive_subaccount_view(sub, now_ms=None, pct=derive.FULL_COVER_PCT):
     positions = []
     for p in sub.get("positions") or []:
         parts = derive_parts(p.get("instrument_name"))
@@ -322,7 +328,6 @@ def derive_subaccount_view(sub, now_ms=None):
         return 0.0
 
     usdc = collateral("USDC")
-    locked = sum(p["strike"] * -p["size"] for p in positions if p["type"] == "P" and p["size"] < 0)
     assets = {}
     for p in positions:
         if p["type"] == "C" and p["size"] < 0:
@@ -335,18 +340,34 @@ def derive_subaccount_view(sub, now_ms=None):
     for asset, units in calls.items():
         held = assets.setdefault(asset, {"held": collateral(asset), "lockedForCalls": 0.0})
         held["lockedForCalls"] += units
+    part = pct != derive.FULL_COVER_PCT
+    headroom = margin_figure(sub, "initial_margin")
+    # Whole cents, rounded down: a transfer between subaccounts moves whole cents, so free is what a
+    # withdrawal can gather.
+    locked, free = derive.puts_free(usdc, positions, reserve, pct, headroom)
     rid = sub.get("risk_universe_id")
-    return {"exists": True, "subaccountId": sid, "managerId": int(num(sub.get("manager_id"))),
+    view = {"exists": True, "subaccountId": sid, "managerId": int(num(sub.get("manager_id"))),
             "riskUniverseId": None if rid is None else int(num(rid)), "usdc": usdc, "lockedForPutsUsd": locked,
-            # Whole cents, rounded down: a transfer between subaccounts moves whole cents, so this is
-            # what a withdrawal can gather.
-            "freeForNewPutsUsd": down_to_cent(usdc - locked - reserve), "assets": assets, "positions": positions,
+            "freeForNewPutsUsd": free, "assets": assets, "positions": positions,
             # Derive's own: collaterals plus positions at mark, a short negative.
             "worthUsd": price(sub.get("subaccount_value")), "reservedForOrdersUsd": reserve,
-            "openOrders": with_lines(orders, derive_parts)}
+            "openOrders": with_lines(orders, derive_parts), "initialMarginLeftUsd": headroom,
+            "maintenanceMarginLeftUsd": margin_figure(sub, "maintenance_margin")}
+    if part:
+        liquidating = sub.get("is_under_liquidation")
+        view.update(collateralPct=pct,
+                    fullCoverUsd=sum(p["strike"] * -p["size"] for p in positions if p["type"] == "P" and p["size"] < 0),
+                    marginHeadroomUsd=headroom, maintenanceHeadroomUsd=margin_figure(sub, "maintenance_margin"),
+                    underLiquidation=liquidating if isinstance(liquidating, bool) else None)
+    return view
 
 
-def derive_account_of(views, names):
+def summed(views, key):
+    values = [a.get(key) for a in views]
+    return None if any(v is None for v in values) else cents(sum(values))
+
+
+def derive_account_of(views, names, pct=derive.FULL_COVER_PCT):
     assets = {}
     for a in views:
         for asset, h in a["assets"].items():
@@ -354,7 +375,7 @@ def derive_account_of(views, names):
             total["held"] += h["held"]
             total["lockedForCalls"] += h["lockedForCalls"]
     total = lambda f: sum(f(a) for a in views)
-    return {
+    out = {
         "exists": bool(views),
         "subaccountId": next((a["subaccountId"] for a in views if a["managerId"] == DERIVE_PRIME_MANAGER_ID), None),
         "usdc": total(lambda a: a["usdc"]),
@@ -365,9 +386,19 @@ def derive_account_of(views, names):
         "worthUsd": total(lambda a: a["worthUsd"]) if all(a["worthUsd"] is not None for a in views) else None,
         "reservedForOrdersUsd": cents(total(lambda a: a["reservedForOrdersUsd"])),
         "openOrders": [o for a in views for o in a["openOrders"]],
+        "initialMarginLeftUsd": summed(views, "initialMarginLeftUsd"),
+        "maintenanceMarginLeftUsd": summed(views, "maintenanceMarginLeftUsd"),
         "accounts": [{**a, "universe": None if a["riskUniverseId"] is None else names.get(a["riskUniverseId"])}
                      for a in views],
     }
+    if pct != derive.FULL_COVER_PCT:
+        flags = [a.get("underLiquidation") for a in views]
+        out.update(collateralPct=pct, fullCoverUsd=total(lambda a: a["fullCoverUsd"]),
+                   marginHeadroomUsd=summed(views, "marginHeadroomUsd"),
+                   maintenanceHeadroomUsd=summed(views, "maintenanceHeadroomUsd"),
+                   underLiquidation=True if any(f is True for f in flags)
+                   else None if any(f is None for f in flags) else False)
+    return out
 
 
 def derive_subaccount_ids(wallet, headers=None):
@@ -387,7 +418,7 @@ def derive_subaccount_ids(wallet, headers=None):
     return body.get("subaccount_ids") or []
 
 
-def read_derive(wallet, ids=None, universes=True):
+def read_derive(wallet, ids=None, universes=True, pct=derive.FULL_COVER_PCT):
     body = {"wallet": wallet}
     try:
         body["ethereum"] = ethereum_usdc(wallet)
@@ -397,7 +428,7 @@ def read_derive(wallet, ids=None, universes=True):
              for u in (derive.risk_universes() if universes else [])}
     ids = derive_subaccount_ids(wallet) if ids is None else ids
     if not ids:
-        body["account"] = derive_account_of([], names)
+        body["account"] = derive_account_of([], names, pct)
         return body
     cred = derive_read_cred(wallet)
     if cred is NEEDS_SETUP:
@@ -412,10 +443,10 @@ def read_derive(wallet, ids=None, universes=True):
             # Resting orders hold collateral back: a read without them is asked for them, never read as none.
             sub = {**sub, "open_orders": (derive.rpc("private/get_open_orders", {"subaccount_id": sid}, headers)
                                           or {}).get("orders") or []}
-        return derive_subaccount_view(sub)
+        return derive_subaccount_view(sub, pct=pct)
 
     views = [v for v in rail.parallel(*[(lambda s=sid: read(s)) for sid in ids]) if v is not None]
-    body["account"] = derive_account_of(views, names)
+    body["account"] = derive_account_of(views, names, pct)
     return body
 
 
@@ -445,6 +476,45 @@ def derive_settlements(wallet, since_sec):
     return out
 
 
+def liquidated_instruments(auction):
+    """The options one of Derive's liquidation auctions took from the subaccount, or None when it names none."""
+    names = set()
+    for bid in auction.get("bids") or []:
+        taken = bid.get("amounts_liquidated") if isinstance(bid, dict) else None
+        if isinstance(taken, dict):
+            names.update(str(k) for k, v in taken.items() if price(v))
+    return sorted(names) or None
+
+
+def derive_liquidations(wallet, since_sec):
+    """Derive's own record of liquidations of the wallet's subaccounts from `since_sec` to now
+    (private/get_liquidation_history, under the trading key): {subaccountId, instruments (None when the
+    auction names none), at}. Unread raises Unreadable: a close-out is never assumed either way."""
+    cred = derive_read_cred(wallet)
+    if cred is NEEDS_SETUP:
+        raise Unreadable("this butler has no trading key for the wallet, so Derive's liquidations are unread")
+    headers = rail.login_headers(cred)
+    now_ms, since_ms = int(time.time() * 1000), int(max(since_sec, 0) * 1000)
+    out = []
+    try:
+        for sid in derive_subaccount_ids(wallet, headers):
+            body = derive.rpc("private/get_liquidation_history",
+                              {"subaccount_id": sid, "start_timestamp": since_ms, "end_timestamp": now_ms}, headers)
+            rows = body if isinstance(body, list) else (body or {}).get("auctions") or []
+            for auction in rows:
+                if not isinstance(auction, dict):
+                    continue
+                at = price(auction.get("start_timestamp")) or price(auction.get("end_timestamp"))
+                out.append({"subaccountId": int(num(auction.get("subaccount_id") or sid)),
+                            "instruments": liquidated_instruments(auction),
+                            "at": int(at / 1000) if at else None})
+    except Unreadable:
+        raise
+    except Exception as exc:
+        raise Unreadable("Derive's liquidation history could not be read (%s)" % exc)
+    return out
+
+
 def derive_lines(body):
     lines = ["wallet %s (Derive)" % shown(body.get("wallet"))]
     a = body.get("account") or {}
@@ -466,11 +536,12 @@ def position_lines(account, none):
         "  %s: %s" % (shown(p.get("instrument")), shown(p.get("summary"))) for p in positions]
 
 
-def read(wallet):
-    """The account, or why it is not here."""
+def read(wallet, pct=derive.FULL_COVER_PCT):
+    """The account, or why it is not here. `pct` reads every sold put at that share of its strike x size
+    (part collateral), with Derive's own margin headroom; 100, full cover, adds nothing."""
     head = {"venue": "derive", "name": NAME, "site": SITE}
     try:
-        body = read_derive(wallet)
+        body = read_derive(wallet, pct=pct)
     except (Unreadable, Refused, OSError, ValueError, KeyError, TypeError) as exc:
         why = " ".join(str(exc).split()) or type(exc).__name__
         return {**head, "available": False, "error": why,
@@ -520,7 +591,19 @@ def main(argv=None):
     parser.add_argument("--no-login", action="store_true", help=argparse.SUPPRESS)
     # A duty passes it on every command; a read signs nothing.
     parser.add_argument("--auto-execute", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--collateral-pct", type=float, default=None,
+                        help="read every sold put at this share of strike x size (part collateral), with "
+                             "Derive's margin headroom; 100 (full cover) when left out")
+    parser.add_argument("--liquidations-since", type=float, default=None,
+                        help="unix seconds: only Derive's own liquidation record of the wallet since then")
     args = parser.parse_args(argv)
+    pct = derive.FULL_COVER_PCT
+    if args.collateral_pct is not None:
+        try:
+            pct = derive.quote_helper().checked_pct(args.collateral_pct)
+        except ValueError as exc:
+            print("refused: %s" % exc, file=sys.stderr)
+            return 2
     try:
         if args.wallet:
             if not rail.ADDRESS.match(args.wallet):
@@ -528,7 +611,11 @@ def main(argv=None):
             wallet = rail.checksummed(args.wallet)
         else:
             wallet = rail.wallet_of_owner()
-        body = read(wallet)
+        if args.liquidations_since is not None:
+            found = derive_liquidations(wallet, args.liquidations_since)
+            print(json.dumps({"venue": "derive", "liquidations": found}))
+            return 0
+        body = read(wallet, pct)
         if body.get("available"):
             rail.note_expiries(wallet, body.get("account"))
     except Refused as exc:
