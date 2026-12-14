@@ -734,6 +734,30 @@ class CopyTrading(unittest.TestCase):
         self.assertNotIn("reports", world)
 
 
+class NoDynamicSdkLookups(unittest.TestCase):
+    """The Butler's duty lint refuses `getattr(bevo, ...)`, since it can reach any SDK call past the
+    lint's own checks. A shipped duty program that uses it is refused at filing, and the Butler then
+    patches the installed skill to get it through, which stops the Platforms sync reading Derive
+    (its files no longer match the release). Every duty program the skill ships calls the SDK by name."""
+
+    def test_no_shipped_duty_program_looks_up_the_sdk_by_name(self):
+        import ast
+        root = os.path.join(SCRIPTS, "..")
+        programs = [os.path.join(SCRIPTS, "duty_program.py")]
+        for dirpath, _, files in os.walk(os.path.join(root, "templates")):
+            programs += [os.path.join(dirpath, f) for f in files if f == "duty.py"]
+        self.assertGreater(len(programs), 1)
+        for path in programs:
+            with open(path) as f:
+                tree = ast.parse(f.read())
+            found = [
+                n.lineno for n in ast.walk(tree)
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "getattr"
+                and n.args and isinstance(n.args[0], ast.Name) and n.args[0].id == "bevo"
+            ]
+            self.assertEqual(found, [], "%s: getattr(bevo, ...) at lines %s" % (os.path.relpath(path, root), found))
+
+
 class TwoStepDeposit(unittest.TestCase):
     #: Runs of `deposit` one check makes while its bridge is landing.
     ONE_CHECK = 10

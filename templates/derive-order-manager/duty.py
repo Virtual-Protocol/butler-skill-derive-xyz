@@ -757,21 +757,18 @@ def ready():
     if READY:
         return
     READY.append(True)
-    tell = getattr(bevo, "ready", None)
-    if tell:
-        try:
-            tell()
-        except Exception as exc:  # noqa: BLE001 - never stops the duty
-            say("ready not said: %s" % exc)
+    try:
+        bevo.ready()
+    except Exception as exc:  # noqa: BLE001 - never stops the duty (an older SDK has no ready)
+        say("ready not said: %s" % exc)
 
 
 def report(answer):
     """A fill's `copy` report to the Butler: a doorbell that has it read the venue now (copy-watch),
-    which is what copies of this duty follow, not this body. Skipped on an older SDK."""
-    post = getattr(bevo, "copy_report", None)
-    if post and isinstance(answer, dict) and isinstance(answer.get("copy"), dict):
+    which is what copies of this duty follow, not this body. Logged and skipped on an older SDK."""
+    if isinstance(answer, dict) and isinstance(answer.get("copy"), dict):
         try:
-            post(answer["copy"])
+            bevo.copy_report(answer["copy"])
         except Exception as exc:  # noqa: BLE001 - never stops the duty
             say("copy report not sent: %s" % exc)
 
