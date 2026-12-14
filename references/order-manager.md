@@ -37,7 +37,8 @@ yes, and a quote run after their last answer.
 2. Offer it with step 3's sentences, then the three points above, the worst price
    ("never under $41 for each ETH" selling, "never over $50" buying), how long
    (`WORK_MINUTES`, theirs; 240 if they name none, 15 for "quick"), and `fund_usdc`.
-   A worse `WORST_PRICE` only if they name it. Get a yes.
+   A worse `WORST_PRICE` only if they name it. Check `fund_usdc` against the AI Wallet
+   first (`references/duty.md` § Where the money is). Get a yes.
 3. A new wallet for it, then the duty:
 
    ```sh
@@ -52,6 +53,8 @@ yes, and a quote run after their last answer.
    ```
 
    One wallet per worked order, never one that holds money or serves another duty.
+   Refused and sent again (another `recipe` ref, a field fixed): every field above goes
+   again, `walletId` and `fundUsdc` included.
    Tell the owner to approve the funding card. No order is filed from the chat: the
    duty runs `derive.py` from its own wallet (`--wallet`, `--auto-execute`), whose cards
    that wallet signs itself. The portfolio sync

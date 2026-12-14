@@ -15,7 +15,9 @@ no key: `account.exists` is `false`.
 `bevo-read assets` knows nothing about Derive. Its `perps` block, `futuresUsd` and
 `hlAccountUsd` are the owner's **Hyperliquid** account, and its `cashUsd` is spendable
 cash in their wallet. A `perps.accountValueUsd` of 0 says nothing about Derive. Never read
-it: whether the wallet covers a deposit is the deposit's own answer (step 4).
+it for Derive: whether the wallet covers a deposit is the deposit's own answer (step 4).
+Its `cashUsd` is read only for whether the AI Wallet can fund a duty
+(`references/duty.md` § Where the money is).
 
 An account that could not be read carries `error` (its line says "This is NOT an empty
 account"), and exits 1: say Butler cannot see Derive now. Never fall back to `bevo-read
