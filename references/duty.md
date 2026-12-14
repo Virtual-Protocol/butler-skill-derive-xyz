@@ -51,8 +51,9 @@ and the money: the amount set aside is the owner's to confirm, so this reply ask
 waits for their answer.
 
 When they named the money (a budget, the collateral, a size), this reply comes before any
-tool call after reading this file, but the one read a condition needs (its price now):
-that figure is one trade's need, and the quote waits for filing. Without one, read only
+tool call after reading this file, but the one read a condition needs (its price now) and
+the two reads of § Where the money is: that figure is one trade's need, and the quote waits
+for filing. Without one, read only
 what the floor needs (one quote) and reply.
 
 A duty's money is on the venue before it can trade: a Derive deposit takes
@@ -77,14 +78,36 @@ and any quote. A reply with only the rule's questions is not this reply, and nei
 one that only asks what they meant (sell or buy, now or on that date): the two come
 first, that question after them, in the same reply. Per-venue minimums never stand in
 for the set-aside question. When their answer already gives a figure, confirm it in
-place of asking.
+place of asking, and say what § Where the money is finds about it.
 
 ### Why its own wallet
 
 A duty that trades always runs from its own wallet: it deposits on the venue itself; its
-money has its own account and Platforms row, apart from the owner's; and it can be copied. Free USDC already in their main options account stays there: the duty is
-funded from the AI Wallet by one card. When they want a card for every trade, or set
-aside less than $11 (the venue's minimum deposit), trade it in chat instead.
+money has its own account and Platforms row, apart from the owner's; and it can be copied.
+When they want a card for every trade, or set aside less than $11 (the venue's minimum
+deposit), trade it in chat instead.
+
+### Where the money is
+
+The funding card draws only on the AI Wallet; free USDC in their Derive account never
+funds a duty and stays there until withdrawn. For every duty that trades (a rule,
+auto-roll, a worked order), once a figure is named, read both in the same turn:
+`bevo-read assets` `cashUsd` (the AI Wallet) and `account` `freeForNewPutsUsd` (their
+Derive account). When `cashUsd` is under the amount set aside plus the bridge (2%, at most
+$2), say so with both figures before anything is filed: "Your AI Wallet holds $92 and $312
+is free in your Derive account, so the $315 can't be moved to the duty yet." Then offer
+what fits, and file nothing until they choose:
+
+- **Move it first:** withdraw from their Derive account to the AI Wallet
+  (`references/account.md` § A withdrawal: a card, about 20 minutes), then the duty.
+- **Set aside less:** what the AI Wallet holds.
+- **One order at their price, where the money already is:** a resting order from chat
+  (`references/resting.md`), one card, and it fills without them, with no duty and no
+  move. Only for a single order that waits for its price; anything that reacts to a fill,
+  a price or a time (a second leg after the first fills, exits, re-pricing, a schedule)
+  is a duty.
+
+Neither covers it: say how much is short, and file nothing.
 
 ## Filing it
 
@@ -332,7 +355,8 @@ paragraph where a bullet will do.
    The percentages are each version's `min_below_pct`; the floors are each version's own. A
    coin they named: no coin line, and the amount line says it ("set aside your $500 for it
    on ETH?"). No amount named: "how much do you want to set aside for it in total?" Only
-   what is still missing is asked.
+   what is still missing is asked. Once the amount is confirmed, § Where the money is
+   before the quote.
 2. **The first trade, once the version, coin and amount are confirmed.** Quote it with the
    version's own rule; `--risk` sets the tenor, strike distance and delta itself (add
    `--roll <ROLL>` only when they named one):

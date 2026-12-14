@@ -687,12 +687,12 @@ def main(argv=None):
     p.add_argument("--roll", choices=sorted(ROLL_PERIODS), default=None,
                    help="put-income: the owner's own roll, daily, weekly or monthly (weekly when left out)")
     p.add_argument("--min-below-pct", type=float, default=None,
-                   help="put-income: the owner's own least distance below the price, in %% (%g to %g)"
+                   help="put-income: the owner's own least distance below the price, in %%%% (%g to %g)"
                         % OWN_LIMITS["min_below_pct"][:2])
     p.add_argument("--max-delta", type=float, default=None,
                    help="put-income: the owner's own delta cap (%g to %g)" % OWN_LIMITS["max_delta"][:2])
     p.add_argument("--min-apr-pct", type=float, default=None,
-                   help="put-income: the owner's own yearly floor, in %% (%g to %g)" % OWN_LIMITS["min_apr_pct"][:2])
+                   help="put-income: the owner's own yearly floor, in %%%% (%g to %g)" % OWN_LIMITS["min_apr_pct"][:2])
     p.add_argument("--param", action="append", default=[], metavar="KEY=VALUE",
                    help="one of the rule's figures, read from P in the rule; repeat it")
     p.add_argument("--end-at", help="YYYY-MM-DD: no new trade from that day (00:00 UTC) on")

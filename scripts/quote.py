@@ -1321,10 +1321,10 @@ def main(argv=None):
     c.add_argument("--type", default="P", choices=["P", "C"])
     for sp in (q, m):
         sp.add_argument("--min-below-pct", type=float, default=None,
-                        help="with --risk: the owner's own least distance below the price, in %% (%g to %g)"
+                        help="with --risk: the owner's own least distance below the price, in %%%% (%g to %g)"
                              % OWN_LIMITS["min_below_pct"][:2])
         sp.add_argument("--min-apr-pct", type=float, default=None,
-                        help="with --risk: the owner's own yearly floor, in %% (%g to %g)"
+                        help="with --risk: the owner's own yearly floor, in %%%% (%g to %g)"
                              % OWN_LIMITS["min_apr_pct"][:2])
     for sp in (q, m, c):
         sp.add_argument("--expiry", type=utc_day, default=None,

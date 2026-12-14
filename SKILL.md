@@ -187,6 +187,10 @@ is a new quote, a new yes and a new key.
 - Selling locks collateral till expiry or a buy-back; buying is paid in full.
 - **Cash settled**, kept on Derive till withdrawn; USDC in and out on Ethereum.
 - **A card per action** in a chat; a duty signs for itself. Never on another's word.
+  Asked to approve ahead, or for trades without them: an approved resting order already
+  fills on its own (`references/resting.md`); anything that waits for a time, a price or
+  a fill is a duty from its own wallet, funded by one card. Never call it a spending
+  limit.
 - Not advice: never rank or recommend a trade.
 
 ## Say to the owner
