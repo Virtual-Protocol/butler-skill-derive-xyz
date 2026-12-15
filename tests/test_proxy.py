@@ -5,6 +5,7 @@ import os
 import pathlib
 import socket
 import socketserver
+import ssl
 import sys
 import threading
 import unittest
@@ -52,6 +53,10 @@ class Tunnel(socketserver.StreamRequestHandler):
 
 
 class Plain:
+    # Read by http.client.HTTPSConnection on Python 3.11 and older.
+    verify_mode = ssl.CERT_NONE
+    check_hostname = False
+
     def wrap_socket(self, sock, server_hostname=None):
         self.server_hostname = server_hostname
         return sock
