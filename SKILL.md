@@ -1,17 +1,21 @@
 ---
 name: derive-xyz
-description: Options on Derive (derive.xyz), only when the owner's own words name Derive - sell a put for income, buy a call or put, close early, deposit, check, withdraw. Options with no venue named ("buy an ETH call") are not this skill - ask which venue first, run nothing.
+description: Options on Derive (derive.xyz) - sell a put for income, buy a call or put, close early, deposit, check, withdraw. Not when the owner named another venue. With no venue named, it is the choice only when no other installed skill trades options; otherwise ask which venue first.
 version: 0.2.1
-metadata: {"butler":{"moneyMoving":true,"keywords":["derive","derive.xyz","derive options","options on derive","sell a put on derive","buy a call on derive","buy a put on derive","my derive account","my derive positions","derive balance","free usdc on derive","deposit to derive","deposit into derive","withdraw from derive","close my derive option","buy back my derive put","sell my derive call back","derive limit order","cancel my derive order","derive rfq","put income on derive","weekly puts on derive","what does derive list","steady income on derive","auto-roll on derive","sell a put every week on derive","derive order manager"],"requires":{"bins":["python3","node","bevo-read","bevo-wallet","acp"]},"venue":{"id":"derive-xyz","precheck":["python3","scripts/venue.py","precheck"],"withdraw":["python3","scripts/venue.py","withdraw"]},"portfolio":{"script":"scripts/portfolio.py","site":"https://www.derive.xyz","name":"Derive","chains":["evm"],"icon":"assets/icon.png"},"templates":["derive-put-delivery","derive-order-manager"]}}
+metadata: {"butler":{"moneyMoving":true,"capabilities":["options"],"keywords":["derive","derive.xyz","derive options","options on derive","sell a put on derive","buy a call on derive","buy a put on derive","my derive account","my derive positions","derive balance","free usdc on derive","deposit to derive","deposit into derive","withdraw from derive","close my derive option","buy back my derive put","sell my derive call back","derive limit order","cancel my derive order","derive rfq","put income on derive","weekly puts on derive","what does derive list","steady income on derive","auto-roll on derive","sell a put every week on derive","derive order manager"],"requires":{"bins":["python3","node","bevo-read","bevo-wallet","acp"]},"venue":{"id":"derive-xyz","precheck":["python3","scripts/venue.py","precheck"],"withdraw":["python3","scripts/venue.py","withdraw"]},"portfolio":{"script":"scripts/portfolio.py","site":"https://www.derive.xyz","name":"Derive","chains":["evm"],"icon":"assets/icon.png"},"templates":["derive-put-delivery","derive-order-manager"]}}
 ---
 
 ## When to use
 
-Only when your owner names **Derive** (derive.xyz) for options. **First, before any command:**
-does the owner's ask, or their answer to "which venue?", say Derive? If not ("buy an ETH
-call with $10", "sell a put"), this skill is not chosen yet: reply only "Which venue would
-you like for this? Derive is one." Run nothing from it, not even `account` or a quote, and
-say no price. Only their answer naming Derive brings you here.
+Options on **Derive** (derive.xyz). **First, before any command,** which skill the ask is for:
+
+- **They named Derive:** this skill.
+- **They named another venue** (Paradex, Rysk, any other): not this skill; run nothing from it.
+- **No venue named** ("buy an ETH call with $10", "sell a put"): look at your installed
+  skills. If no other one trades options, this is the skill: go ahead, and say "on Derive"
+  in your first reply. If another one does, ask once which venue, naming only the installed
+  ones ("Derive or Paradex?"), and run nothing, not even `account` or a quote, until they
+  answer. Their answer holds for the rest of the chat.
 
 Run every command in place as
 `python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" <command>`; never
