@@ -1044,7 +1044,7 @@ def fill_of(placed, size, limit_price, verb):
             "cancel_reason": order.get("cancel_reason") or None}
 
 
-# --- RFQ (deriveRfq.ts), over HTTP -------------------------------------------------------------
+# --- RFQ, over HTTP -----------------------------------------------------------------------
 
 def quote_in_bound(answer, side, size, name, bound, fee_fallback):
     """Whether a best-quote answer can be executed inside the bound, and the `max_fee` to sign:

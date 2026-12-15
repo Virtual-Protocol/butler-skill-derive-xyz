@@ -1009,7 +1009,7 @@ def lang():
 
 
 #: Every word the owner reads on a card or in a note, by app language. A card's field names stay
-#: English (they are signed, and bevo-server takes ASCII names only); what they say is the owner's.
+#: English (they are signed, and Butler takes ASCII names only); what they say is the owner's.
 WORDS = {
     "en": {
         "put": "put", "call": "call",
@@ -1562,14 +1562,14 @@ def derive_session_key(wallet, renew=True):
 
 
 # --- the owner's approval card: their signed yes to one action taken with the trading key --------
-# Typed data no contract ever executes (bevo-server docs/butler-sign.md, "A skill's own off-chain
+# Typed data no contract ever executes (Butler's signing rules, "A skill's own off-chain
 # action"): the card is titled "derive.xyz asks: {summary}" and shows every signed row.
 
 APPROVAL_TYPE = "VenueAction"
 APPROVAL_CHAIN = 8453
 APPROVAL_DOMAIN = {"name": "derive.xyz", "version": "1", "chainId": APPROVAL_CHAIN}
 #: 16 zero bytes, where no contract can be deployed, then this skill's own tag ("deri"): how
-#: bevo-server tells a skill's own action from a contract's.
+#: Butler tells a skill's own action from a contract's.
 APPROVAL_ADDRESS = "0x" + "0" * 32 + "64657269"
 APPROVAL_ROW = re.compile(r"^[A-Z][A-Za-z0-9 ()%.,'/-]{0,39}$")
 #: The card holds at most 12 fields: the summary, these rows, and the three that bind it.
@@ -1590,7 +1590,7 @@ def approval_fields(rows):
 
 
 def approval_typed(rows, key, details_hash, deadline):
-    """The card's typed data, refused unless bevo-server would file it."""
+    """The card's typed data, refused unless Butler would file it."""
     if not APPROVAL_ROWS[0] <= len(rows) <= APPROVAL_ROWS[1] or rows[0][0] != "Action":
         raise Refused("an approval has %d to %d rows, Action first, not %d"
                       % (APPROVAL_ROWS[0], APPROVAL_ROWS[1], len(rows)))

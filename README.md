@@ -7,7 +7,7 @@ withdraw), and duties that trade options by themselves. This README is for the p
 maintaining the repo. A butler receives `SKILL.md`, `references/**/*.md`,
 `scripts/**/*.py` and `scripts/**/*.mjs`.
 
-- **Version:** 0.3.3 (`SKILL.md`). What changed in each release: `CHANGELOG.md`.
+- **Version:** 0.1.0 (`SKILL.md`). What changed in each release: `CHANGELOG.md`.
 - **Registry name:** `derive-xyz`. Not listed in the hub's `skills.json` yet.
 - **Split from** `options-trading` 2.19.0, which served Derive, Paradex and Rysk from one
   skill. Paradex and Rysk become `paradex-trade` and `rysk-finance`. This skill fires only
@@ -110,7 +110,7 @@ the portfolio sync sends no expiry notice for its wallet. An early close is `dut
 and `CLOSE_MAX_COST`.
 
 **Deleting a duty** closes its Derive account out through `metadata.butler.venue`
-(`scripts/venue.py`, virtuals-agent `docs/skills-contract.md`):
+(`scripts/venue.py`, the Butler skills contract):
 
 - `precheck` reports free USDC, each option (`closable` while it has not expired), resting orders and
   what they hold back. A withdrawal Derive accepted is recorded (`scripts/transit.py`) and
@@ -211,7 +211,7 @@ the proof itself.
 ### Moves
 
 `closeOut` and `venue.py precheck` list every unfinished movement once in `moves` (the `SKILL_STANDARD.md`
-venue contract; the rule bevo-server applies is in its `docs/butler.md` § Money in transit).
+venue contract, § Money on its way counts).
 `inTransitUsd` is the sum of the `usd` of the moves **without** `deliveredAt` (each rounded to the cent): a
 Butler or server that ignores `moves` falls back to `inTransitUsd` and `landing`, and would count a landed
 withdrawal twice otherwise. `landing` is sent only while that sum is above 0. The `withdraw` step's usd uses
@@ -229,7 +229,7 @@ the same undelivered amount.
 | `tradeId` | - | the `acp trade` id that sent it, when known |
 
 A withdrawal proven landed is not dropped at once: its record stays as delivered for 30 minutes and is
-listed with `deliveredAt` and its `usd` (so bevo-server can match it against its wallet read), but no longer
+listed with `deliveredAt` and its `usd` (so Butler can match it against its own read of the wallet), but no longer
 counted in `inTransitUsd`, then dropped. A delivered withdrawal is not the current `withdraw` step. No move
 carries `venue` (Derive pays out only to the wallet).
 
@@ -371,8 +371,8 @@ and re-quoted with `--waive <ids>`; and warnings, said as written.
 | book misses the bound | - | refused before the card | all |
 
 `DERIVE_FEE_GUARD_SHARE` is the fees safeguard as a fraction of the premium, above 0 and at most 1
-(`0.9` holds a trade back only past 90%); anything else means the default 30%. Set it fleet-wide through
-bevo-server's `BUTLER_EXTRA_ENV`, or for one Butler through `hosted_agents.extra_env`.
+(`0.9` holds a trade back only past 90%); anything else means the default 30%. Set it in the Butler's
+environment, for every Butler or for one.
 
 ## Measurements
 
@@ -460,4 +460,4 @@ templates/
 
 ## Secret scan
 
-Every commit runs `.githooks/secret-scan.sh` (enable it once with `git config core.hooksPath .githooks`; needs `brew install gitleaks`), and CI runs the same check on every push and PR. It blocks credential files, provider tokens, wallet private keys for any chain and seed phrases. What it checks and how to add an exception: bevo-server `docs/secret-scan.md`.
+Every commit runs `.githooks/secret-scan.sh` (enable it once with `git config core.hooksPath .githooks`; needs `brew install gitleaks`), and CI runs the same check on every push and PR. It blocks credential files, provider tokens, wallet private keys for any chain and seed phrases. What it checks: `.githooks/secret-scan.sh` and `.gitleaks.toml`.
