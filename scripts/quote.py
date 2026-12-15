@@ -294,7 +294,7 @@ def moneyness(opt_type, strike, spot):
 
 
 def rnd(v, places):
-    # Half-up, so the numbers match bevo-server's quote engine to the cent.
+    # Half-up, so the numbers match Butler's own quote to the cent.
     f = 10 ** places
     return math.floor(v * f + 0.5) / f
 

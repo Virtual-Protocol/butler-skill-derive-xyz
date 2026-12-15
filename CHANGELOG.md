@@ -1,6 +1,15 @@
 # Changelog
 
-## 0.3.3
+## 0.1.0
+
+The first release listed in the Butler skills registry. It holds everything below, built and tested
+on staging under pre-release numbers (0.2.0 to 0.3.3) that were never listed.
+
+- Comments, docs and tests describe Butler's server and runtime generically.
+
+## Pre-release builds (never listed)
+
+### 0.3.3
 
 - **An old options duty's wallet comes home through its teardown.** An account Butler's old options
   rail opened has no trading key here, and a teardown's vault makes none. `venue.py precheck` now reads
@@ -18,7 +27,7 @@
   an account this skill holds no key for without a login.
 - No step points at the retired `acp options` any more.
 
-## 0.3.2
+### 0.3.2
 
 - **A duty teardown answers the venue contract in full** (`SKILL_STANDARD.md`). `empty` stays false
   while a deposit is on its way into Derive: each undelivered one is a `pending` row with its amount, and
@@ -35,7 +44,7 @@
   `portfolio.name`), so the card reads "Deposit … to Derive". A duty's bridge to its own wallet is a move
   and carries neither flag. An older Butler gets the plain command.
 
-## 0.3.1
+### 0.3.1
 
 Copy trading, behind the platform's switch: nothing here runs until the platform turns copying on.
 
@@ -106,7 +115,7 @@ Copy trading, behind the platform's switch: nothing here runs until the platform
   longer matched its release). Both are now called by name; an older SDK without them logs and
   carries on as before.
 
-## 0.3.0
+### 0.3.0
 
 - **The Platforms portfolio carries display lines.** `data.summary` is `cash`, `maintenance_margin`, `margin_used` (percentage points) and `available` (cash less maintenance margin, never below 0), all shown on the card and null when Derive sent no margin figure; with the positions they add up to `valueUsd`. Each position has `lines`: a sold option `buyback_now`, `premium_received`, `expires` (ISO 8601); a bought one `paid`, `expires`. No collateral line. `details` stays for one release.
 - **The venue entry no longer carries an `account` block** (it was added and withdrawn within this release): `close_out` and `precheck` money figures are unchanged, and `scripts/account.py` keeps its margin fields.
@@ -124,9 +133,9 @@ Copy trading, behind the platform's switch: nothing here runs until the platform
 - **A deposit or withdrawal refreshes Platforms at once, in chat too.** After a `deposit` or `withdraw` is accepted, the row is refreshed with no delay, in a chat run as well as in the background run that finishes a card. Other commands keep the 15 s delayed refresh in the background run.
 - **The portfolio read says when it was checked.** The `done` envelope carries `checkedAt`, stamped after the money in transit and the account were both read. Moves read as delivered were read before the account, so they are already in `freeUsd`; a move that lands between the two reads still shows as in transit.
 - **Every movement is listed once, in `moves`.** `closeOut` and `venue.py precheck` carry `moves`, one entry per unfinished movement with a stable `id`: a withdrawal is `dir: "out"` with `usd`, `startedAt`, `maxFeeUsd` ($1), `txHash` once known and `wallet` (the first reading of the wallet's USDC on Ethereum taken after the withdrawal's state was checked, stored on its record and sent unchanged afterwards, delivered included; left out alone while no reading has succeeded); a deposit Derive lists as pending is `dir: "in"` with `usd`, `startedAt`, `txHash` and `tradeId` when it was sent with `acp trade`. A withdrawal proven landed, and a deposit Derive credited (even one it credited before the skill saw it pending), is kept listed with `deliveredAt` (the payout block's time; the credit's applied-action time) and its `usd` for 30 minutes, then dropped. `inTransitUsd` is the sum of `moves.usd` without `deliveredAt`, and `landing` is sent only while that is above 0, so an older server that ignores `moves` never counts landed money twice; the `withdraw` step's usd matches it. `depositTo` names Derive's deposit address from the deposit plan. A duty's own deposit notes its `acp trade` id with the new `derive.py deposit-sent`. `landing` is still sent, deprecated.
-- **Money that landed is not counted twice.** While money is in transit, `closeOut` and `venue.py precheck` carry `landing`, the wallet's USDC on Ethereum read with it. bevo-server counts only the part of `inTransitUsd` the wallet's live balance has not yet grown by, so a withdrawal that landed between two readings no longer shows in both the wallet and in transit. A failed balance read leaves `landing` out.
+- **Money that landed is not counted twice.** While money is in transit, `closeOut` and `venue.py precheck` carry `landing`, the wallet's USDC on Ethereum read with it. Butler counts only the part of `inTransitUsd` the wallet's live balance has not yet grown by, so a withdrawal that landed between two readings no longer shows in both the wallet and in transit. A failed balance read leaves `landing` out.
 
-## 0.2.1
+### 0.2.1
 
 Fixes from the staging QA round of 14 Dec 2026 (0.2.0).
 
@@ -141,17 +150,17 @@ Fixes from the staging QA round of 14 Dec 2026 (0.2.0).
 - **Figures a reply used to work out itself now come from the quote.** A sold put's quote carries `below_strike`: what the owner pays if the price ends about 7% under the strike. On staging, a reply said $29 where the real figure was about $4. `quote --limit-share 0.5` works out "half of what it costs now" on Derive's tick and says whether Derive's price band takes it. On staging, a reply set $54.20 for half of $54.40. `quote --size min` is Derive's smallest size, for "the smallest call", where a reply had quoted 2.52 ETH from the budget.
 - **The expiry notice reads "in about 1 hour" or "in under an hour"**, never "in about 1 hours".
 
-## 0.2.0
+### 0.2.0
 
 - **The close-out says what is left to do.** `closeOut` and `venue.py precheck` carry `steps`, in the order `withdraw --all` runs them: `cancel_orders` (count), `close_positions` (count; a kept option gives `price_too_far` or `no_counterparty` and `holdUntil`), `withdraw` (USD; `current` with `since` while a withdrawal is on its way). They are worked out from the current reading, so the two always agree, and a venue with nothing to do reports every step `skipped`.
 
-- **A deposit Derive has not credited counts as in transit.** Money already at the account's deposit address is read from Derive's pending deposits, checked against its applied actions, and counted in `inTransitUsd` until Derive credits it; a failed read is unreadable, never 0. A deposit status the skill does not know is unreadable, and money in transit is read before the account, so a credit in between can only count twice. A deposit under Derive's minimum is shown in `held`. A wallet with no account yet but a deposit sent in the last 2 h is no longer `not_used`. The bridge leg before the deposit address is bevo-server's to hold.
+- **A deposit Derive has not credited counts as in transit.** Money already at the account's deposit address is read from Derive's pending deposits, checked against its applied actions, and counted in `inTransitUsd` until Derive credits it; a failed read is unreadable, never 0. A deposit status the skill does not know is unreadable, and money in transit is read before the account, so a credit in between can only count twice. A deposit under Derive's minimum is shown in `held`. A wallet with no account yet but a deposit sent in the last 2 h is no longer `not_used`. The bridge leg before the deposit address is Butler's to hold.
 
 - **A duty's own deposit refreshes Platforms.** `deposit --plan` now starts the same balance watch as a filed deposit, so the duty's own `acp trade` refreshes the row once Derive credits it; a trade that is refused ends the watch.
 
 - **The portfolio read carries the close-out view.** A `done` envelope adds a top-level `closeOut` (free cash, in transit, each position with its mark, the closing side of the book, entry price, expiry and whether the fair-close rule can close it now, resting orders, `held`, `holdUntil`), and an error envelope adds `knownAccount: true` when this butler holds a trading key or a withdrawal record for the wallet. `venue.py precheck` is now a thin wrapper over the same function (`venue.close_out`), so the two always agree. A wallet that never used Derive stays `not_used` and reads no price.
 
-- **The fees safeguard is back at 30% and can be tuned.** The temporary 90% L4 setting is reverted. `DERIVE_FEE_GUARD_SHARE` (a fraction above 0 and at most 1; anything else means 30%) overrides it, fleet-wide through bevo-server's `BUTLER_EXTRA_ENV` or per Butler through `hosted_agents.extra_env`.
+- **The fees safeguard is back at 30% and can be tuned.** The temporary 90% L4 setting is reverted. `DERIVE_FEE_GUARD_SHARE` (a fraction above 0 and at most 1; anything else means 30%) overrides it, fleet-wide through the Butler's environment or per Butler.
 
 - **Money leaving Derive counts as in transit.** A withdrawal is recorded when Derive accepts it and stays in `inTransitUsd` until its USDC lands on Ethereum or Derive marks it settled, so a duty can't be deleted while its money is on the way. The surest proof is checked first: the payout `tx_hash` from Derive's history, confirmed as a successful Ethereum transfer to the wallet; with two withdrawals open it is read before the amount match, so two of the same size are never confused.
 
@@ -186,7 +195,7 @@ Fixes from the staging QA round of 14 Dec 2026 (0.2.0).
   login, then the trading key). Card titles now come from each signature's purpose, reworded as a
   short sentence of what is signed.
 
-## 0.1.0
+### 0.1.0
 
 The Derive half of `options-trading` 2.19.0 as a skill of its own, built like `aster-dex`
 and `ondoperps-xyz`.
@@ -223,7 +232,7 @@ and `ondoperps-xyz`.
   key's registration and the withdrawal are typed-data cards too. The key's card reads
   Action, Permitted, Not permitted, Key and Valid until ("8 Dec 2027 (365 days)"); the
   withdrawal's reads Action, Amount, To (the full recipient address), Network, Fee and, when
-  USDC is gathered, Gathers first. Every value starts with a capital and fits bevo-server's
+  USDC is gathered, Gathers first. Every value starts with a capital and fits Butler's
   row limits.
 - **`scripts/portfolio.py`** answers the hourly platforms sync, replacing the
   `options-account` duty.

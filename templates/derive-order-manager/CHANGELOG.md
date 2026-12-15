@@ -29,7 +29,7 @@ A template takes its skill's version (`derive-order-manager@<derive-xyz version>
 ## 3
 
 - **Trades with the skill's own scripts, not Butler's options rail.** `acp options` and
-  `/options/*` are leaving bevo-server. Each command is `derive.py <op> ... --wallet <its
+  `/options/*` are leaving Butler. Each command is `derive.py <op> ... --wallet <its
   wallet> --auto-execute --idempotency-key K`, run again within the same minute: run 1
   files its approval card, which its own wallet signs at once, run 2 trades. How a command
   ended is that command's own answer (a rerun of its key says it again; exit 3, unknown, is
@@ -48,7 +48,7 @@ A template takes its skill's version (`derive-order-manager@<derive-xyz version>
   Derive deposit address (`public/register_deposit_address`, keyless; PRIME's once the
   wallet has it, else the address its first deposit opens PRIME with, so the wallet keeps
   one PRIME) and files one `acp trade` of its USDC there, hands-free from its own wallet:
-  bevo-server runs a duty's own-wallet trade to another address as it runs its sends
+  Butler runs a duty's own-wallet trade to another address as it runs its sends
   (needs that server change). It deposits all of its wallet's cash, to the cent, and only
   $11 or more. Supersedes `options-order-manager@1`.
 

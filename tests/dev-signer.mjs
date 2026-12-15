@@ -6,7 +6,7 @@
 //   export DEV_SIGNER_VAULT=/some/where/vault.json   # default: .vault.json beside this file (git-ignored)
 //   export DEV_VAULT_PENDING=1                       # optional: a vault not yet restored from the phone
 //
-// Same rules as the vault socket (virtuals-agent docs/skills-contract.md, "The vault"): names
+// Same rules as the vault socket (the Butler skills contract, "The vault"): names
 // `<label>.<wallet>`, values of at most 4096 bytes, an etag per item and compare-and-swap saves.
 
 import { createHash, createHmac, randomBytes } from "node:crypto";

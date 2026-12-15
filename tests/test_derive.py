@@ -28,7 +28,7 @@ USDC = "0x6879287835a86f50f784313dbed5e5ccc5bb8481"
 PUT = "ETH-20261225-3000-P"
 SOL_PUT = "SOL-20261225-150-P"
 
-# From viem + bevo-server's own encoders (script/spikes/duty-live/derive-vectors.ts): fixed key,
+# From viem and an independent encoder of Derive's actions: fixed key,
 # nonce 1764000000000123456, expiry 1764000300, owner 0x1111..., subaccount 12345 (0 for the key).
 VECTOR_KEY = 0x4C0883A69102937D6231471B5DBB6204FE5129617082792AE468D01A3F362318
 VECTOR_OWNER = "0x1111111111111111111111111111111111111111"
@@ -58,7 +58,7 @@ VECTORS = {
                     "0x8b4821637cd56998bdf1cae89d6493ac96cbe6ed13f96b606d4391853737f6d0",
                     "0xe4459c1d569c8f027d3ed9a076f89829ed8718ab18f48635ae9fa611e81440ec36252aa238df22f64f62bbb9d340e56e31d668310f7d6de095d69e96dc4b378f1b"),
 }
-# The typed approval card, hashed and signed by viem (bevo-server's node_modules) for OWNER_KEY.
+# The typed approval card, hashed and signed by viem for OWNER_KEY.
 APPROVAL_ROWS = [["Action", "Sell 0.10 ETH-20261225-3000-P (opens a put)"], ["Venue", "Derive"],
                  ["Platform fee", "$0.00 (Virtuals)"]]
 APPROVAL_VECTOR = ("0xf88201abf4d0ce2648ce36c736dc9c08e57dffeea1ec187426d98643d09389d5",
@@ -117,7 +117,7 @@ class Vectors(unittest.TestCase):
 
 
 class Pricing(unittest.TestCase):
-    """Each figure is what bevo-server's optionsExecution.ts/deriveRfq.ts return for the same inputs."""
+    """Each figure is what Butler's own Derive quote returned for the same inputs."""
 
     INST = {"base_fee": "0.5", "taker_fee_rate": "0.0003", "mark_price_fee_rate_cap": "0.125", "tick_size": "0.1"}
 
@@ -159,7 +159,7 @@ class Pricing(unittest.TestCase):
 
 
 class ApprovalCard(unittest.TestCase):
-    """What bevo-server files as a skill's own action (docs/butler-sign.md), and nothing else."""
+    """What Butler files as a skill's own action, and nothing else."""
 
     ROWS = [("Action", "Sell 0.1 ETH"), ("Venue", "Derive"), ("Platform fee", "$0.00 (Virtuals)")]
 
@@ -847,7 +847,7 @@ class Languages(Harness):
         self.assertEqual(reading["받는 금액"], "수수료 후 최소 $1.20")
         self.assertEqual(reading["담보"], "$300.00 USDC, 정산 시까지 묶임")
         self.assertEqual(world.flag(card, "--purpose"), "이 Derive 매도 승인")
-        # The signed field names are the English ones bevo-server takes; every value fits the card.
+        # The signed field names are the English ones Butler takes; every value fits the card.
         names = [f["name"] for f in typed["types"]["VentureAction" if False else "VenueAction"]]
         self.assertIn("youReceive", names)
         self.assertTrue(all(0 < len(v) <= 80 for k, v in typed["message"].items() if k not in ("detailsHash",)))
@@ -1142,7 +1142,7 @@ class TradingKey(Harness):
         self.run_cli(world, "login")
         card = world.card("sign-typed-data")
         reading = json.loads(world.flag(card, "--reading"))
-        # bevo-server takes at most 8 rows, labels of 40 characters and values of 80; over that it files nothing.
+        # Butler takes at most 8 rows, labels of 40 characters and values of 80; over that it files nothing.
         self.assertLessEqual(len(reading), 8)
         self.assertTrue(all(len(k) <= 40 and 0 < len(v) <= 80 for k, v in reading.items()), reading)
         self.assertLessEqual(len(world.flag(card, "--purpose")), 140)
