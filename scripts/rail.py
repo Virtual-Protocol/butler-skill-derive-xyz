@@ -180,11 +180,26 @@ def derive_prime(wallet, mode="file"):
     return body["account"].get("subaccountId"), None, body["account"]
 
 
+def venue_name():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "SKILL.md")
+    with open(path, encoding="utf-8") as fh:
+        head = fh.read().split("\n---", 1)[0]
+    meta = re.search(r"^metadata:\s*(\{.*\})\s*$", head, re.M)
+    return json.loads(meta.group(1))["butler"]["portfolio"]["name"]
+
+
+def purpose_args():
+    if os.environ.get("BUTLER_TRADE_PURPOSE") != "1":
+        return []
+    return ["--purpose", "deposit", "--venue", venue_name()]
+
+
 def trade_argv(amount, chain_out, key, recipient=None):
     argv = ["acp", "trade", "--token-in", "usdc", "--chain-in", str(BASE), "--amount-in", amount,
             "--token-out", "usdc", "--chain-out", str(chain_out)]
     if recipient:
         argv += ["--recipient", recipient]
+    argv += purpose_args()
     return argv + ["--slippage", str(SLIPPAGE_PCT), "--idempotency-key", key]
 
 
@@ -281,6 +296,8 @@ def finish(out, argv, mode):
         flag = lambda name: argv[argv.index(name) + 1] if name in argv else None
         out["plan"] = {"amount_in": flag("--amount-in"), "chain_out": int(flag("--chain-out")),
                        "recipient": flag("--recipient"), "slippage": flag("--slippage")}
+        if "--purpose" in argv:
+            out["plan"]["purpose_args"] = ["--purpose", flag("--purpose"), "--venue", flag("--venue")]
     return out
 
 

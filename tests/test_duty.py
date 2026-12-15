@@ -584,6 +584,8 @@ def run(world, ticks, rule=None, keep=False, **settings):
                 return types.SimpleNamespace(stdout="", stderr="refused: " + world["plan_error"], returncode=2)
             amount = argv[argv.index("--amount") + 1]
             plan = {"amount_in": amount, "chain_out": 1, "recipient": DEPOSIT_TO, "slippage": "0.5"}
+            if world.get("purpose"):
+                plan["purpose_args"] = ["--purpose", "deposit", "--venue", "Derive"]
             return types.SimpleNamespace(stdout=json.dumps({"filed": False, "plan": plan}), stderr="", returncode=0)
         if sub == "deposit-sent":
             world.setdefault("noted", []).append(argv[2:])
@@ -713,6 +715,16 @@ class OwnWallet(unittest.TestCase):
         run(filled, 3)
         self.assertGreater(filled["state"]["traded_at"], 0)
 
+
+    def test_its_deposit_carries_the_purpose_flags_only_when_the_plan_has_them(self):
+        world = {"free": None, "cash": 0, "px": 1800, "fates": ["executed"],
+                 "met": lambda w: False, "script": {1: {"cash": 1020}}, "purpose": True}
+        notes, statuses, commands = run(world, 3)
+        self.assertEqual(commands[0], "acp trade --token-in usdc --chain-in 8453 --amount-in 1020 --token-out usdc "
+                         "--chain-out 1 --recipient %s --purpose deposit --venue Derive --slippage 0.5 "
+                         "--idempotency-key deposit:svc:0 --json" % DEPOSIT_TO)
+        for command in commands[1:]:
+            self.assertNotIn("--purpose", command)
 
     def test_its_trading_key_is_set_up_in_the_run_that_deposits(self):
         def opens(w):

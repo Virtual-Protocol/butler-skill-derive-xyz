@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -97,6 +98,47 @@ def trade(chain_out, recipient=None, amount="25"):
             "--token-out", "usdc", "--chain-out", chain_out]
     return argv + (["--recipient", recipient] if recipient else []) + [
         "--slippage", "0.5", "--idempotency-key", "ot:eth:1:deposit", "--json"]
+
+
+def frontmatter_name():
+    head = open(os.path.join(os.path.dirname(__file__), os.pardir, "SKILL.md"), encoding="utf-8").read()
+    meta = re.search(r"^metadata:\s*(\{.*\})\s*$", head.split("\n---", 1)[0], re.M)
+    return json.loads(meta.group(1))["butler"]["portfolio"]["name"]
+
+
+class Purpose(unittest.TestCase):
+    FLAGS = ["--purpose", "deposit", "--venue", "Derive"]
+
+    def test_the_name_is_the_frontmatter_portfolio_name(self):
+        self.assertEqual(frontmatter_name(), "Derive")
+        self.assertEqual(rail.venue_name(), frontmatter_name())
+
+    def test_flag_set_appends_purpose_and_venue_as_separate_elements(self):
+        with mock.patch.dict(os.environ, {"BUTLER_TRADE_PURPOSE": "1"}):
+            world = World()
+            code, out, _ = run(world, "--amount", "25", *KEY)
+        self.assertEqual(code, 0)
+        want = trade("1", DERIVE_DEPOSIT)
+        at = want.index("--slippage")
+        self.assertEqual(world.trades, [want[:at] + self.FLAGS + want[at:]])
+
+    def test_unset_zero_or_other_values_are_unchanged(self):
+        for env in (None, "0", "true"):
+            with mock.patch.dict(os.environ):
+                os.environ.pop("BUTLER_TRADE_PURPOSE", None)
+                if env is not None:
+                    os.environ["BUTLER_TRADE_PURPOSE"] = env
+                world = World()
+                run(world, "--amount", "25", *KEY)
+            self.assertEqual(world.trades, [trade("1", DERIVE_DEPOSIT)])
+
+    def test_the_plan_for_a_duty_carries_the_flags_only_when_set(self):
+        with mock.patch.dict(os.environ, {"BUTLER_TRADE_PURPOSE": "1"}):
+            code, out, _ = run(World(), "--amount", "25", "--plan", *KEY)
+        self.assertEqual(out["plan"]["purpose_args"], self.FLAGS)
+        with mock.patch.dict(os.environ, {"BUTLER_TRADE_PURPOSE": "0"}):
+            code, out, _ = run(World(), "--amount", "25", "--plan", *KEY)
+        self.assertNotIn("purpose_args", out["plan"])
 
 
 class Derive(unittest.TestCase):
