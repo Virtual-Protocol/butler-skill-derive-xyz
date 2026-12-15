@@ -506,7 +506,7 @@ While a part-collateral put is open the duty reads Derive's margin every run (`a
 (enough to reach 1.5x Derive's margin, at least $11), or buy it back; status `margin_low`, no new
 put. A top-up is the owner's card (§ Topping it up); the duty never funds itself. A close-out is
 only Derive's own word: its account under liquidation, or Derive's liquidation record (`account
---liquidations-since`, `private/get_liquidation_history`) naming a put that is gone or shrunk
+--liquidations-since`, `public/get_liquidation_history`) naming a put that is gone or shrunk
 before expiry. Then it is said once (with that evidence), booked as closed out and never settled
 later, and the duty finishes: what is left goes home. A put gone any other way (bought back from
 chat, or by any order signed for the duty's wallet) is said once as bought back outside the duty,
@@ -614,13 +614,16 @@ Every trade on every instrument is a fill, with `fill.markPrice` (the trade row'
 the quantity). A fill more than 25% worse than the mark and by over $1 is `offMark: true`: a
 leader's open is then never a signal, and a copy's `adverseUsd` is booked as taken out. The server
 compares no prices; this rule is the skill's. A perp or
-spot fill has `copyable: false`: it is never a signal. A position Derive liquidated reaches the
-trade history as a transfer that shrinks it; one inside an auction Derive's liquidation history
-lists for that subaccount and instrument (from its start to an hour after) is reported as a close,
-`forced: true`, `route: "liquidation"`, keyed `derive-xyz:<subaccount>:liq:<trade id>`, at the
-transfer's price, with `positionFraction` and no fee. An auction that names no option marks nothing:
-a false close would have every copy buy its put back. The history is read only when such a transfer
-is seen; unread, it is said on stderr and the transfer stays no fill. An option held past its expiry that Derive no longer shows
+spot fill has `copyable: false`: it is never a signal. A liquidation shows in no trade history
+(checked live 2026-12-15): the position just changes. When positions moved with no trade to show it,
+or an option was transferred, `copy-watch` reads `public/get_liquidation_history` for its
+subaccounts (public: no key) and each bid's change to a position (`amounts_liquidated`: a long taken
+reads negative, a short positive; the cash slice is left out) is a close, `forced: true`, `route:
+"liquidation"`, keyed `derive-xyz:<subaccount>:liq:<bid operation id>:<instrument>`, with
+`positionFraction`, no price (Derive prices a bid for the whole account) and no fee. A transfer row
+for the same change within a minute of the bid is that bid, never a second close. With no auction to
+explain the move, or the history unread (said on stderr), nothing is made up: the mismatch is read
+again as before. An option held past its expiry that Derive no longer shows
 settled with no trade row: it is reported once as a close, `settled: true`, `route: "settlement"`,
 keyed `derive-xyz:<subaccount>:settle:<instrument>`, at its settlement value per unit (from
 Derive's public settlement price; the read waits until Derive prints it), with `realisedUsd`

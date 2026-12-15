@@ -2570,6 +2570,8 @@ def left_in_trades(trader, events, rows):
     position transferred to another wallet at a price worse than its mark."""
     out, unvalued = 0.0, False
     for e in events:
+        if e.get("liquidation"):
+            continue  # Derive's auction: a forced close, booked as one, never a transfer to someone
         if not e["transfer"]:
             extra = sum(num(r.get("extra_fee")) for r in e["rows"])
             gross = sum(num(r.get("trade_price")) * num(r.get("trade_amount")) for r in e["rows"])
@@ -2893,13 +2895,27 @@ def watch_fills(trader, account, cursor, state, now, entries, now_ms, budget, ke
     known = {**(state.get("e") or {}), **{k: v for k, v in entries.items() if v is not None}}
     rows = [r for r in trade_rows(trader, account, since - WATCH_OVERLAP_MS)
             if r["trade_id"] not in seen and ("s" in state or r["timestamp"] > since)]
-    if not rows:
+    events = group_events(rows)
+    moved = any(e["transfer"] and parse_option(e["name"]) for e in events)
+    if snap is not None and (moved or not same_positions(walk(dict(snap), events), now, now_ms / 1000)):
+        # Positions moved with no trade to show it, or an option was transferred: a liquidation shows only
+        # in Derive's auction history (live, 2026-12-15), read then and only then. Unread, a mismatch below
+        # is read again next tick, as before.
+        sids = sorted({int(k.split("|", 1)[0]) for k in list(snap) + list(now)} |
+                      {int(v["subaccount_id"]) for v in account["accounts"]})
+        try:
+            auctions = liquidation_events(sids, since - WATCH_OVERLAP_MS, seen)
+        except (DeriveError, Unreadable) as exc:
+            sys.stderr.write("copy-watch: Derive's liquidation history was not read (%s)\n" % str(exc)[:200])
+            auctions = []
+        if auctions:
+            events = with_liquidations(events, auctions)
+    if not events:
         due = settlements(snap or {}, now, now_ms, known)
         if due:
             pos = {k: v for k, v in snap.items() if k not in due}
             return list(due.values()), new_cursor(since, pos, seen, dict(state.get("o") or {}), kept, known)
         return [], carried_cursor(cursor, state, kept)
-    events = group_events(rows)
     start = dict(snap) if snap is not None else walked_back(now, events)
     if snap is not None and not same_positions(walk(start, events), now, now_ms / 1000):
         if now_ms - events[-1]["ts"] < WATCH_REBASE_SEC * 1000:
@@ -2907,7 +2923,6 @@ def watch_fills(trader, account, cursor, state, now, entries, now_ms, budget, ke
                              "the positions, or a trade not listed); read again next tick")
         start = walked_back(now, events)  # a settlement or a move with no trade row: taken as it is
     label(events, start)
-    mark_forced(trader, events, start)
     cash_before(events, account["free_usd"])
     usdc_after(events, account)
     ctx = {"carried": dict(state.get("o") or {}), "rows": rows, "history": {}, "totals": {}}
@@ -2918,6 +2933,8 @@ def watch_fills(trader, account, cursor, state, now, entries, now_ms, budget, ke
         count += 1
         for r in e["rows"]:
             used[r["trade_id"]] = r["timestamp"]
+        if e.get("liquidation"):
+            used[e["id"]] = e["ts"]
         held_before = pos.get(e["key"], 0.0)
         pos[e["key"]] = pos.get(e["key"], 0.0) + e["signed"]
         last_ts = e["ts"]
@@ -2983,62 +3000,59 @@ def settlements(held, now, now_ms, entries):
     return out
 
 
-#: A liquidation auction's transfers land within this long of its start.
+#: Auctions read for a liquidation reach back this far before the cursor: a bid lands after its auction starts.
 LIQUIDATION_WINDOW_MS = 3600 * 1000
+#: A trade row for the same change within this long of a bid is the bid itself, never counted twice.
+LIQUIDATION_MATCH_MS = 60 * 1000
 
 
-def mark_forced(trader, events, start):
-    """Mark each option transfer that shrinks a position inside one of Derive's liquidation auctions of
-    that subaccount that names the option `forced`: Derive closed it out, and it is reported as a close. Derive's liquidation
-    history is read only when there is such a transfer; unread, nothing is marked (a transfer is then no
-    fill, as before) and the run says so on stderr."""
-    pos, candidates = dict(start), []
-    for e in events:
-        before = pos.get(e["key"], 0.0)
-        pos[e["key"]] = before + e["signed"]
-        if e["transfer"] and parse_option(e["name"]) and before and abs(before + e["signed"]) < abs(before) - 1e-12 \
-                and (before + e["signed"]) * before >= 0:
-            candidates.append(e)
-    if not candidates:
-        return
-    import account as acct
-    since = min(e["ts"] for e in candidates) - LIQUIDATION_WINDOW_MS
-    until = max(e["ts"] for e in candidates) + 60 * 1000
-    auctions = {}
-    try:
-        for sid in sorted({int(e["sid"]) for e in candidates}):
-            body = trader.private("private/get_liquidation_history",
-                                  {"subaccount_id": sid, "start_timestamp": max(0, since), "end_timestamp": until})
-            rows = body if isinstance(body, list) else (body or {}).get("auctions") or []
-            auctions[sid] = [(num(a.get("start_timestamp") or a.get("end_timestamp")), acct.liquidated_instruments(a))
-                             for a in rows if isinstance(a, dict)]
-    except Exception as exc:  # noqa: BLE001
-        sys.stderr.write("copy-watch: Derive's liquidation history was not read (%s); transfers stay no fill\n"
-                         % str(exc)[:200])
-        return
-    for e in candidates:
-        # Only an auction that names the option: a false close would have every copy buy its put back.
-        e["forced"] = any(at and at <= e["ts"] <= at + LIQUIDATION_WINDOW_MS and names and e["name"] in names
-                          for at, names in auctions.get(int(e["sid"]), []))
+def liquidation_events(sids, since_ms, seen):
+    """Derive's liquidation auctions of these subaccounts as events, each bid's change to one position
+    (`public/get_liquidation_history`: a long taken reads negative, a short positive) after `since_ms`
+    and not in `seen`: a liquidation shows in no trade history. Positions only, never the cash slice."""
+    out = []
+    for sid in sids:
+        got = public("public/get_liquidation_history", {"subaccount_id": int(sid), "page_size": 1000,
+                                                         "start_timestamp": max(0, since_ms - LIQUIDATION_WINDOW_MS)})
+        for auction in (got or {}).get("auctions") or []:
+            if not isinstance(auction, dict) or int(num(auction.get("subaccount_id") or sid)) != int(sid):
+                continue
+            for bid in auction.get("bids") or []:
+                ts, op = int(num(bid.get("timestamp"))), str(bid.get("operation_id") or "")
+                if not op or ts <= since_ms:
+                    continue
+                for name, amount in sorted((bid.get("amounts_liquidated") or {}).items()):
+                    eid = "liq:%s:%s" % (op, name)
+                    signed = round(num(amount), 12)
+                    if eid in seen or not signed or not (parse_option(name) or name.endswith("-PERP")):
+                        continue
+                    out.append({"transfer": True, "liquidation": True, "forced": True, "id": eid, "ref": op,
+                                "key": pos_key(sid, name), "signed": signed, "rows": [], "ts": ts, "sid": int(sid),
+                                "name": name, "market": market_of(name), "multi": False})
+    return out
+
+
+def with_liquidations(events, liquidations):
+    """The events with the auctions' in time order, less any transfer row that is a bid's own change."""
+    def double(e):
+        return e["transfer"] and any(e["key"] == l["key"] and abs(e["signed"] - l["signed"]) < 1e-9
+                                     and abs(e["ts"] - l["ts"]) <= LIQUIDATION_MATCH_MS for l in liquidations)
+    return sorted([e for e in events if not double(e)] + liquidations, key=lambda e: e["ts"])
 
 
 def forced_close(e, before, entries):
-    """A position Derive's liquidation took: a close of what the transfer moved, at its transfer price."""
-    r, qty = e["rows"][-1], abs(e["signed"])
-    price = num(r.get("trade_price"))
-    side = "short" if before < 0 else "long"
-    fill = {"price": round(price, 6), "amountUsd": round(price * qty, 6), "feeUsd": 0.0, "quantity": round(qty, 9),
-            "venueRef": str(r.get("trade_id")),
-            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(e["ts"] / 1000)), "realisedUsd": None}
-    if r.get("mark_price") not in (None, ""):
-        fill["markPrice"] = round(num(r["mark_price"]), 6)
-    entry = entries.get(e["key"])
-    if entry:
-        fill["realisedUsd"] = round((entry - price) * qty if side == "short" else (price - entry) * qty, 6)
-    return {"idempotencyKey": "%s:%s:liq:%s" % (COPY_VENUE, int(e["sid"]), r.get("trade_id")), "market": e["market"],
-            "verb": "close", "side": side, "instrument": watch_instrument(e["name"]), "fill": fill,
-            "route": "liquidation", "forced": True,
-            "positionFraction": max(1e-6, min(1.0, round(qty / abs(before), 6)))}
+    """A position a Derive liquidation auction took: a close of what the bid took. Derive prices the bid for
+    the whole account, never per position, so the fill names no price."""
+    qty = abs(e["signed"])
+    fill = {"feeUsd": 0.0, "quantity": round(qty, 9), "venueRef": e["ref"], "realisedUsd": None,
+            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(e["ts"] / 1000))}
+    out = {"idempotencyKey": "%s:%s:liq:%s:%s" % (COPY_VENUE, int(e["sid"]), e["ref"], e["name"]),
+           "market": e["market"], "verb": "close", "side": "short" if before < 0 else "long",
+           "instrument": watch_instrument(e["name"]), "fill": fill, "route": "liquidation", "forced": True,
+           "positionFraction": max(1e-6, min(1.0, round(qty / abs(before), 6)))}
+    if not parse_option(e["name"]):
+        out["copyable"] = False
+    return out
 
 
 def group_events(rows):

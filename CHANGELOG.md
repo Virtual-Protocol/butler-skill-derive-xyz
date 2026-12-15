@@ -54,9 +54,14 @@ Copy trading, behind the platform's switch: nothing here runs until the platform
   own reading comes to the action's fraction (the server holds its fill to that), capped so it is
   never posted thinner than the leader; a copy that holds less than the leader did sells at full
   cover. Derive's margin refusal is skipped `margin`.
-- **A position Derive liquidated is a forced close.** `copy-watch` reads Derive's liquidation history
-  when a transfer shrinks an option position and reports one inside an auction as a close with
-  `forced: true` and `route: "liquidation"`. Unread, the transfer stays no fill, as before.
+- **A position Derive liquidated is a forced close.** A liquidation shows in no trade history: the
+  position just changes. When positions moved unexplained, or an option was transferred, `copy-watch`
+  reads `public/get_liquidation_history` and reports each bid's change to a position as a close with
+  `forced: true` and `route: "liquidation"`. With nothing to explain the move, nothing is made up.
+- **A duty's close-out check reads Derive's record again.** `account --liquidations-since` called
+  `private/get_liquidation_history`, which Derive does not serve (HTTP 404, checked live 2026-12-15),
+  so a part-collateral duty never read the record: every put that went before expiry read as
+  "record unread", with no new put after. It now reads `public/get_liquidation_history` (no key).
 - **`copy-watch`'s account adds up at any share of collateral.** A sold put is worth 0 and its
   buy-back comes out of the free USDC, as the close-out view counts it; a part-collateral account
   read high by the unposted cover before.

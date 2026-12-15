@@ -141,6 +141,9 @@ class DutyWorld(World):
             return self.pending_deposits
         return {"pending_deposits": self.pending_deposits}
 
+    def d_public_get_liquidation_history(self, p):
+        return {"auctions": [], "pagination": {"num_pages": 0, "count": 0}}
+
     def d_public_get_option_settlement_prices(self, p):
         return {"expiries": [{"utc_expiry_sec": e, "price": str(v)} for e, v in self.settlement_prices.items()]}
 
@@ -1414,33 +1417,60 @@ class CopyWatch(InDuty):
         self.assertNotIn("collateralPct", fill["instrument"])  # full cover: as before
         self.assertEqual(fill["spendUsd"], 300)
 
-    def liquidated(self, auctions):
+    def liquidated(self, auctions, code=0, transfer_row=False, taken=0.1):
+        """A sold 0.1 put that Derive's auction takes `taken` of. As live (checked 2026-12-15): the position
+        just changes, no trade row shows it, and only public/get_liquidation_history names the bid."""
         world = DutyWorld(subs=[sub(7, 1, 150, positions=[position(PUT, -0.1, mark=20)])])
         cursor = self.watch(world)["cursor"]
         t = self.now_ms()
-        world.trade_row(7, PUT, "buy", 25, 0.1, at=t, is_transfer=True)
-        world.d_private_get_liquidation_history = (
-            (lambda p: auctions(t)) if callable(auctions) else (lambda p: urllib.error.HTTPError(
+        world.hold(7, PUT, taken)
+        if transfer_row:
+            world.trade_row(7, PUT, "buy", 25, taken, at=t, is_transfer=True, hold=False)
+        world.d_public_get_liquidation_history = (
+            (lambda p: auctions(t, p)) if callable(auctions) else (lambda p: urllib.error.HTTPError(
                 "https://api.derive.xyz", 503, "down", {}, io.BytesIO(b""))))
-        return self.watch(world, cursor), t
+        return self.watch(world, cursor, code=code), t
+
+    @staticmethod
+    def auction(t, names, op="op-1", sid=7):
+        return {"auctions": [{"auction_id": "%d-%d" % (sid, t // 1000 - 30), "auction_type": "solvent", "subaccount_id": sid,
+                              "start_timestamp": t - 30000, "bids": [{"operation_id": op, "timestamp": t,
+                              "percent_liquidated": "1", "bidder_id": 9, "amounts_liquidated": names}]}],
+                "pagination": {"num_pages": 1, "count": 1}}
 
     def test_a_position_derive_liquidated_is_a_forced_close(self):
-        out, t = self.liquidated(lambda t: [{"subaccount_id": 7, "start_timestamp": t - 1000,
-                                             "bids": [{"amounts_liquidated": {PUT: "0.1"}}]}])
+        out, t = self.liquidated(lambda t, p: self.auction(t, {PUT: "0.1", "USDC": "-4.2"}))
         [fill] = out["fills"]
         self.assertEqual((fill["verb"], fill["side"], fill["route"], fill["forced"], fill["positionFraction"]),
                          ("close", "short", "liquidation", True, 1.0))
-        self.assertTrue(fill["idempotencyKey"].startswith("derive-xyz:7:liq:t-"))
-        self.assertEqual((fill["fill"]["price"], fill["fill"]["quantity"]), (25.0, 0.1))
+        self.assertEqual(fill["idempotencyKey"], "derive-xyz:7:liq:op-1:" + PUT)
+        self.assertEqual((fill["fill"]["quantity"], fill["fill"]["venueRef"], "price" in fill["fill"]), (0.1, "op-1", False))
+        self.assertNotIn("copyable", fill)
 
-    def test_a_transfer_no_liquidation_explains_is_still_no_fill(self):
-        out, _ = self.liquidated(lambda t: [])
-        self.assertEqual(out["fills"], [])
-        out, _ = self.liquidated(lambda t: [{"subaccount_id": 7, "start_timestamp": t - 1000,
-                                             "bids": [{"amounts_liquidated": {CALL: "0.1"}}]}])
-        self.assertEqual(out["fills"], [])
-        out, _ = self.liquidated(None)  # unread: never guessed, the reading still goes
-        self.assertEqual(out["fills"], [])
+    def test_a_partial_liquidation_closes_its_share_once(self):
+        world_out, t = self.liquidated(lambda t, p: self.auction(t, {PUT: "0.04"}), taken=0.04)
+        [fill] = world_out["fills"]
+        self.assertEqual(fill["positionFraction"], 0.4)
+
+    def test_a_transfer_row_for_the_same_bid_is_not_a_second_close(self):
+        out, _ = self.liquidated(lambda t, p: self.auction(t, {PUT: "0.1"}), transfer_row=True)
+        self.assertEqual([f["route"] for f in out["fills"]], ["liquidation"])
+
+    def test_a_move_no_auction_explains_is_never_a_close(self):
+        # No auction names the put, or the history is unread: no fill is made up, and the cursor keeps the
+        # positions it had, so a later read still finds the move.
+        for auctions in (lambda t, p: {"auctions": [], "pagination": {"num_pages": 0, "count": 0}}, None):
+            out, _ = self.liquidated(auctions)
+            self.assertEqual(out["fills"], [])
+        # An auction of another option leaves the put's move unexplained: exit 1, read again.
+        self.liquidated(lambda t, p: self.auction(t, {CALL: "0.1"}), code=1)
+
+    def test_the_auction_history_is_read_only_when_positions_moved_unexplained(self):
+        world = DutyWorld(subs=[sub(7, 1, 1000)])
+        world.d_public_get_liquidation_history = lambda p: (_ for _ in ()).throw(AssertionError("read"))
+        cursor = self.watch(world)["cursor"]
+        world.trade_row(7, PUT, "sell", 20, 0.1, order_id="o-1")
+        self.assertEqual(len(self.watch(world, cursor)["fills"]), 1)
 
     def test_an_open_reads_no_wallet_the_server_adds_its_cash(self):
         world = DutyWorld(subs=[sub(7, 1, 1000)])
