@@ -99,7 +99,7 @@ is free in your Derive account, so the $315 can't be moved to the duty yet." The
 what fits, and file nothing until they choose:
 
 - **Move it first:** withdraw from their Derive account to the AI Wallet
-  (`references/account.md` § A withdrawal: a card, about 20 minutes), then the duty.
+  (`references/account.md` § A withdrawal: two cards, usually 5-10 minutes), then the duty.
 - **Set aside less:** what the AI Wallet holds.
 - **One order at their price, where the money already is:** a resting order from chat
   (`references/resting.md`), one card, and it fills without them, with no duty and no
@@ -302,8 +302,7 @@ A put sold every week (every day or month when the owner names it) from its own 
 wallet, the next one as soon as the last settles, until an end date, a loss limit or the owner says stop. ETH or BTC, on Derive. Cash only:
 below the strike the owner PAYS the difference in cash out of the collateral (never "is
 paid" it), and it never buys the coin. Their own wallet is the "AI Wallet" and the duty's is
-its "AI duty wallet"; never say "main wallet". Leave out the quote's `others_line`: a
-strategy runs on one venue. Its rule is built in (`--preset put-income`); write no
+its "AI duty wallet"; never say "main wallet". Its rule is built in (`--preset put-income`); write no
 `rule.py`. The numbers come from the `STRATEGIES` table in `quote.py`, pinned into the duty
 when it is filed. It comes in two versions, **Conservative** and **Aggressive**; never call
 either "safe", "guaranteed" or "low risk". An owner who names their own limits (how far below
@@ -381,8 +380,8 @@ paragraph where a bullet will do.
    >
    > Start?
 
-   All from the quote: the put (`strike`, `expiry`); the difference is (strike minus a price
-   about 7% under it) x `size`; **If ETH falls 25%** is `bad_case.loss_usd` at a
+   All from the quote: the put (`strike`, `expiry`); the difference is `below_strike`
+   (`pay_usd` at `price`), never worked out yourself; **If ETH falls 25%** is `bad_case.loss_usd` at a
    `bad_case.fall_pct` of 25%, and when it is zero or negative the line says they would
    still be up about $X; **Worst case** is the collateral less `net_premium_usd`; **You
    earn** is `net_premium_usd` and `apr_pct`, always with its condition; **Fees** as SKILL.md

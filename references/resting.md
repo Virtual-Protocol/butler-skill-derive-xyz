@@ -37,6 +37,10 @@ close now at a floor or ceiling they name (SKILL.md step 3).
 - **Per contract, before fees.** `--min-price` sells (an open, a sell-back),
   `--max-price` buys (a buy, a buy-back). It is their number: say it back with the
   side, "you sell at $41 or more for each ETH of the put", and get a yes.
+- **Said against today's price** ("half of what it costs now", "10% under the ask"):
+  never work it out yourself. Add `--limit-share <SHARE>` to the quote (0.5 for half, 0.9
+  for 10% under) and use its `limit.price`, saying its `limit.line` as written. `in_band`
+  false: Derive refuses that price now; say so with `band_price` and ask, filing nothing.
 - Quote first, as for any trade, and still say the bad case: a resting sale is the same
   promise to buy the asset at the strike once it fills. The quote's `premium_usd` (the bid
   now, for the size) says how far their price is from filling. Never move their price toward them unasked.

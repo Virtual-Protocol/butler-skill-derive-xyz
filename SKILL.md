@@ -1,16 +1,17 @@
 ---
 name: derive-xyz
-description: Options on Derive (derive.xyz), only when the owner names Derive - sell a put for income, buy a call or put, close early, deposit, check, withdraw. No venue named is not this.
-version: 0.2.0
+description: Options on Derive (derive.xyz), only when the owner's own words name Derive - sell a put for income, buy a call or put, close early, deposit, check, withdraw. Options with no venue named ("buy an ETH call") are not this skill - ask which venue first, run nothing.
+version: 0.2.1
 metadata: {"butler":{"moneyMoving":true,"keywords":["derive","derive.xyz","derive options","options on derive","sell a put on derive","buy a call on derive","buy a put on derive","my derive account","my derive positions","derive balance","free usdc on derive","deposit to derive","deposit into derive","withdraw from derive","close my derive option","buy back my derive put","sell my derive call back","derive limit order","cancel my derive order","derive rfq","put income on derive","weekly puts on derive","what does derive list","steady income on derive","auto-roll on derive","sell a put every week on derive","derive order manager"],"requires":{"bins":["python3","node","bevo-read","bevo-wallet","acp"]},"venue":{"id":"derive-xyz","precheck":["python3","scripts/venue.py","precheck"],"withdraw":["python3","scripts/venue.py","withdraw"]},"portfolio":{"script":"scripts/portfolio.py","site":"https://www.derive.xyz","name":"Derive","chains":["evm"],"icon":"assets/icon.png"},"templates":["derive-put-delivery","derive-order-manager"]}}
 ---
 
 ## When to use
 
-Only when your owner names **Derive** (derive.xyz) for options. Options with no venue named
-("sell an ETH put", "buy a call") are not this skill: run nothing from it, not even a read,
-and ask which venue they want, Derive being one. Only their answer naming Derive brings
-you here.
+Only when your owner names **Derive** (derive.xyz) for options. **First, before any command:**
+does the owner's ask, or their answer to "which venue?", say Derive? If not ("buy an ETH
+call with $10", "sell a put"), this skill is not chosen yet: reply only "Which venue would
+you like for this? Derive is one." Run nothing from it, not even `account` or a quote, and
+say no price. Only their answer naming Derive brings you here.
 
 Run every command in place as
 `python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" <command>`; never
@@ -22,10 +23,10 @@ write, copy or edit a script, or trim its output. Read a reference only when a s
 | "what does Derive list?" | `markets` (`references/helper.md` § Markets); one asset: `chain --underlying <ASSET>` |
 | sell a put, with or without an amount | `minimum --underlying ETH` if none; else `quote` (step 2, `references/selling.md`) |
 | "steady income", "a put every week" | pitch auto-roll first (`references/duty.md` § Put income) |
-| buy a call or put | `quote --side buy` (step 2, `references/buying.md`) |
+| buy a call or put | `quote --side buy` (step 2, `references/buying.md`); "the smallest": `--size min` |
 | sell back, buy back | `account`, then `quote --side close` or `buyback` (step 2) |
-| "at my price", "cancel my order" | `references/resting.md`; "market order": step 5 with `--order market` (`references/buying.md`) |
-| "deposit $20" / "withdraw" | `deposit` (step 4) before any other read / `account`, then `withdraw` (step 7) |
+| "at my price", "cancel my order" | `references/resting.md` ("half of what it costs now": `--limit-share 0.5`); "market order": step 5 with `--order market` (`references/buying.md`) |
+| "deposit $20" / "withdraw" | `deposit` (step 4) first, before any read, even when `account` says `action: setup` / `account`, then `withdraw --preview` (step 7) |
 
 **Nothing changes at Derive without a card the owner signs** (step 8).
 
@@ -67,7 +68,8 @@ ask, and file nothing this turn.
    ```
 
    Give each position's `summary` as written. `error`: unread, not empty. `action:
-   setup`: no trading key yet; it is set up with their first trade (step 5).
+   setup`: no trading key yet; their first deposit or trade sets it up with two one-time
+   cards (steps 4, 5). `withdrawalsOnTheWay`: say its `line`; that money has left Derive.
 
 2. [ADAPT] Quote with the line in the one reference for the intent, and read only that
    one: a sale or a buy-back, `references/selling.md`; a buy or a sell-back,
@@ -76,20 +78,25 @@ ask, and file nothing this turn.
    Buying: `call` or `put`, `--budget` the most they'll spend. Closing: instrument and size
    from `positions`; positive is `--side close`, negative `--side buyback` (rule in
    `references/helper.md` § The buy-back quote). `reasons`: Derive's limit, as written.
-   `waivable: true`: a safeguard (`references/helper.md` § Safeguards). End an open's first
-   reply with its `others_line` as written.
+   `waivable: true`: a safeguard (`references/helper.md` § Safeguards).
 
 3. [ADAPT] Before offering, read that quote's section in `references/helper.md` (the sell,
    buy, close or buy-back quote, field by field). Offer using **only** quote fields, its
    `warnings` said as written. Selling: `bad_case` first, then the ownership question on
-   its own; a no or a vague answer ends it. Buying: the ceiling is all they can lose; ask
+   its own, ending the reply: no list of choices after it, no other strike, expiry, asset
+   or venue. A no or a vague answer ends it. Buying: the ceiling is all they can lose; ask
    for the yes to that figure. Closing: ask the floor (sell back) or the ceiling (buy back)
    the quote suggests.
 
 4. [FIXED] Fund only when they ask, or when `freeForNewPutsUsd` is under
    `collateral.amount` or `max_cost_usd`: the shortfall + 2% (at most $2), rounded up,
-   **never under $11**. Refused: file the `at least $N` it names, once. Wallet short: file
-   nothing; ask once for it (`references/venue.md` § Funding).
+   **never under $11**. Asked for less than $11: run it anyway; it refuses with Derive's
+   minimum, $11 (Derive keeps a deposit that arrives under $10): say that and ask whether
+   to deposit $11; file nothing until they say yes. Refused for a route that lands too
+   little: file the `at least $N` it names, once. Wallet short: file nothing; ask once
+   for it (`references/venue.md` § Funding). No trading key yet: it files the key's two
+   one-time cards and the deposit card follows by itself once both are approved; say its
+   `card_line`.
 
    ```sh
    python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" deposit --amount <USDC> --idempotency-key <KEY>:deposit
@@ -114,24 +121,41 @@ ask, and file nothing this turn.
 
 6. [FIXED] It trades the moment they approve and sends them the outcome; never poll.
    Asked later, run **the same command again** for the fill, maybe partial, and say what
-   it reports (`references/helper.md` § After the card). Exit 2: nothing traded; say why. Exit 3: it may have traded: never re-run; read step 1, tell them.
+   it reports (`references/helper.md` § After the card): the size it says filled
+   (`filled_size`), never a size worked out from `positions`, which another chat's trade
+   may be changing. Exit 2: nothing traded; say why. Exit 3: it may have traded: never re-run; read step 1, tell them.
 
 7. [FIXED] Withdraw only when asked, only free USDC: `--amount` at most this turn's
    `freeForNewPutsUsd`, or `--all` for all of it ("everything", "all my money"); never
-   both. It lands on Ethereum in about 20 minutes, less Derive's fee of up to $1 (say so
-   first); `:home` brings it to Base once it is in `ethereum.usdc`:
+   both. First `--preview`: it files nothing; say its `say_first` (on Ethereum, usually
+   5-10 minutes, Derive's fee of about $1), then run the same command without
+   `--preview` in the same turn. `:home` brings it to Base once it is in `ethereum.usdc`:
 
    ```sh
+   python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" withdraw --amount <USDC> --idempotency-key <KEY>:withdraw --preview
    python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" withdraw --amount <USDC> --idempotency-key <KEY>:withdraw
    python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" withdraw --all --idempotency-key <KEY>:withdraw
    acp trade --token-in usdc --chain-in 1 --amount-in <USDC_ARRIVED> --token-out usdc --chain-out 8453 --idempotency-key <KEY>:home
    ```
 
-   Two cards from their wallet (a Derive login and the withdrawal).
+   Two cards from their wallet (a Derive login and the withdrawal). Refused because one
+   "already left Derive" or "already waits for its cards": say so; file no other.
+   `--another` only when the owner, told that, asks for a second withdrawal.
 
-8. [FIXED] The approval card. Steps 5 and 7 and `cancel` answer `waiting_for`: nothing has
+8. [FIXED] The approval card. Steps 4, 5 and 7 and `cancel` answer `waiting_for`: nothing has
    happened yet. Say its `card_line`; it lapses in about 25 minutes. A background run
    carries it out on approval and tells them; never file it again to find out.
+
+   **When the app says a card you filed here was approved or signed** ("…finish what it
+   was for"): run **the same derive.py command, with the same `--idempotency-key`**, once.
+   That finishes it if nothing has yet, or answers how it ended (`already_done`, the
+   fill, `resting`, `withdrawn_usdc`); never twice. Say what it answers, in one line: what
+   this card did (bought 0.11 ETH at $34.30, $4.32 in all), and nothing about the holding
+   as a whole. Read no `account` in that turn and give no total ("you now hold…"): another
+   chat may be trading the same option, so a total read now can be wrong seconds later.
+   Do not use `bevo-read request`, `ps`, `sleep` or a new key for it, and never read a
+   balance that has not moved yet as "it did not go through": Derive shows a withdrawal
+   minutes late.
 
 ### Portfolio
 

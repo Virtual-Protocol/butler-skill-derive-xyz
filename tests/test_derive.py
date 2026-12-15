@@ -353,6 +353,9 @@ class World:
     def d_private_withdraw(self, p):
         return {"status": "requested"}
 
+    def d_private_get_withdrawal_history(self, p):
+        return {"events": getattr(self, "history", [])}
+
     def d_private_send_rfq(self, p):
         return {"rfq_id": "r-1"}
 
@@ -393,7 +396,9 @@ class Harness(unittest.TestCase):
         self.vault.put(OWNER, {"wallet": OWNER, "session_key": TRADE_SIGNER, "key": hex(TRADE_KEY),
                                "expiry_sec": 4102444800})
 
-    def run_cli(self, world, *argv):
+    def run_cli(self, world, *argv, preview=True):
+        if preview and argv[:1] == ("withdraw",) and "--preview" not in argv and "--auto-execute" not in argv:
+            self.run_cli(world, *argv, "--preview", preview=False)
         derive._PUBLIC.clear()
         out, err = io.StringIO(), io.StringIO()
         fake = types.SimpleNamespace(run=world.run, TimeoutExpired=subprocess.TimeoutExpired)

@@ -630,18 +630,13 @@ class MarketQuoteTest(unittest.TestCase):
         self.assertLessEqual(float(plan["limit_price"]), 0.7)
 
 
-class OthersLineTest(unittest.TestCase):
-    """A Derive reply ends offering the other venues that do the same open, by name alone."""
+class NoOtherVenues(unittest.TestCase):
+    """The owner named Derive: an offer ends on its one question, never with other venues to quote."""
 
-    def setUp(self):
-        self.quote = helper("quote")
-
-    def test_a_put_sale_names_the_other_two(self):
-        self.assertEqual(self.quote.others_line("derive", "put_sale"),
-                         "Paradex and Rysk sell puts too; want me to quote them?")
-
-    def test_a_buy_names_the_one_other_venue(self):
-        self.assertEqual(self.quote.others_line("derive", "buy"), "Paradex offers options too; want me to quote it?")
+    def test_the_helper_names_no_other_venue(self):
+        quote = helper("quote")
+        self.assertFalse(hasattr(quote, "others_line"))
+        self.assertNotIn("others_line", open(quote.__file__).read())
 
 
 class BuyRoutes(unittest.TestCase):

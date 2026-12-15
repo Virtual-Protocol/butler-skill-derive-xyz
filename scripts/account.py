@@ -457,6 +457,8 @@ def derive_lines(body):
         lines += position_lines(a, "positions: none")
         lines += resting_order_lines(a)
     lines.append("USDC on Ethereum: %s" % shown((body.get("ethereum") or {}).get("usdc")))
+    if body.get("withdrawalsOnTheWay"):
+        lines.append(body["withdrawalsOnTheWay"]["line"])
     return lines
 
 
@@ -464,6 +466,27 @@ def position_lines(account, none):
     positions = account.get("positions") or []
     return [none if not positions else "positions:"] + [
         "  %s: %s" % (shown(p.get("instrument")), shown(p.get("summary"))) for p in positions]
+
+
+def withdrawals_on_the_way(wallet):
+    """Withdrawals this Butler sent that have not landed on Ethereum yet (transit's ledger), with
+    the line to say: Derive's balance can show one a few minutes late, so it is never sent again."""
+    import transit
+    try:
+        records = transit._read()["records"].get(wallet.lower()) or []
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    items = [{"amountUsd": r.get("amountUsd"), "sentAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(r["at"])),
+              "operationId": r.get("operationId")} for r in records if isinstance(r, dict) and r.get("at")]
+    if not items:
+        return None
+    said = "; ".join("%s at %s UTC%s" % (usd(i["amountUsd"]), i["sentAt"][11:16],
+                                         " (Derive operation %s)" % i["operationId"] if i["operationId"] else "")
+                     for i in items)
+    return {"items": items,
+            "line": "On its way to your wallet on Ethereum, sent from Derive: %s. A withdrawal usually lands in "
+                    "5-10 minutes, and Derive's balance can show it a few minutes late: never send it again."
+                    % said}
 
 
 def read(wallet):
@@ -475,10 +498,13 @@ def read(wallet):
         why = " ".join(str(exc).split()) or type(exc).__name__
         return {**head, "available": False, "error": why,
                 "lines": ["Derive could not be read: %s. This is NOT an empty account." % why]}
+    on_the_way = withdrawals_on_the_way(wallet)
+    if on_the_way:
+        body = {**body, "withdrawalsOnTheWay": on_the_way}
     if body.get("action") == "setup":
         return {**head, "available": False, **body,
-                "lines": ["Derive holds an account for this wallet, but Butler has no trading key for it yet: "
-                          "`setup` sets one up, on the owner's yes. Nothing was read."]}
+                "lines": ["Derive holds an account for this wallet, but Butler has no trading key for it yet: a "
+                          "deposit or the first trade sets one up with two one-time cards. Nothing was read."]}
     return {**head, "available": True, **body, "lines": derive_lines(body)}
 
 

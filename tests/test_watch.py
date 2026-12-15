@@ -146,7 +146,7 @@ class Notes(unittest.TestCase):
              "Placed on Derive: your order for 0.1 X is on the book at your price."),
             ({"venue": "derive", "cancelled": "1", "instrument": "X"}, "Done: your X order on Derive is cancelled."),
             ({"venue": "derive", "withdrawn_usdc": "2", "arrives": "about 20 minutes, on Ethereum"},
-             "Done: $2.00 left Derive; it arrives in your wallet in about 20 minutes, on Ethereum."),
+             "Done: $2.00 left Derive; it arrives in your wallet on Ethereum, usually in 5-10 minutes."),
         ]
         for out, line in cases:
             self.assertEqual(venue.outcome_line(out), line)

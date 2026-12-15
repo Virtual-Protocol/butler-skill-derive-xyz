@@ -93,12 +93,15 @@ moves nothing and still costs a fee.
   script gathers it into one before paying out, `Gathers first` on the card), rounded
   down to the cent. "All of it" is that figure. More is refused with what is free:
   nothing is filed.
-- The first run files two cards from the owner's own wallet: a Derive login and the
+- `--preview` first: it files nothing and gives `say_first`, said before any card.
+- Then the same command files two cards from the owner's own wallet: a Derive login and the
   withdrawal itself. Both within 15 minutes; it withdraws once, the moment both are signed, and
-  sends the owner a note.
-- It pays to the owner's wallet on **Ethereum** in about 15 to 30 minutes, less Derive's
+  sends the owner a note. When the app says they were signed, run the same command with the
+  same key once (SKILL.md step 8); never a new key.
+- It pays to the owner's wallet on **Ethereum** usually in 5 to 10 minutes, less Derive's
   fee, capped at $1 and about $1 whatever the size (seen: $2 withdrawn, $0.99986
-  arrived). Say that before filing: on a small amount the fee is most of it.
+  arrived). Derive's balance can show the money leaving a few minutes late; until it lands,
+  `account` lists it in `withdrawalsOnTheWay`. On a small amount the fee is most of it.
 - Bringing it to Base is the `:home` card, filed once it shows in `ethereum.usdc`, for the
   amount that arrived. Under $2 arrived, file no `:home`: the trade refuses less, so the
   USDC stays in their Ethereum wallet; say so. The trade also has its own fee
@@ -143,9 +146,9 @@ Moved first: "To buy the SOL call, $45 moved from your main Derive account into 
 account. Bought 0.5 SOL-20261106-116-C for $5.63."
 
 A duty's wallet: "Taking $<amount> out of Derive into the order's own wallet first: Derive
-keeps about $1 of it, and it lands in 15 to 30 minutes. Then a second card sends it to
+keeps about $1 of it, and it usually lands in 5 to 10 minutes. Then a second card sends it to
 your AI Wallet."
 
 Withdraw: "Withdrawing $<amount> from Derive: two cards, a Derive login and the
-withdrawal. It reaches your wallet on Ethereum in about 15 to 30 minutes, less Derive's
+withdrawal. It reaches your wallet on Ethereum, usually in 5 to 10 minutes, less Derive's
 fee of about $1, which is most of a small amount."
