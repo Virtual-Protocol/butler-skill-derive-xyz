@@ -544,7 +544,7 @@ JSON line with `ok`.
 | --- | --- | --- |
 | `python3 scripts/derive.py copy-setup --idempotency-key K [--usd N]` | Sets up the trading key, then moves all of the wallet's cash onto Derive (a bridge to its own wallet on Ethereum, then a send to Derive's deposit address), under `K:deposit:<n>`. With `--usd N` (a copy whose duty runs several skills), it moves at most $N of the wallet's cash in all under K, the bridge's and Derive's fees coming out of it, and a bridge that reached Ethereum counting in full even when the send after it was refused (its cash stays in the wallet), so no rerun moves more than $N; N under $11, the copy minimum (Derive's own minimum deposit), answers `fatal: "below_minimum"` at once. K keeps the budget of its first run: a rerun with another `--usd`, or none, still runs with the first (and says so once on stderr). Once a deposit is sent, the run reads Derive every 10 s for up to 150 s and, when the cash shows, sets the key up and answers ready in that same run. Run again until ready; once ready it stays ready. | `{ready: true}`, `{ready: false, reason: "setting_up"}`, or `{ready: false, fatal: "below_minimum" \| "deposit_failed"}`, with `budgetUsd` (the budget K keeps) when it has one. Every answer carries `stages`: the UTC time (`2026-12-09T10:00:00Z`) each of `cash` (enough cash in the wallet to deposit), `bridge` (bridge filed), `bridged`, `sent` (sent to Derive), `credited` (Derive shows it), `key` (trading key set up) and `ready` was first reached under K; each is also a line on stderr. Without a budget, or with one of $11 or more, `below_minimum` comes only an hour after the first run under K with less than $11 seen in all, and never after a deposit was sent. With a budget, a run does not answer ready while $11 or more of it is left to move and that hour has not passed (the rest of the copy's funding may still be on its way to the wallet); after the hour it answers ready with what is on Derive. For ten minutes after an exit emptied the account it deposits nothing |
 | `python3 scripts/derive.py copy --action '<json>' --idempotency-key K` | Sizes the copied action to this copy and fills it at most once (immediate-or-cancel, or RFQ when the leader used RFQ), trying again while nobody takes it. | `{status: "executed", fill: {quantity, amountUsd, price, venueRef}}` or `{status: "skipped", reason, detail?}` |
-| `python3 scripts/derive.py copy-watch [--cursor C]` | Reads, signing nothing with the wallet and filing no card: what the wallet's account is worth at the mark (`equityUsd`), its free USDC (`cashUsd`), all it has deposited and withdrawn (`flows`, from Derive's deposit and withdrawal history), its positions, and its fills from Derive's trade history after `C`, oldest first, at most 100. With no `C`: no fills, and a cursor after the newest trade. No account, or no trading key ever set up: `notUsed: true`. A lapsed or refused key: exit 1, `error.code: "no_credential"`. Derive asking it to slow down: exit 1, `retry: true`, `error.code: "rate_limited"` (read again shortly). A failed read, or positions that do not yet match the trades (tried again next tick; after 10 minutes the positions are taken as they are): exit 1. The cursor carries the subaccount list (listed again every 10 minutes, or at once when a balance moves) and the flow totals (the four histories are read again only when a balance moves or the list is). Reads are one after another. | `{schema: 1, asOf, equityUsd, cashUsd, subaccounts, flows: {depositedUsd, withdrawnUsd, transferredOutUsd, unvaluedOut?}, positions, account, fills, cursor}`: `account` has `precheck`'s rows (`freeUsd`, `inTransitUsd`, `positions`, `orders`, `held`) and adds up to `equityUsd`: a sold put is worth the collateral it locks less its buy-back |
+| `python3 scripts/derive.py copy-watch [--cursor C]` | Reads, signing nothing with the wallet and filing no card: what the wallet's account is worth at the mark (`equityUsd`), its free USDC (`cashUsd`), all it has deposited and withdrawn (`flows`, from Derive's deposit and withdrawal history), its positions, and its fills from Derive's trade history after `C`, oldest first, at most 100. With no `C`: no fills, and a cursor after the newest trade. No account, or no trading key ever set up: `notUsed: true`. A lapsed or refused key: exit 1, `error.code: "no_credential"`. Derive asking it to slow down: exit 1, `retry: true`, `error.code: "rate_limited"` (read again shortly). A failed read, or positions that do not yet match the trades (tried again next tick; after 10 minutes the positions are taken as they are): exit 1. The cursor carries the subaccount list (listed again every 10 minutes, or at once when a balance moves) and the flow totals (the four histories are read again only when a balance moves or the list is). Reads are one after another. | `{schema: 1, asOf, equityUsd, cashUsd, subaccounts, flows: {depositedUsd, withdrawnUsd, transferredOutUsd, unvaluedOut?}, positions, account, fills, cursor}`: `account` has `precheck`'s rows (`freeUsd`, `inTransitUsd`, `positions`, `orders`, `held`) and adds up to `equityUsd`: as the close-out view counts it, a sold put is worth 0 and its buy-back comes out of `freeUsd` (USDC less resting orders), which adds up at any share of collateral |
 | `python3 scripts/derive.py copy-grant [--resume P --signature S]` | Verifier only: a read-only key (no trading scope, bound to the subaccounts then) for `BEVO_VERIFY_WALLET`, after the wallet signs its login, the key, and cutting a replaced key to 20 minutes. `P` carries the key between steps, in env `BEVO_VERIFY_PENDING` (a command line is readable by every user on the host); `--resume P` still works, and the two given and different are refused. | `{needsSignature: {kind, payload, purpose}, pending}`, then `{credential: {key, address, expirySec, subaccounts}, expiresAt}` |
 | `python3 scripts/venue.py withdraw --walletid W --address A --all --json --idempotency-key K` (also `venue.py withdraw --idempotency-key K`, and `derive.py copy-exit --idempotency-key K`, the same code) | Cancels resting orders, closes every option at a fair price (the top of the book within 10% of Derive's mark, or at most $1 off it for the whole position; each order labelled with K), withdraws all free USDC to the copy's own wallet. An option that cannot be closed now is `kept` and the free cash leaves without it; a close that filled in this run, or is not finished, holds the cash for the next run, so the usual exit pays one withdrawal fee. A withdrawal whose card waits is carried on by the next run, never filed twice. Run again until empty: never while a deposit is still on its way to Derive. Once empty, the next `copy-setup` on that wallet starts afresh. | `{ok, venue, mode, moved, pending, kept, empty, withdrawalSent, holdUntil}`: `withdrawalSent` is everything withdrawn under K so far, net of Derive's fee, not this run's alone; `holdUntil` (unix seconds) the latest expiry plus 2 hours of an option that cannot be closed now, left out when there is none (null on the one-line answer of `venue.py withdraw --idempotency-key K` and `copy-exit`) |
 
@@ -556,6 +556,12 @@ JSON line with `ok`.
   that would need more takes what is there.
 - **Sold put:** contracts = spend / strike, down to Derive's step. Sold at no less than the
   leader's price less 5%.
+- **A part-collateral put** (the leader's open carries `instrument.collateralPct` under 100): the
+  copy posts the same share, rounded up to the whole percent (never thinner than the leader), and
+  contracts = spend / (strike x that share). Its free USDC is then each subaccount's USDC less
+  resting orders and that share of its sold puts' full cover, so after the open it is never posted
+  thinner than the leader. Derive decides on its margin: a refusal for margin is skipped `margin`,
+  nothing traded.
 - **Bought option:** contracts = what spend buys at the leader's price plus 5%, Derive's fee
   included, down to the step.
 - **An open's price** is held to 5% off the leader's and to 10% off Derive's mark or $1 for the whole
@@ -582,7 +588,7 @@ Known limit: the trading key lasts a year and is renewed in its last 30 days wit
 signature, which a copy that is copying cannot give; a copy running for about 11 months or more
 stops trading until it is set up again.
 
-Skip reasons: `below_minimum`, `venue_cash_short`, `nothing_held`, `price_unknown`,
+Skip reasons: `below_minimum`, `venue_cash_short`, `margin`, `nothing_held`, `price_unknown`,
 `opposite_held`, `fraction_unknown`, `not_ready`, `not_filled`, `expired`, `unsupported`, `unclear`.
 Running the same key again answers the same outcome and never places a second order.
 
@@ -604,8 +610,12 @@ Every trade on every instrument is a fill, with `fill.markPrice` (the trade row'
 the quantity). A fill more than 25% worse than the mark and by over $1 is `offMark: true`: a
 leader's open is then never a signal, and a copy's `adverseUsd` is booked as taken out. The server
 compares no prices; this rule is the skill's. A perp or
-spot fill has `copyable: false`: it is never a signal. Nothing is marked `forced`: Derive's trade
-history identifies no liquidation. An option held past its expiry that Derive no longer shows
+spot fill has `copyable: false`: it is never a signal. A position Derive liquidated reaches the
+trade history as a transfer that shrinks it; one inside an auction Derive's liquidation history
+lists for that subaccount and instrument (from its start to an hour after) is reported as a close,
+`forced: true`, `route: "liquidation"`, keyed `derive-xyz:<subaccount>:liq:<trade id>`, at the
+transfer's price, with `positionFraction` and no fee. The history is read only when such a transfer
+is seen; unread, it is said on stderr and the transfer stays no fill. An option held past its expiry that Derive no longer shows
 settled with no trade row: it is reported once as a close, `settled: true`, `route: "settlement"`,
 keyed `derive-xyz:<subaccount>:settle:<instrument>`, at its settlement value per unit (from
 Derive's public settlement price; the read waits until Derive prints it), with `realisedUsd`
@@ -616,7 +626,7 @@ A copy labels each order and RFQ `cp-` + the first 20 hex of sha256(its action's
 history (each read goes 2 s back past the cursor and drops trades it already returned), so an
 order that fills in several rows is one fill, a trade through zero is a close and then an open
 (keyed `:flip`), the legs of one quote are keyed with their instrument name added, and a
-position transfer (`is_transfer`) is no fill. The cursor
+position transfer (`is_transfer`) is no fill unless Derive liquidated it (above). The cursor
 is `v3.<base64url of zlib JSON>` (at most 4 KB): the time, the positions then, the trades
 returned within the overlap, and resting orders' running totals.
 
@@ -626,7 +636,11 @@ each piece it filled resting (maker) with `:<what the order has filled so far>` 
 `gtc`). Derive no longer finds an order once it has filled, so nothing else is read. A fill's own
 answer carries the same key, so a fill is one signal whoever reads it. An open carries `spendUsd`,
 what it locked (a sold put) or cost (a bought option), and `venueCashBeforeUsd`, the free USDC at
-Derive before it, worked back from the account now through the fills since. The server divides
+Derive before it, worked back from the account now through the fills since. A sold put posted on
+part collateral (its subaccount's USDC just after it, worked back the same way, under 99.5% of every
+sold put's strike x size there) carries `instrument.collateralPct`, that share; its `spendUsd` is the
+strike x size x the share it posted, and `venueCashBeforeUsd` the USDC that was free to post it, the
+premium counted. Derive keeps no share per order, so the share is the subaccount's. The server divides
 the first by the second plus the duty wallet's own USDC, which only it reads, for the share
 copiers follow. A close carries
 `positionFraction` of what was held before it, and `fill.realisedUsd` when Derive gives it (or

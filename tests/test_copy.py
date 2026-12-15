@@ -431,6 +431,33 @@ class CopyCommand(InDuty):
         # All of it at 100% is capped at the $600 at Derive; an unread book counts as nothing.
         self.assertEqual(sizes, ["0.1", "0.2", "0.05"])
 
+    def test_a_part_collateral_put_is_copied_at_the_leader_s_share(self):
+        # The leader posted 49.5%: the copy posts 50% (never thinner). 25% of $1,200 is $300 posted, which at
+        # 50% of the 3,000 strike is 0.2 of the put; full cover would have been 0.1.
+        world = DutyWorld(subs=[sub(7, 1, 1200)])
+        world.d_public_get_margin = lambda p: {"post_initial_margin": "500", "post_maintenance_margin": "700",
+                                               "is_valid_trade": True}
+        act = copy_action(instrument={"positionKey": PUT, "collateralPct": 49.5})
+        self.assertEqual(self.copy(world, act)["status"], "executed")
+        [o] = world.calls("private/order")
+        self.assertEqual(o["amount"], "0.2")
+
+    def test_a_part_collateral_copy_is_never_posted_thinner_than_the_leader(self):
+        # $400 at Derive already backs a full-cover 0.1 put ($300): at 50%, $150 of it counts as posted, so
+        # $250 is free for the new put, 0.16 of it at $1,500 a contract.
+        world = DutyWorld(subs=[sub(7, 1, 400, positions=[position(PUT, -0.1, mark=20)])])
+        world.d_public_get_margin = lambda p: {"post_initial_margin": "100", "post_maintenance_margin": "150",
+                                               "is_valid_trade": True}
+        act = copy_action(instrument={"positionKey": PUT, "collateralPct": 50}, size={"basis": "cash", "cashFraction": 1})
+        self.copy(world, act)
+        [o] = world.calls("private/order")
+        self.assertEqual(o["amount"], "0.16")
+
+    def test_the_copy_s_share_is_the_leader_s_up_to_the_whole_percent(self):
+        for given, want in ((49.5, 50), (50, 50), (0.2, 1), (100, 100), (120, 100), ("50", 100), (None, 100), (True, 100)):
+            self.assertEqual(derive.copy_pct({"collateralPct": given}), want, given)
+        self.assertEqual(derive.copy_reason(Exception("Derive refused: insufficient margin")), "margin")
+
     def test_an_open_against_the_side_it_holds_is_skipped(self):
         for held, act in ((position(PUT, 0.3), copy_action()),
                           (position(PUT, -0.3), copy_action(side="long"))):
@@ -1280,6 +1307,50 @@ class CopyWatch(InDuty):
         self.assertEqual(([f["fill"]["venueRef"] for f in late["fills"]], self.watch(world, late["cursor"])["fills"]),
                          (["o-2"], []))
 
+    def test_a_part_collateral_open_reports_the_share_it_posted(self):
+        # $150 of USDC behind a put whose full cover is $300: it posted 50%, so it spent $150, all it had free.
+        world = DutyWorld(subs=[sub(7, 1, 150)])
+        cursor = self.watch(world)["cursor"]
+        world.trade_row(7, PUT, "sell", 20, 0.1, order_id="o-1")
+        [fill] = self.watch(world, cursor)["fills"]
+        self.assertEqual((fill["instrument"]["collateralPct"], fill["spendUsd"], fill["venueCashBeforeUsd"]),
+                         (50.0, 150.0, 150.0))
+        self.assertEqual(fill["instrument"]["positionKey"], PUT)
+        world = DutyWorld(subs=[sub(7, 1, 1000)])
+        cursor = self.watch(world)["cursor"]
+        world.trade_row(7, PUT, "sell", 20, 0.1, order_id="o-1")
+        [fill] = self.watch(world, cursor)["fills"]
+        self.assertNotIn("collateralPct", fill["instrument"])  # full cover: as before
+        self.assertEqual(fill["spendUsd"], 300)
+
+    def liquidated(self, auctions):
+        world = DutyWorld(subs=[sub(7, 1, 150, positions=[position(PUT, -0.1, mark=20)])])
+        cursor = self.watch(world)["cursor"]
+        t = self.now_ms()
+        world.trade_row(7, PUT, "buy", 25, 0.1, at=t, is_transfer=True)
+        world.d_private_get_liquidation_history = (
+            (lambda p: auctions(t)) if callable(auctions) else (lambda p: urllib.error.HTTPError(
+                "https://api.derive.xyz", 503, "down", {}, io.BytesIO(b""))))
+        return self.watch(world, cursor), t
+
+    def test_a_position_derive_liquidated_is_a_forced_close(self):
+        out, t = self.liquidated(lambda t: [{"subaccount_id": 7, "start_timestamp": t - 1000,
+                                             "bids": [{"amounts_liquidated": {PUT: "0.1"}}]}])
+        [fill] = out["fills"]
+        self.assertEqual((fill["verb"], fill["side"], fill["route"], fill["forced"], fill["positionFraction"]),
+                         ("close", "short", "liquidation", True, 1.0))
+        self.assertTrue(fill["idempotencyKey"].startswith("derive-xyz:7:liq:t-"))
+        self.assertEqual((fill["fill"]["price"], fill["fill"]["quantity"]), (25.0, 0.1))
+
+    def test_a_transfer_no_liquidation_explains_is_still_no_fill(self):
+        out, _ = self.liquidated(lambda t: [])
+        self.assertEqual(out["fills"], [])
+        out, _ = self.liquidated(lambda t: [{"subaccount_id": 7, "start_timestamp": t - 1000,
+                                             "bids": [{"amounts_liquidated": {CALL: "0.1"}}]}])
+        self.assertEqual(out["fills"], [])
+        out, _ = self.liquidated(None)  # unread: never guessed, the reading still goes
+        self.assertEqual(out["fills"], [])
+
     def test_an_open_reads_no_wallet_the_server_adds_its_cash(self):
         world = DutyWorld(subs=[sub(7, 1, 1000)])
         cursor = self.watch(world)["cursor"]
@@ -1806,15 +1877,23 @@ class VenueExit(InDuty):
         world.subs[7]["collaterals"].append({"asset_name": "ETH", "amount": "0.5", "mark_value": "1500"})
         watch = self.cli(world, "copy-watch")
         a = watch["account"]
-        self.assertEqual((a["freeUsd"], a["inTransitUsd"]), (699.9, 0))
-        # A sold put is worth the collateral it locks less what buying it back costs.
+        # As the close-out view counts it: a sold put is worth 0 and its $2 buy-back comes out of free USDC.
+        self.assertEqual((a["freeUsd"], a["inTransitUsd"]), (997.9, 0))
         self.assertEqual([(p["key"], p["valueUsd"], p["closable"]) for p in a["positions"]],
-                         [(PUT, 298.0, False), ("collateral:ETH", 1500.0, False)])
+                         [(PUT, 0.0, False), ("collateral:ETH", 1500.0, False)])
         self.assertEqual([(o["key"], o["reservedUsd"]) for o in a["orders"]], [("o-rest", 0.1)])
         equity = a["freeUsd"] + a["inTransitUsd"] + sum(p["valueUsd"] for p in a["positions"]) + \
             sum(o["reservedUsd"] for o in a["orders"])
         self.assertAlmostEqual(equity, watch["equityUsd"], places=6)
         self.assertEqual(watch["cashUsd"], 699.9)  # the old reading fields stay for now
+
+    def test_a_part_collateral_put_still_adds_up_to_its_equity(self):
+        # $150 posted for a put whose full cover is $300: the account is worth its USDC less the buy-back.
+        world = DutyWorld(subs=[sub(7, 1, 150, positions=[position(PUT, -0.1, mark=20)])])
+        watch = self.cli(world, "copy-watch")
+        a = watch["account"]
+        self.assertEqual((a["freeUsd"], [p["valueUsd"] for p in a["positions"]]), (148.0, [0.0]))
+        self.assertAlmostEqual(a["freeUsd"] + sum(p["valueUsd"] for p in a["positions"]), watch["equityUsd"], places=6)
 
     def test_a_perp_is_worth_its_margin_and_p_and_l_never_less_than_nothing(self):
         def account(pnl, margin):

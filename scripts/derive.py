@@ -2083,6 +2083,27 @@ def expired(action):
     return time.time() > when
 
 
+def copy_pct(inst_card):
+    """The share of full cover a copied sold put posts: the leader's `collateralPct`, up to the whole
+    percent (never less than the leader posted), or full cover when the leader posted it all."""
+    v = inst_card.get("collateralPct")
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not 0 < v < 100:
+        return FULL_COVER_PCT
+    low = quote_helper().OWN_LIMITS["collateral_pct"][0]
+    return int(min(FULL_COVER_PCT, max(low, math.ceil(v - 1e-9))))
+
+
+def part_free(account, pct):
+    """Free USDC for a new put posted at `pct`: each subaccount's USDC less its resting orders and `pct` of
+    its sold puts' full cover, never below 0. The copy's earlier puts are taken at the same share, so after
+    the open it is never posted thinner than the leader."""
+    total = 0.0
+    for v in account["accounts"] if account.get("exists") else []:
+        cover = sum(p["strike"] * -p["size"] for p in v["positions"] if p.get("type") == "P" and p["size"] < 0)
+        total += max(0.0, v["usdc"] - (v.get("reserved_for_orders_usd") or 0.0) - cover * pct / 100.0)
+    return down_to_cent(total)
+
+
 def copy_order(action, trader, key, tries=0):
     """The order a copy places for `action` on its try number `tries`: (argv-like Namespace, None) or (None,
     skipped reason). Each try has a key of its own and the action's one label, which names its fills."""
@@ -2109,10 +2130,14 @@ def copy_order(action, trader, key, tries=0):
     import venue
     account = read_account(trader)
     free = account["free_usd"] if account["exists"] else 0.0
+    pct = copy_pct(inst_card) if verb == "open" and side == "short" else FULL_COVER_PCT
+    if pct != FULL_COVER_PCT:
+        free = part_free(account, pct)
     ns = argparse.Namespace(instrument=name, order="ioc", direct=True,
                             idempotency_key=key + (":trade:%d" % tries if tries else ":trade"),
                             label=order_label(key, "cp-"), min_premium=None,
-                            max_collateral=None, max_cost=None, min_proceeds=None, min_price=None, max_price=None)
+                            max_collateral=None, max_cost=None, min_proceeds=None, min_price=None, max_price=None,
+                            collateral_pct=None if pct == FULL_COVER_PCT else pct)
     rate = platform_fee_rate()
     if verb == "close":
         fraction = num(size.get("positionFraction"))
@@ -2149,7 +2174,8 @@ def copy_order(action, trader, key, tries=0):
         fixed = fee_ceiling_usd(inst, index, mark, 0)
 
         def contracts(cash, price):
-            per_unit = parts["strike"] if sell else price * (1 + rate) + fee_ceiling_usd(inst, index, mark, 1) - fixed
+            per_unit = parts["strike"] * pct / 100.0 if sell else \
+                price * (1 + rate) + fee_ceiling_usd(inst, index, mark, 1) - fixed
             return floor_to_step(max(0.0, cash - (0 if sell else fixed)) / per_unit, step)
 
         # The share is of the copy's whole cash: Derive's free USDC plus `book.cashUsd`, the server's
@@ -2171,7 +2197,7 @@ def copy_order(action, trader, key, tries=0):
         ceiling = fee_ceiling_usd(inst, index, mark, n)
         if sell:
             ns.op, ns.size = "open", n
-            ns.max_collateral = round(parts["strike"] * n, 6)
+            ns.max_collateral = round(posted_usd(parts["strike"], n, pct), 6)
             ns.min_premium = round(bound * n * (1 - rate) - ceiling, 6)
         else:
             ns.op, ns.size = "buy", n
@@ -2186,6 +2212,8 @@ def copy_reason(exc):
     text = str(exc).lower()
     if "only $" in text or "is free" in text or "needs $" in text or "other derive accounts have only" in text:
         return "venue_cash_short"
+    if "margin" in text:
+        return "margin"  # a part-collateral put Derive would not take on the copy's margin
     if "no longer trading" in text or "lists no" in text:
         return "price_unknown"
     return "not_filled"
@@ -2283,18 +2311,20 @@ def position_title(size, name):
 
 
 def account_shape(account):
-    """copy-watch's `account`, in the shape every venue answers. A position is worth what it turns into at
-    the mark with the collateral it locks (a sold put its strike less the buy-back, a sold call its asset
-    less the buy-back), and an asset held as collateral is listed as a position of its own, so free +
-    positions + orders is the equity. A perp is worth its margin plus its unrealised P&L, never less than 0
+    """copy-watch's `account`, in the shape every venue answers. As the close-out view counts it, a sold put
+    is worth 0 and its buy-back comes out of the free USDC, which is the USDC less resting orders: that adds
+    up at any share of collateral posted (full cover, or the part a part-collateral put posts). A sold call
+    is worth its asset less the buy-back, and an asset held as collateral is listed as a position of its
+    own, so free + positions + orders is the equity. A perp is worth its margin plus its unrealised P&L, never less than 0
     (null when Derive gives no margin), and the margin it holds is taken out of the free USDC, which Derive
     counts it in."""
     import account as fmt
     out = {"freeUsd": 0, "inTransitUsd": 0, "positions": [], "orders": []}
     if not account.get("exists"):
         return out
-    free = account["free_usd"]
+    free = 0.0
     for view in account["accounts"]:
+        free += view["usdc"] - (view.get("reserved_for_orders_usd") or 0.0)
         units, usd = view.get("balances") or {}, view.get("collateral_usd") or {}
         spot = {a: usd[a] / units[a] if units.get(a) else None for a in usd}
         sold_calls = {}
@@ -2309,7 +2339,7 @@ def account_shape(account):
             elif p["size"] > 0:
                 value = mark * qty
             elif p["type"] == "P":
-                value = (p["strike"] - mark) * qty
+                value, free = 0.0, free - mark * qty
             else:
                 value = None if spot.get(p["underlying"]) is None else (spot[p["underlying"]] - mark) * qty
             out["positions"].append({"key": p["instrument"], "title": position_title(p["size"], p["instrument"]),
@@ -2849,7 +2879,9 @@ def watch_fills(trader, account, cursor, state, now, entries, now_ms, budget, ke
                              "the positions, or a trade not listed); read again next tick")
         start = walked_back(now, events)  # a settlement or a move with no trade row: taken as it is
     label(events, start)
+    mark_forced(trader, events, start)
     cash_before(events, account["free_usd"])
+    usdc_after(events, account)
     ctx = {"carried": dict(state.get("o") or {}), "rows": rows, "history": {}, "totals": {}}
     fills, pos, last_ts, used, size, count = [], dict(start), since, {}, 0, 0
     for e in events:
@@ -2858,9 +2890,14 @@ def watch_fills(trader, account, cursor, state, now, entries, now_ms, budget, ke
         count += 1
         for r in e["rows"]:
             used[r["trade_id"]] = r["timestamp"]
+        held_before = pos.get(e["key"], 0.0)
         pos[e["key"]] = pos.get(e["key"], 0.0) + e["signed"]
         last_ts = e["ts"]
+        if e["transfer"] and e.get("forced"):
+            fills.append(forced_close(e, held_before, entries))
+            size += len(json.dumps(fills[-1]))
         for part in e.get("parts") or []:
+            part["cover_after"] = put_cover(pos, e["sid"])
             fills.append(watch_fill(trader, ctx, e, part, entries))
             size += len(json.dumps(fills[-1]))
         if e.get("route") == "ioc":
@@ -2916,6 +2953,63 @@ def settlements(held, now, now_ms, entries):
                   "verb": "close", "side": side, "instrument": watch_instrument(name), "fill": fill,
                   "route": "settlement", "settled": True, "positionFraction": 1.0}
     return out
+
+
+#: A liquidation auction's transfers land within this long of its start.
+LIQUIDATION_WINDOW_MS = 3600 * 1000
+
+
+def mark_forced(trader, events, start):
+    """Mark each option transfer that shrinks a position inside one of Derive's liquidation auctions of
+    that subaccount `forced`: Derive closed it out, and it is reported as a close. Derive's liquidation
+    history is read only when there is such a transfer; unread, nothing is marked (a transfer is then no
+    fill, as before) and the run says so on stderr."""
+    pos, candidates = dict(start), []
+    for e in events:
+        before = pos.get(e["key"], 0.0)
+        pos[e["key"]] = before + e["signed"]
+        if e["transfer"] and parse_option(e["name"]) and before and abs(before + e["signed"]) < abs(before) - 1e-12 \
+                and (before + e["signed"]) * before >= 0:
+            candidates.append(e)
+    if not candidates:
+        return
+    import account as acct
+    since = min(e["ts"] for e in candidates) - LIQUIDATION_WINDOW_MS
+    until = max(e["ts"] for e in candidates) + 60 * 1000
+    auctions = {}
+    try:
+        for sid in sorted({int(e["sid"]) for e in candidates}):
+            body = trader.private("private/get_liquidation_history",
+                                  {"subaccount_id": sid, "start_timestamp": max(0, since), "end_timestamp": until})
+            rows = body if isinstance(body, list) else (body or {}).get("auctions") or []
+            auctions[sid] = [(num(a.get("start_timestamp") or a.get("end_timestamp")), acct.liquidated_instruments(a))
+                             for a in rows if isinstance(a, dict)]
+    except Exception as exc:  # noqa: BLE001
+        sys.stderr.write("copy-watch: Derive's liquidation history was not read (%s); transfers stay no fill\n"
+                         % str(exc)[:200])
+        return
+    for e in candidates:
+        e["forced"] = any(at and at <= e["ts"] <= at + LIQUIDATION_WINDOW_MS and (names is None or e["name"] in names)
+                          for at, names in auctions.get(int(e["sid"]), []))
+
+
+def forced_close(e, before, entries):
+    """A position Derive's liquidation took: a close of what the transfer moved, at its transfer price."""
+    r, qty = e["rows"][-1], abs(e["signed"])
+    price = num(r.get("trade_price"))
+    side = "short" if before < 0 else "long"
+    fill = {"price": round(price, 6), "amountUsd": round(price * qty, 6), "feeUsd": 0.0, "quantity": round(qty, 9),
+            "venueRef": str(r.get("trade_id")),
+            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(e["ts"] / 1000)), "realisedUsd": None}
+    if r.get("mark_price") not in (None, ""):
+        fill["markPrice"] = round(num(r["mark_price"]), 6)
+    entry = entries.get(e["key"])
+    if entry:
+        fill["realisedUsd"] = round((entry - price) * qty if side == "short" else (price - entry) * qty, 6)
+    return {"idempotencyKey": "%s:%s:liq:%s" % (COPY_VENUE, int(e["sid"]), r.get("trade_id")), "market": e["market"],
+            "verb": "close", "side": side, "instrument": watch_instrument(e["name"]), "fill": fill,
+            "route": "liquidation", "forced": True,
+            "positionFraction": max(1e-6, min(1.0, round(qty / abs(before), 6)))}
 
 
 def group_events(rows):
@@ -3021,6 +3115,48 @@ def cash_change(e, p):
     return cash_effect(p, option["strike"] * p["qty"] if option["type"] == "P" else 0.0)
 
 
+def usdc_change(e, p):
+    """What a fill did to its subaccount's USDC itself, nothing set aside for the cover a sold put locks."""
+    return cash_effect(p, 0.0) if parse_option(e["name"]) else cash_change(e, p)
+
+
+def usdc_after(events, account):
+    """Each part's subaccount USDC just after it (`usdc_after`), worked back from the USDC now."""
+    usdc = {int(v["subaccount_id"]): v["usdc"] for v in account["accounts"]} if account.get("exists") else {}
+    for e in reversed(events):
+        if e["transfer"]:
+            continue
+        sid = int(e["sid"])
+        for p in reversed(e["parts"]):
+            p["usdc_after"] = usdc.get(sid, 0.0)
+            usdc[sid] = usdc.get(sid, 0.0) - usdc_change(e, p)
+
+
+def put_cover(pos, sid):
+    """Full cover of the sold puts a subaccount holds: strike x size."""
+    total = 0.0
+    for k, size in pos.items():
+        owner, name = k.split("|", 1)
+        parts = parse_option(name)
+        if int(owner) == int(sid) and size < 0 and parts and parts["type"] == "P":
+            total += parts["strike"] * -size
+    return total
+
+
+#: Under this share of full cover a sold put counts as posted on part collateral (above it, fees and rounding).
+PART_COVER_BELOW = 0.995
+
+
+def posted_share(part):
+    """The share of full cover the subaccount posts once this sold put is open: its USDC then over every
+    sold put's strike x size, as Derive's own figures give it (Derive keeps no share per order). None when
+    either is unknown; 1 at full cover."""
+    usdc, cover = part.get("usdc_after"), part.get("cover_after")
+    if usdc is None or not cover or cover <= 0:
+        return None
+    return max(0.0, min(1.0, usdc / cover))
+
+
 def cash_before(events, cash_now):
     """Free USDC before each fill, worked back from what is free now."""
     cash = cash_now
@@ -3094,6 +3230,16 @@ def watch_fill(trader, ctx, e, part, entries):
         # call is backed by the asset, not cash: listed as it is, with neither.
         out["spendUsd"] = round(parts["strike"] * qty if part["side"] == "short" else part["gross"] + part["fee"], 6)
         out["venueCashBeforeUsd"] = round(max(0.0, part["cash_before"]), 6)
+        share = posted_share(part) if part["side"] == "short" else None
+        if share is not None and share < PART_COVER_BELOW:
+            # Part collateral: it spent the share it posted, out of USDC that was all posted after it (the
+            # premium counted). The copy posts the same share (`instrument.collateralPct`), which the
+            # server passes on untouched.
+            spend = parts["strike"] * qty * share
+            out["spendUsd"] = round(spend, 6)
+            out["venueCashBeforeUsd"] = round(max(0.0, part["usdc_after"] - (part["cover_after"] - parts["strike"] * qty)
+                                                  * share), 6)
+            out["instrument"] = {**out["instrument"], "collateralPct": round(share * 100, 2)}
     return out
 
 

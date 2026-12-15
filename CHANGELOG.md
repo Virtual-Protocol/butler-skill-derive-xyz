@@ -46,6 +46,18 @@ Copy trading, behind the platform's switch: nothing here runs until the platform
   delivered, for 30 minutes (0.3.0); the Stop and setup now wait only for one still on its way.
 - **The teardown's answer says `empty` and `withdrawalSent`** without a key too (this run's send), as
   the venue contract asks.
+- **Part-collateral duties are copied at their share.** A leader's sold put posted on part collateral
+  was reported as spending its full strike x size, more than its cash, so the server dropped the
+  signal. Now the open carries `instrument.collateralPct`, the share its subaccount posts after it
+  (its USDC over its sold puts' full cover, from Derive's own figures), and `spendUsd` is what it
+  posted. The copy opens at that share, up to the whole percent, with its free USDC counted the same
+  way, so it is never posted thinner than the leader; Derive's margin refusal is skipped `margin`.
+- **A position Derive liquidated is a forced close.** `copy-watch` reads Derive's liquidation history
+  when a transfer shrinks an option position and reports one inside an auction as a close with
+  `forced: true` and `route: "liquidation"`. Unread, the transfer stays no fill, as before.
+- **`copy-watch`'s account adds up at any share of collateral.** A sold put is worth 0 and its
+  buy-back comes out of the free USDC, as the close-out view counts it; a part-collateral account
+  read high by the unposted cover before.
 - **A duty built here is accepted as built.** Its program called the SDK's `ready` and `copy_report`
   through `getattr(bevo, ...)`, which the Butler's duty lint refuses, so the Butler patched the
   installed skill to file the duty, and the Platforms sync then stopped reading Derive (the skill no
