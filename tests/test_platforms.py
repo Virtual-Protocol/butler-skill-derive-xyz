@@ -447,6 +447,30 @@ class TeardownAnswer(unittest.TestCase):
         expired = self.teardown([view(12.34, positions=[self.position(-0.19, expiry=self.NOW - 60)]), view(3)])
         self.assertEqual(expired["holdUntil"], self.NOW - 60 + venue.SETTLE_MARGIN_SEC)
 
+    def test_a_key_is_accepted_only_on_withdraw_and_only_in_its_shape(self):
+        key = "copyexit:stop_1-a"
+        base = ["withdraw", "--address", WALLET, "--all", "--json"]
+        with mock.patch.dict(os.environ, {"BEVO_SIGNER_ADDRESS": WALLET}):
+            self.assertEqual(venue._args(base + ["--idempotency-key", key])[3], key)
+            self.assertEqual(venue._args(base + ["--idempotency-key", "a" * 96])[3], "a" * 96)
+            self.assertIsNone(venue._args(base)[3])
+            for bad in ("", "a" * 97, "copy exit", "copyexit/1", "k.1", "k\n"):
+                with self.assertRaises(rail.Refused, msg=bad):
+                    venue._args(base + ["--idempotency-key", bad])
+            with self.assertRaises(rail.Refused):
+                venue._args(["precheck", "--address", WALLET, "--idempotency-key", key])
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(venue.main(base + ["--idempotency-key", "bad key"]), 1)
+
+    def test_a_solana_wallet_under_a_key_answers_empty_with_nothing_sent(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = venue.main(["withdraw", "--address", "4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T", "--all",
+                               "--json", "--idempotency-key", "copyexit:stop_1-a"])
+        self.assertEqual(code, 0)
+        out = json.loads(buf.getvalue())
+        self.assertEqual((out["empty"], out["withdrawalSent"], out["moved"]), (True, 0, []))
+
     def test_no_hold_until_when_nothing_waits_for_a_date(self):
         self.assertNotIn("holdUntil", self.teardown([view(12.34), view(12.34)]))
         closed = self.teardown([view(12.34, positions=[self.position(-0.19)]), view(12.34)])
