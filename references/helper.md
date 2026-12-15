@@ -290,7 +290,9 @@ does it. A link install fetches the scripts named here.
   signed with there, run by `rail.py` only; it prints nothing.
 - `scripts/portfolio.py`: the Platforms row, run by Butler's sync, never in chat.
 - `scripts/venue.py`: `precheck` and `withdraw` for a duty wallet's teardown, run by
-  Butler, never in chat.
+  Butler, never in chat. `withdraw` answers `empty`, `withdrawalSent` and `holdUntil` too, and
+  takes `--idempotency-key` so a re-run under the same key never sends an order or a withdrawal
+  twice (README § Deleting a duty).
 - `scripts/transit.py`: money on its way out of Derive. `derive.py withdraw` records each
   withdrawal before sending it, and `venue.py precheck` counts it in transit until its USDC
   lands on Ethereum or Derive marks it settled.

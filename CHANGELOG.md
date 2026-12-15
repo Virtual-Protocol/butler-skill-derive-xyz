@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0
+
+- **`venue.py withdraw` follows the venue contract of the hub's #144 standard.** Every answer carries `empty` (nothing left at Derive: no option, resting order or free cash, nothing `pending`, nothing `kept` but a balance under the $1 fee), `withdrawalSent` (USD sent toward the wallet) and, for options `--cash` keeps to expiry, `holdUntil` (the latest expiry, unix seconds; never with `empty: true`). The withdrawal it sends is now reported `moved`, not `pending`: sent cash counts as gone, and `precheck` still counts it in transit until it lands.
+- **`venue.py withdraw --idempotency-key <key>`** (`^[A-Za-z0-9:_-]{1,96}$`, else refused). Each cancel, close and withdrawal runs in `derive.py` under `<key>:<step>:<n>`, so a close order's Derive label is derived from the key, and `<n>` moves on only once that step's outcome is known: a re-run never sends an order or a withdrawal twice. `withdrawalSent` adds up every run under the key; while a withdrawal sent under it has not landed, no further one goes out. A key belongs to one wallet. Without a key nothing changes.
+
 ## 0.3.0
 
 - **The Platforms portfolio carries display lines.** `data.summary` is `cash`, `maintenance_margin`, `margin_used` (percentage points) and `available` (cash less maintenance margin, never below 0), all shown on the card and null when Derive sent no margin figure; with the positions they add up to `valueUsd`. Each position has `lines`: a sold option `buyback_now`, `premium_received`, `expires` (ISO 8601); a bought one `paid`, `expires`. No collateral line. `details` stays for one release.

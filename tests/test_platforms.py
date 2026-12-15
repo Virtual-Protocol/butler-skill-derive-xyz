@@ -339,7 +339,8 @@ class Teardown(unittest.TestCase):
         [argv] = calls
         self.assertEqual(argv[:2], ("withdraw", "--all"))
         self.assertNotIn("--amount", argv)
-        self.assertEqual(out["pending"][0]["key"], "cash")
+        self.assertEqual(out["moved"][0]["key"], "cash")
+        self.assertEqual((out["pending"], out["empty"]), ([], True))
 
     def test_resting_orders_are_cancelled_before_the_withdrawal(self):
         order = {"orderId": "o-1", "accountId": 7, "side": "buy", "size": 1, "filledSize": 0,
@@ -362,6 +363,155 @@ class Teardown(unittest.TestCase):
                 mock.patch.object(venue.transit, "in_transit", lambda a, n, account=True, deadline=None: {"usd": 0.0, "items": [], "unreadable": None}):
             out = venue.precheck(WALLET)
         self.assertEqual((out["readable"], out["freeUsd"], out["positions"]), (True, 0, []))
+
+
+class ExitKey(unittest.TestCase):
+    NOW = 1_800_000_000
+    KEY = "copyexit:stop_1-a"
+    NAME = "ETH-20261225-3000-C"
+    INST = {**td.Pricing.INST, "instrument_name": NAME, "amount_step": "0.01"}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        state = mock.patch.object(rail, "STATE_DIR", self.tmp.name)
+        state.start()
+        self.addCleanup(state.stop)
+        self.sent = []
+        self.on_way = []
+
+    def position(self, size, expiry=None):
+        return {"instrument": self.NAME, "size": size, "valueUsd": 3.76,
+                "expirySec": self.NOW + 864000 if expiry is None else expiry}
+
+    def helper(self, outcomes, lost=()):
+        def run(address, *argv, **kw):
+            key = argv[argv.index("--idempotency-key") + 1]
+            state = rail.load_approval(key)
+            if state and state["status"] == "done":
+                return {**state["outcome"], "already_done": True}, None
+            if state and state["status"] == "executing":
+                return None, "derive.py exited 3"
+            self.sent.append((argv[0], key))
+            out = outcomes.get(argv[0], {})
+            rail.save_approval({"key": key, "status": "done", "outcome": out, "payload": {}})
+            return (None, "derive.py did not answer in 60 s") if argv[0] in lost else (out, None)
+        return run
+
+    def exit_run(self, views, key=KEY, everything=True, outcomes=None, lost=(), ticker=None):
+        reads = iter(views)
+        moving = {"usd": 0.0, "items": list(self.on_way), "unreadable": None}
+        book = (self.INST, ticker or {"M": "19.8", "a": "21.1", "A": "39", "b": "18.0", "B": "39"}, 2800.0, 0.5)
+        with mock.patch.object(venue, "_read", lambda address, before=None: next(reads)), \
+                mock.patch.object(venue, "_helper", self.helper(outcomes or {"withdraw": {"withdrawn_usdc": "12.34"},
+                                                                          "close": {"filled_size": 0.19,
+                                                                                    "total_cost_usd": 4.1}}, lost)), \
+                mock.patch.object(venue, "_book", lambda n, size: (book, None)), \
+                mock.patch.object(venue.transit, "withdrawals_in_transit", lambda address, **kw: moving):
+            return venue.withdraw(WALLET, everything, now=lambda: self.NOW, key=key)
+
+    def test_a_key_is_accepted_only_on_withdraw_and_only_in_its_shape(self):
+        base = ["withdraw", "--address", WALLET, "--all", "--json"]
+        with mock.patch.dict(os.environ, {"BEVO_SIGNER_ADDRESS": WALLET}):
+            self.assertEqual(venue._args(base + ["--idempotency-key", self.KEY])[3], self.KEY)
+            self.assertEqual(venue._args(base + ["--idempotency-key", "a" * 96])[3], "a" * 96)
+            self.assertIsNone(venue._args(base)[3])
+            for bad in ("", "a" * 97, "copy exit", "copyexit/1", "k.1", "k\n"):
+                with self.assertRaises(rail.Refused, msg=bad):
+                    venue._args(base + ["--idempotency-key", bad])
+            with self.assertRaises(rail.Refused):
+                venue._args(["precheck", "--address", WALLET, "--idempotency-key", self.KEY])
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(venue.main(base + ["--idempotency-key", "bad key"]), 1)
+
+    def test_every_order_under_a_key_carries_a_label_from_the_key(self):
+        order = {"orderId": "o-1", "accountId": 7, "side": "buy", "size": 1, "filledSize": 0,
+                 "instrument": self.NAME, "limitPricePerUnitUsd": 2}
+        out = self.exit_run([view(12.34, orders=[order], positions=[self.position(-0.19)]), view(12.34)])
+        self.assertEqual([c[0] for c in self.sent], ["cancel", "close", "withdraw"])
+        for _, used in self.sent:
+            self.assertTrue(used.startswith(self.KEY + ":"), used)
+        close = self.sent[1][1]
+        self.assertEqual(close, "%s:close:%s:x:0" % (self.KEY, self.NAME))
+        self.assertEqual(derive.order_label(close), "bs-" + derive.hashlib.sha256(close.encode()).hexdigest()[:20])
+        self.assertNotEqual(derive.order_label(close), derive.order_label(close.replace(self.KEY, "copyexit:other")))
+        self.assertEqual((out["empty"], out["withdrawalSent"]), (True, 12.34))
+
+    def test_without_a_key_the_keys_are_the_run_s_own_and_sent_is_this_run_s(self):
+        self.exit_run([view(12.34), view(12.34)], key=None)
+        self.assertEqual(self.sent, [("withdraw", "teardown:%d:withdraw" % self.NOW)])
+        self.on_way = [{"at": self.NOW, "amountUsd": 12.34}]
+        self.NOW += 60
+        out = self.exit_run([view(5), view(5)], key=None, outcomes={"withdraw": {"withdrawn_usdc": "5"}})
+        self.assertEqual(out["withdrawalSent"], 5.0)
+        self.assertEqual(len(self.sent), 2)
+
+    def test_a_re_run_under_the_same_key_sends_nothing_again(self):
+        first = self.exit_run([view(12.34), view(12.34)], lost=("withdraw",))
+        self.assertEqual((first["moved"][0]["key"], first["withdrawalSent"], first["empty"]), ("cash", 12.34, True))
+        self.on_way = [{"at": self.NOW, "amountUsd": 12.34}]
+        again = self.exit_run([view(12.34), view(12.34)])
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(again["pending"][0]["title"], venue.SENT_TITLE)
+        self.assertEqual((again["withdrawalSent"], again["empty"]), (12.34, False))
+
+    def test_a_withdrawal_sent_before_a_crash_is_counted_and_never_sent_again(self):
+        rail.save_approval({"key": self.KEY + ":withdraw:0", "status": "done",
+                            "outcome": {"withdrawn_usdc": "12.34"}, "payload": {}})
+        out = self.exit_run([view(0), view(0)])
+        self.assertEqual(self.sent, [])
+        self.assertEqual((out["empty"], out["withdrawalSent"]), (True, 12.34))
+
+    def test_a_close_that_may_have_been_sent_is_never_placed_again(self):
+        used = "%s:close:%s:x:0" % (self.KEY, self.NAME)
+        rail.save_approval({"key": used, "status": "executing", "payload": {}})
+        for _ in range(2):
+            out = self.exit_run([view(12.34, positions=[self.position(-0.19)]), view(12.34)])
+            self.assertEqual(self.sent, [])
+            self.assertEqual(out["kept"][0]["reason"], "close_failed")
+            self.assertFalse(out["empty"])
+
+    def test_withdrawal_sent_is_cumulative_under_a_key(self):
+        self.exit_run([view(12.34), view(12.34)])
+        self.on_way = [{"at": self.NOW, "amountUsd": 12.34, "deliveredAt": self.NOW + 600}]
+        out = self.exit_run([view(5), view(5)], outcomes={"withdraw": {"withdrawn_usdc": "5"}})
+        self.assertEqual([k for _, k in self.sent], [self.KEY + ":withdraw:0", self.KEY + ":withdraw:1"])
+        self.assertEqual(out["withdrawalSent"], 17.34)
+        out = self.exit_run([None])
+        self.assertEqual((out["empty"], out["withdrawalSent"]), (True, 17.34))
+
+    def test_a_key_is_one_wallet_s(self):
+        self.exit_run([view(12.34), view(12.34)])
+        with self.assertRaises(rail.Refused):
+            venue.withdraw("0x" + "2" * 40, True, key=self.KEY)
+
+    def test_empty_only_when_nothing_is_left(self):
+        self.assertEqual((self.exit_run([None])["empty"], self.exit_run([None])["withdrawalSent"]), (True, 0))
+        dust = self.exit_run([view(0.8), view(0.8)], key="k:dust")
+        self.assertEqual((dust["empty"], dust["kept"][0]["reason"]), (True, "below_minimum"))
+        far = self.exit_run([view(12.34, positions=[self.position(-1.9)]), view(12.34)], key="k:far",
+                       ticker={"M": "19.8", "a": "23.0", "A": "39", "b": "18.0", "B": "39"})
+        self.assertEqual((far["empty"], far["kept"][0]["reason"]), (False, "price_too_far"))
+        self.assertNotIn("holdUntil", far)
+
+    def test_hold_until_is_the_latest_expiry_of_an_option_kept_to_expiry(self):
+        later = dict(self.position(0.5), instrument="ETH-20270101-3000-P", expirySec=self.NOW + 2_000_000)
+        out = self.exit_run([view(12.34, positions=[self.position(-0.19), later]), view(3)], everything=False)
+        self.assertEqual([k["reason"] for k in out["kept"]], ["position_kept", "position_kept"])
+        self.assertEqual((out["holdUntil"], out["empty"]), (self.NOW + 2_000_000, False))
+        expired = self.exit_run([view(12.34, positions=[self.position(-0.19, expiry=self.NOW - 60)]), view(3)], key="k:exp")
+        self.assertEqual(expired["kept"][0]["reason"], "position_kept")
+        self.assertNotIn("holdUntil", expired)
+        self.assertNotIn("holdUntil", self.exit_run([view(12.34), view(12.34)], key="k:none"))
+
+    def test_a_solana_wallet_answers_empty_with_nothing_sent(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = venue.main(["withdraw", "--address", "4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T", "--all",
+                               "--json", "--idempotency-key", self.KEY])
+        self.assertEqual(code, 0)
+        out = json.loads(buf.getvalue())
+        self.assertEqual((out["empty"], out["withdrawalSent"], out["moved"]), (True, 0, []))
 
 
 class Closing(unittest.TestCase):
@@ -459,7 +609,7 @@ class Closing(unittest.TestCase):
     def test_cash_is_withdrawn_once_when_every_position_closed(self):
         out, calls, _ = self.run_all([self.position(-0.19)], {self.NAME: self.ticker()})
         self.assertEqual([c[0][0] for c in calls], ["close", "withdraw"])
-        self.assertEqual(out["pending"][0]["title"], venue.CASH_TITLE)
+        self.assertEqual(out["moved"][-1]["title"], venue.CASH_TITLE)
 
     def test_cash_closes_nothing_and_reads_no_book(self):
         reads = iter([view(12.34, positions=[self.position(-0.19)]), view(12.34)])
@@ -468,7 +618,7 @@ class Closing(unittest.TestCase):
                 mock.patch.object(venue, "_helper", lambda address, *argv, **kw: ({}, None)):
             out = venue.withdraw(WALLET, False, now=lambda: self.NOW)
         self.assertEqual(out["kept"][0]["reason"], "position_kept")
-        self.assertEqual(out["moved"], [])
+        self.assertEqual([m["key"] for m in out["moved"]], ["cash"])
 
     def test_a_refused_close_is_kept_and_the_cash_waits_for_the_next_pass(self):
         calls = []
@@ -1442,7 +1592,7 @@ class CloseOut(unittest.TestCase):
                 mock.patch.object(venue, "_helper", helper), mock.patch.object(venue, "_book", self.book):
             out = venue.withdraw(WALLET, True, now=lambda: self.NOW)
         self.assertEqual(calls, ["close", "withdraw"])
-        self.assertEqual((out["pending"][0]["key"], out["pending"][0]["valueUsd"]), ("cash", 91.4))
+        self.assertEqual((out["moved"][-1]["key"], out["moved"][-1]["valueUsd"]), ("cash", 91.4))
 
     def test_an_empty_side_has_no_close_price_and_no_hold_when_everything_closes(self):
         view = self.account()
