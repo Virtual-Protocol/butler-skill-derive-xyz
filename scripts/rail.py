@@ -648,6 +648,8 @@ DERIVE_SET_SESSION_KEY_MODULE = "0xe330CF64ff6EbF41699aad344Cb21d78db1D2bb6"
 #: A year, renewed inside the last 30 days. Derive took a 10-year key (live, 2026-12-08), so a year is
 #: our choice, not its cap: a key that can only trade, never withdraw, kept for a bounded time.
 DERIVE_KEY_DAYS, RENEW_WITHIN_DAYS = 365, 30
+#: A read refuses a key in its last hour: under a pinned vault, which cannot renew it, it is used until then.
+PINNED_KEY_LEFT_SEC = 3600
 
 _RC = [0x0000000000000001, 0x0000000000008082, 0x800000000000808A, 0x8000000080008000,
        0x000000000000808B, 0x0000000080000001, 0x8000000080008081, 0x8000000000008009,
@@ -827,6 +829,10 @@ def derive_action_digest(typed):
 
 #: A Butler wallet other than the owner's main one (a duty's own), set by --wallet.
 WALLET = {"override": None}
+#: The Butler wallet id a chat named with --wallet for a free wallet: every card is then that wallet's.
+FREE_WALLET = {"id": None}
+FREE_WALLET_UNSUPPORTED = ("this Butler cannot yet file a card for a wallet other than the AI Wallet; nothing was "
+                           "filed. Its money comes home when Butler is updated")
 
 
 #: How long the owner's wallet, read once from `bevo-read me`, is reused: a stale one fails safe,
@@ -1043,6 +1049,7 @@ WORDS = {
         "purpose_withdraw": "Withdraw {amount} USDC from Derive back to this wallet",
         "purpose_login_setup": "Log in to Derive (no money moves)",
         "purpose_key": "Authorize a Derive trading key (cannot withdraw)",
+        "purpose_exit_action": "Close this wallet's Derive account out, as its duty ends",
         "wd_action": "Withdraw USDC to your wallet", "wd_amount": "{usd} USDC", "wd_network": "Ethereum",
         "wd_fee": "Up to $1.00 (Derive)", "wd_gather": "{usd} into subaccount {id}",
         "key_action": "Register a trading key",
@@ -1109,6 +1116,7 @@ WORDS = {
         "purpose_withdraw": "Derive에서 이 지갑으로 {amount} USDC 출금",
         "purpose_login_setup": "Derive 로그인 (자금 이동 없음)",
         "purpose_key": "Derive 거래 키 승인 (출금 불가)",
+        "purpose_exit_action": "듀티 종료에 따라 이 지갑의 Derive 계정 정리",
         "wd_action": "내 지갑으로 USDC 출금", "wd_amount": "{usd} USDC", "wd_network": "이더리움",
         "wd_fee": "최대 $1.00 (Derive)", "wd_gather": "하위 계정 {id}(으)로 {usd} 먼저 모음",
         "key_action": "거래 키 등록",
@@ -1173,6 +1181,7 @@ WORDS = {
         "purpose_withdraw": "从 Derive 提现 {amount} USDC 回到此钱包",
         "purpose_login_setup": "登录 Derive（不涉及资金）",
         "purpose_key": "授权 Derive 交易密钥（无法提现）",
+        "purpose_exit_action": "任务结束，清空此钱包的 Derive 账户",
         "wd_action": "提现 USDC 到您的钱包", "wd_amount": "{usd} USDC", "wd_network": "以太坊",
         "wd_fee": "最多 $1.00（Derive）", "wd_gather": "先将 {usd} 归集到子账户 {id}",
         "key_action": "注册交易密钥",
@@ -1315,7 +1324,7 @@ def load_cred(wallet):
         got = _vault("read", wallet)
         session = got.get("session") or {}
         keys = [str(k).lower() for k in got.get("keys") or []]
-        if "header" in session:
+        if "header" in session and not pinned_to(wallet):
             _vault("set", wallet, json.dumps({"header": None}))
         cred = {"keys": keys}
         if session.get("pending"):
@@ -1387,8 +1396,55 @@ def card_result(key):
 
 
 def file_signature(argv, what):
-    """File one sign card (or sign hands-free in a duty); its JSON answer."""
-    return run_json(argv + (["--auto-execute"] if AUTO_EXECUTE else []) + ["--json"], what)
+    """File one sign card (or sign hands-free in a duty); its JSON answer. On a free Butler wallet named
+    from a chat (`FREE_WALLET`), the card is that wallet's."""
+    named = ["--wallet", FREE_WALLET["id"]] if FREE_WALLET["id"] else []
+    try:
+        return run_json(argv + named + (["--auto-execute"] if AUTO_EXECUTE else []) + ["--json"], what)
+    except Unreadable as exc:
+        if named and "--wallet" in str(exc) and "unknown option" in str(exc):
+            # Never filed again without it: that card would be the main wallet's.
+            raise Refused(FREE_WALLET_UNSUPPORTED)
+        raise
+
+
+def pinned_to(wallet):
+    """Whether this run's vault is pinned to `wallet`, as the Butler runs a venue command for a duty
+    wallet: it signs with that wallet's keys but makes, saves and drops none."""
+    pin = os.environ.get("BEVO_SIGNER_ADDRESS") or ""
+    return bool(pin) and pin.lower() == str(wallet).lower()
+
+
+def owner_signature(wallet, argv, digest, what):
+    """`wallet`'s own signature, given at once because it is its duty's own exit (`AUTO_EXECUTE`). Refused
+    when the server would file a card instead: nothing waits on a card here."""
+    if not AUTO_EXECUTE:
+        raise Refused("the wallet signs for itself only inside its own duty; nothing was sent")
+    got = file_signature(argv, what)
+    signature = got.get("signature") if got.get("status") == "signed" else None
+    if not signature:
+        raise Refused("the wallet did not sign by itself (%s); nothing was sent" % (got.get("status") or "no answer"))
+    if recover_address(digest, signature) != checksummed(wallet):
+        raise Unreadable("the wallet's signature did not recover to it; nothing was sent")
+    return signature
+
+
+def owner_login(wallet):
+    """Derive's login headers signed by `wallet` itself (see `owner_signature`)."""
+    stamp = str(int(time.time() * 1000))
+    signature = owner_signature(wallet, ["acp", "wallet", "sign-message", "--message", stamp, "--purpose",
+                                         say("purpose_login_withdraw"), "--idempotency-key",
+                                         "drv:own:%s:%s:login" % (wallet[2:10].lower(), stamp)],
+                                eip191_digest(stamp), "acp wallet sign-message")
+    return derive_headers(checksummed(wallet), stamp, signature)
+
+
+def owner_sign_action(wallet, typed):
+    """A Derive `Action` signed by `wallet` itself as its own signer (see `owner_signature`)."""
+    return owner_signature(wallet, ["bevo-wallet", "sign-typed-data", "--data", json.dumps(typed), "--chain-id", "1",
+                                    "--purpose", say("purpose_exit_action"), "--idempotency-key",
+                                    "drv:own:%s:%s" % (wallet[2:10].lower(), typed["message"]["nonce"])],
+                           derive_action_digest(typed), "bevo-wallet sign-typed-data")
 
 
 def abi_session_key_data(address, expiry_sec, scopes=()):
@@ -1442,6 +1498,12 @@ def derive_session_key(wallet, renew=True):
     now = time.time()
     if cred.get("session_key") and cred.get("expiry_sec", 0) - now > RENEW_WITHIN_DAYS * 86400:
         return cred
+    if pinned_to(wallet):
+        # A pinned vault makes no key: one still valid is used to its end, and with none (an account
+        # opened before this skill) the wallet signs for itself.
+        if cred.get("session_key") and cred.get("expiry_sec", 0) - now > PINNED_KEY_LEFT_SEC:
+            return cred
+        return {"wallet": checksummed(wallet), "owner_signed": True}
     if not renew:
         # Where the wallet may sign nothing (a copy that is copying): a key still valid is used to
         # the end, and one that has lapsed waits, with no card filed.

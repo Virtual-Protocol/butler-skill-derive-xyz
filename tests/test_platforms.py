@@ -333,7 +333,7 @@ class Teardown(unittest.TestCase):
     def run_withdraw(self, views):
         calls = []
         reads = iter(views)
-        with mock.patch.object(venue, "_read", lambda address, before=None: next(reads)), \
+        with mock.patch.object(venue, "_read", lambda address, before=None, signed=False: next(reads)), \
                 mock.patch.object(venue, "_helper", lambda address, *argv, **kw: (calls.append(argv), ({}, None))[1]):
             out = venue.withdraw(WALLET, True)
         return out, calls
@@ -369,7 +369,7 @@ class Teardown(unittest.TestCase):
 
     def test_a_solana_wallet_or_no_account_reads_empty(self):
         self.assertEqual(venue._args(["precheck", "--address", "4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T"])[1], None)
-        with mock.patch.object(venue, "_read", lambda address, before=None: None), \
+        with mock.patch.object(venue, "_read", lambda address, before=None, signed=False: None), \
                 mock.patch.object(venue.transit, "in_transit", lambda a, n, account=True, deadline=None: {"usd": 0.0, "items": [], "unreadable": None}):
             out = venue.precheck(WALLET)
         self.assertEqual((out["readable"], out["freeUsd"], out["positions"]), (True, 0, []))
@@ -393,7 +393,7 @@ class TeardownAnswer(unittest.TestCase):
         answers = {"withdraw": {} if withdrawn is None else withdrawn,
                    "close": {"filled_size": 0.19, "total_cost_usd": 4.1}}
         with contextlib.ExitStack() as patches:
-            patches.enter_context(mock.patch.object(venue, "_read", lambda address, before=None: next(reads)))
+            patches.enter_context(mock.patch.object(venue, "_read", lambda address, before=None, signed=False: next(reads)))
             patches.enter_context(mock.patch.object(venue, "_helper",
                                                     lambda address, *argv, **kw: (answers.get(argv[0], {}), None)))
             patches.enter_context(mock.patch.object(venue, "_book", lambda n, size: (book, None)))
@@ -510,7 +510,7 @@ class Closing(unittest.TestCase):
             return result if isinstance(result, tuple) and len(result) == 2 and result[0] is None else (
                 (self.INST, result, 2800.0, 0.5), None)
 
-        with mock.patch.object(venue, "_read", lambda address, before=None: next(reads)), \
+        with mock.patch.object(venue, "_read", lambda address, before=None, signed=False: next(reads)), \
                 mock.patch.object(venue, "_helper", helper), mock.patch.object(venue, "_book", book):
             out = venue.withdraw(WALLET, True, now=clock or (lambda: self.NOW))
         return out, calls, booked
@@ -578,7 +578,7 @@ class Closing(unittest.TestCase):
 
     def test_cash_closes_nothing_and_reads_no_book(self):
         reads = iter([view(12.34, positions=[self.position(-0.19)]), view(12.34)])
-        with mock.patch.object(venue, "_read", lambda address, before=None: next(reads)), \
+        with mock.patch.object(venue, "_read", lambda address, before=None, signed=False: next(reads)), \
                 mock.patch.object(venue, "_book", side_effect=AssertionError), \
                 mock.patch.object(venue, "_helper", lambda address, *argv, **kw: ({}, None)):
             out = venue.withdraw(WALLET, False, now=lambda: self.NOW)
@@ -593,7 +593,7 @@ class Closing(unittest.TestCase):
             return (None, "derive.py exited 3") if argv[0] == "close" else ({}, None)
 
         reads = iter([view(12.34, positions=[self.position(-0.19)]), view(12.34)])
-        with mock.patch.object(venue, "_read", lambda address, before=None: next(reads)), \
+        with mock.patch.object(venue, "_read", lambda address, before=None, signed=False: next(reads)), \
                 mock.patch.object(venue, "_book", lambda n, size: ((self.INST, self.ticker(), 2800.0, 0.5), None)), \
                 mock.patch.object(venue, "_helper", helper):
             out = venue.withdraw(WALLET, True, now=lambda: self.NOW)
@@ -635,7 +635,7 @@ class Closing(unittest.TestCase):
         clock = [self.NOW]
         reads, calls = [], []
 
-        def read(address):
+        def read(address, signed=False):
             reads.append(1)
             return view(12.34, positions=[self.position(-0.19)])
 
@@ -673,7 +673,7 @@ class Closing(unittest.TestCase):
             return (None, "derive.py exited 3") if argv[0] == "cancel" else ({}, None)
 
         reads = iter([view(12.34, orders=[order], positions=[self.position(-0.19)]), view(12.34)])
-        with mock.patch.object(venue, "_read", lambda address, before=None: next(reads)), mock.patch.object(venue, "_helper", helper), \
+        with mock.patch.object(venue, "_read", lambda address, before=None, signed=False: next(reads)), mock.patch.object(venue, "_helper", helper), \
                 mock.patch.object(venue, "_book", side_effect=AssertionError):
             out = venue.withdraw(WALLET, True, now=lambda: self.NOW)
         self.assertEqual(calls, ["cancel"])
@@ -685,7 +685,7 @@ class Closing(unittest.TestCase):
             raise venue.rail.Unreadable("rate limited")
 
         feed = reads()
-        with mock.patch.object(venue, "_read", lambda address, before=None: next(feed)), \
+        with mock.patch.object(venue, "_read", lambda address, before=None, signed=False: next(feed)), \
                 mock.patch.object(venue, "_helper", lambda address, *argv, **kw: ({"filled_size": 0.19, "total_cost_usd": 4.1}, None)), \
                 mock.patch.object(venue, "_book", lambda n, size: ((self.INST, self.ticker(), 2800.0, 0.5), None)):
             out = venue.withdraw(WALLET, True, now=lambda: self.NOW)
@@ -948,11 +948,11 @@ class InTransit(unittest.TestCase):
         self.assertEqual(len(self.left()), 8)
 
     def test_precheck_reports_what_is_in_transit_and_blocks_on_unreadable(self):
-        with mock.patch.object(venue, "_read", lambda address, before=None: view(0)), mock.patch.object(
+        with mock.patch.object(venue, "_read", lambda address, before=None, signed=False: view(0)), mock.patch.object(
                 venue.transit, "in_transit", lambda a, n, account=True, deadline=None: {
                     "usd": 25.0, "items": [{"amountUsd": 25.0, "at": self.NOW - 60, "id": "r"}], "unreadable": None}):
             self.assertEqual(venue.precheck(WALLET)["inTransitUsd"], 25.0)
-        with mock.patch.object(venue, "_read", lambda address, before=None: view(0)), mock.patch.object(
+        with mock.patch.object(venue, "_read", lambda address, before=None, signed=False: view(0)), mock.patch.object(
                 venue.transit, "in_transit", lambda a, n, account=True, deadline=None: {"usd": 0, "items": [], "unreadable": "stuck"}):
             out = venue.precheck(WALLET)
         self.assertEqual((out["readable"], out["reason"]), (False, "stuck"))
@@ -1040,7 +1040,7 @@ class DepositsInTransit(unittest.TestCase):
         self.pending = transit.Failed("Derive down")
         got = self.run_it()
         self.assertIn("can't check Derive deposits", got["unreadable"])
-        with mock.patch.object(venue, "_read", lambda address, before=None: view(0)), mock.patch.object(
+        with mock.patch.object(venue, "_read", lambda address, before=None, signed=False: view(0)), mock.patch.object(
                 venue.transit, "in_transit", lambda a, n, account=True, deadline=None: got):
             self.assertFalse(venue.precheck(WALLET)["readable"])
 
@@ -1117,7 +1117,7 @@ class Moves(unittest.TestCase):
         stack.enter_context(mock.patch.object(transit, "_pending_deposits", lambda a, d, n: self.pending))
         stack.enter_context(mock.patch.object(transit, "_applied_actions", lambda since, d, n: self.actions))
         stack.enter_context(mock.patch.object(transit, "landing", REAL_LANDING))
-        stack.enter_context(mock.patch.object(venue, "_read", lambda address, before=None: before(False)))
+        stack.enter_context(mock.patch.object(venue, "_read", lambda address, before=None, signed=False: before(False, False)))
         return stack
 
     def close_out(self):
@@ -1390,6 +1390,7 @@ class ReadOrder(unittest.TestCase):
         moving, view = self.credited_between_reads()
         with mock.patch.object(venue.portfolio, "read_only", lambda: None), \
                 mock.patch.object(venue.account, "derive_subaccount_ids", lambda a: [7]), \
+                mock.patch.object(venue, "keyless", lambda a: False), \
                 mock.patch.object(venue.account, "read_derive", view), \
                 mock.patch.object(venue.transit, "in_transit", moving):
             out = venue.precheck(WALLET, now=lambda: self.NOW)
@@ -1506,7 +1507,7 @@ class CloseOut(unittest.TestCase):
 
     def patched(self, view, moving=None):
         stack = contextlib.ExitStack()
-        stack.enter_context(mock.patch.object(venue, "_read", lambda address, before=None: view))
+        stack.enter_context(mock.patch.object(venue, "_read", lambda address, before=None, signed=False: view))
         stack.enter_context(mock.patch.object(venue, "_book", self.book))
         stack.enter_context(mock.patch.object(
             venue.transit, "in_transit", lambda a, n, account=True, deadline=None: moving or self.QUIET))
@@ -1602,7 +1603,7 @@ class CloseOut(unittest.TestCase):
             calls.append(argv[0])
             return ({"filled_size": 0.1, "total_cost_usd": 9.4}, None) if argv[0] == "close" else ({}, None)
 
-        with mock.patch.object(venue, "_read", lambda address, before=None: next(reads)), \
+        with mock.patch.object(venue, "_read", lambda address, before=None, signed=False: next(reads)), \
                 mock.patch.object(venue, "_helper", helper), mock.patch.object(venue, "_book", self.book):
             out = venue.withdraw(WALLET, True, now=lambda: self.NOW)
         self.assertEqual(calls, ["close", "withdraw"])
@@ -2111,3 +2112,70 @@ class LinkInstall(unittest.TestCase):
             if p.suffix in (".py", ".mjs") and not p.name.startswith("_")
         }
         self.assertEqual(sorted(scripts - seen), [])
+
+
+class OldAccount(td.Harness):
+    """An account opened before this skill (Butler's old options rail): no trading key here."""
+    PUT = "ETH-20991231-2000-P"
+    MARGIN = {"subaccount_id": 7, "risk_universe_id": 1, "margin_type": "SM", "subaccount_value": "20",
+              "collaterals": [{"asset_name": "USDC", "amount": "230", "open_orders_margin": "-12.5"}],
+              "positions": [{"instrument_name": PUT, "amount": "-0.1", "average_price": "15", "mark_price": "10",
+                             "open_orders_margin": "0"}]}
+
+    def precheck(self, margin):
+        seen = {}
+
+        def moving(a, n, account=True, deadline=None):
+            seen["account"] = account
+            return {"usd": 0.0, "items": [], "unreadable": None}
+
+        def rpc(method, params, headers=None):
+            self.assertEqual((method, headers), ("public/margin_watch", None))
+            return margin
+        with mock.patch.object(venue.portfolio, "read_only", lambda: None), \
+                mock.patch.object(venue.account, "derive_subaccount_ids", lambda a: [7]), \
+                mock.patch.object(venue, "keyless", lambda a: True), \
+                mock.patch.object(venue.account, "ethereum_usdc", lambda w: {"usdc": None}), \
+                mock.patch.object(venue.account.derive, "rpc", rpc), \
+                mock.patch.object(venue, "_book", lambda n, s: (None, ("not_closable", "no book"))), \
+                mock.patch.object(venue.transit, "in_transit", moving):
+            return venue.precheck(WALLET), seen
+
+    def test_precheck_reads_it_with_no_login(self):
+        out, seen = self.precheck(self.MARGIN)
+        self.assertTrue(out["readable"], out)
+        # $230 USDC, less the sold put's buy-back at mark ($1) and what resting orders hold back ($12.50).
+        self.assertEqual(out["freeUsd"], 216.5)
+        self.assertEqual([p["key"] for p in out["positions"]], [self.PUT])
+        self.assertEqual(out["orders"], [{"key": "orders:7", "title": venue.UNSEEN_ORDERS_TITLE % 7,
+                                          "reservedUsd": 12.5}])
+        # Derive's withdrawal history needs a login: the ledger and the chain alone.
+        self.assertFalse(seen["account"])
+
+    def test_an_emptied_old_account_reads_empty(self):
+        out, _ = self.precheck({**self.MARGIN, "collaterals": [], "positions": []})
+        self.assertEqual((out["readable"], out["freeUsd"], out["positions"], out["orders"]), (True, 0, [], []))
+
+    def test_withdraw_outside_its_duty_keeps_it_refused(self):
+        with mock.patch.object(venue.portfolio, "read_only", lambda: None), \
+                mock.patch.object(venue.account, "derive_subaccount_ids", lambda a: [7]), \
+                mock.patch.object(venue, "keyless", lambda a: True), \
+                mock.patch.object(rail, "AUTO_EXECUTE", False):
+            out = venue.withdraw(WALLET, True)
+        self.assertEqual([(k["key"], k["reason"]) for k in out["kept"]], [("account", "refused")])
+        self.assertEqual((out["moved"], out["pending"]), ([], []))
+
+    def test_withdraw_in_its_duty_reads_under_the_wallet_s_own_login(self):
+        seen = []
+
+        def read_derive(address, headers=None):
+            seen.append(headers)
+            return {"account": {"exists": True, "freeForNewPutsUsd": 0.0, "positions": [], "openOrders": []}}
+        with mock.patch.object(venue.portfolio, "read_only", lambda: None), \
+                mock.patch.object(venue.account, "derive_subaccount_ids", lambda a: [7]), \
+                mock.patch.object(venue, "keyless", lambda a: True), \
+                mock.patch.object(venue.rail, "owner_login", lambda w: {"X-DeriveWallet": w}), \
+                mock.patch.dict(venue._OWNER_LOGIN, clear=True), \
+                mock.patch.object(venue.account, "read_derive", read_derive):
+            venue.withdraw(WALLET, True)
+        self.assertEqual(seen, [{"X-DeriveWallet": WALLET}] * 2)

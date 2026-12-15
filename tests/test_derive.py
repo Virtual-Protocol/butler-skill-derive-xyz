@@ -264,9 +264,19 @@ class World:
         argv = list(argv)
         if argv[:2] == ["bevo-read", "me"]:
             body = {"user": {"agentWalletAddress": OWNER.lower(), "locale": getattr(self, "locale", "en")}}
+        elif argv[:2] == ["bevo-wallet", "list"]:
+            body = {"wallets": getattr(self, "wallets", [])}
         elif argv[:3] == ["acp", "wallet", "sign-message"] or argv[:2] == ["bevo-wallet", "sign-typed-data"]:
             self.filed.append(argv)
-            body = {"status": "manual_signing_required", "approvalId": len(self.filed)}
+            if getattr(self, "no_wallet_flag", False) and "--wallet" in argv:
+                return subprocess.CompletedProcess(argv, 1, stdout="", stderr="[wallet] unknown option: --wallet")
+            auto = getattr(self, "auto_key", None)
+            if auto and "--auto-execute" in argv:
+                self.sign(argv, key=auto, auto=True)
+                outcome = self.cards[self.flag(argv, "--idempotency-key")]["response"]
+                body = {"status": "signed", "ok": True, "signature": outcome["signature"]}
+            else:
+                body = {"status": "manual_signing_required", "approvalId": len(self.filed)}
         elif argv[:2] == ["bevo-read", "request"]:
             body = self.cards.get(argv[2], {"state": "manual", "approvalStatus": "pending"})
         else:
@@ -870,18 +880,64 @@ class Languages(Harness):
 class AnotherWallet(Harness):
     OTHER = "0x2222222222222222222222222222222222222222"
 
-    def test_a_chat_never_acts_for_another_butler_wallet(self):
+    def row(self, bound=None, label="old-options"):
+        return {"walletId": "w-9", "label": label, "chainType": "ethereum", "address": self.OTHER.lower(),
+                "status": "active", "boundDutyId": bound}
+
+    def test_a_chat_never_acts_for_a_wallet_bound_to_a_duty(self):
         for argv in (["deposit", "--amount", "20", "--idempotency-key", "k:d"],
                      ["withdraw", "--all", "--idempotency-key", "k:w"],
                      ["setup"],
                      OPEN[:-2] + ["--idempotency-key", "k:o"],
                      ["cancel", "--order-id", "o-1", "--idempotency-key", "k:c"]):
             world = World()
-            code, out, err = self.run_cli(world, *argv, "--wallet", self.OTHER)
+            world.wallets = [self.row(bound="duty-1")]
+            code, out, err = self.run_cli(world, *argv, "--wallet", "old-options")
             self.assertEqual(code, 2, argv)
             self.assertEqual((out["ok"], out["error"]["code"]), (False, "refused"))
-            self.assertIn("own duty", err)
+            self.assertIn("Delete or stop that duty: its teardown brings the money home", err)
+            self.assertNotIn("acp options", err)
             self.assertEqual((world.filed, world.http), ([], []), argv)
+
+    def test_a_wallet_no_list_names_is_refused(self):
+        world = World()
+        world.wallets = [self.row()]
+        code, out, err = self.run_cli(world, "withdraw", "--all", "--idempotency-key", "k:w", "--wallet", "nope")
+        self.assertEqual(code, 2)
+        self.assertIn("no Butler EVM wallet is named nope", err)
+        self.assertEqual(world.filed, [])
+
+    def test_a_free_wallet_is_only_closed_out_from_a_chat(self):
+        for argv in (["deposit", "--amount", "20", "--idempotency-key", "k:d"], OPEN[:-2] + ["--idempotency-key", "k:o"],
+                     ["buy", "--instrument", PUT, "--size", "0.1", "--max-cost", "5", "--idempotency-key", "k:b"]):
+            world = World()
+            world.wallets = [self.row()]
+            code, out, err = self.run_cli(world, *argv, "--wallet", "old-options")
+            self.assertEqual(code, 2, argv)
+            self.assertIn("only closes out", err)
+            self.assertEqual(world.filed, [], argv)
+
+    def test_a_free_wallet_s_cards_are_its_own(self):
+        world = World()
+        world.wallets = [self.row()]
+        code, out, err = self.run_cli(world, "setup", "--wallet", "old-options")
+        self.assertEqual((code, out["waiting_for"]), (0, "signature"), err)
+        self.assertEqual(len(world.filed), 2)
+        for argv in world.filed:
+            self.assertEqual(argv[argv.index("--wallet") + 1], "w-9")
+            self.assertNotIn("--auto-execute", argv)
+        typed = json.loads(world.card("sign-typed-data")[world.card("sign-typed-data").index("--data") + 1])
+        self.assertEqual(typed["message"]["owner"], venue.checksummed(self.OTHER))
+
+    def test_a_runtime_that_cannot_name_the_wallet_files_nothing_as_the_main_one(self):
+        world = World()
+        world.wallets = [self.row()]
+        world.no_wallet_flag = True
+        code, out, err = self.run_cli(world, "setup", "--wallet", "w-9")
+        self.assertEqual(code, 2)
+        self.assertIn("cannot yet file a card for a wallet other than the AI Wallet", err)
+        self.assertEqual(len(world.filed), 1)
+        self.assertTrue(all("--wallet" in argv for argv in world.filed))
 
     def test_reading_it_is_fine(self):
         world = World()
@@ -1330,3 +1386,62 @@ def staging_sub(headroom="75.20"):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OldAccountOwnerSigned(Harness):
+    """An account opened before this skill, in its duty's teardown: the pinned vault makes no key, so the
+    wallet logs in and signs each action itself, hands-free."""
+    WALLET = fake_vault.address_of(OTHER_KEY)
+
+    def setUp(self):
+        super().setUp()
+        for p in (mock.patch.dict(os.environ, {"BEVO_SIGNER_ADDRESS": self.WALLET, "BEVO_SERVICE_ID": "duty-1"}),):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def world(self):
+        world = World(subs=[sub(7, 1, 40)])
+        world.auto_key = OTHER_KEY
+        return world
+
+    def test_no_key_is_made_and_the_wallet_signs_its_own_login(self):
+        world = self.world()
+        argv = ("cancel", "--order-id", "o-1", "--subaccount", "7", "--idempotency-key", "teardown:1:cancel:o-1",
+                "--wallet", self.WALLET, "--auto-execute")
+        code, out, err = self.run_cli(world, *argv)
+        self.assertEqual(code, 0, err)
+        code, out, err = self.run_cli(world, *argv)
+        self.assertEqual((code, out.get("cancelled")), (0, "o-1"), err)
+        self.assertEqual({c for c, w in self.vault.calls if w == self.WALLET.lower()}, {"read"})
+        [(_, _, headers)] = [h for h in world.http if h[0] == "private/cancel"]
+        stamp = headers["X-derivetimestamp"]
+        self.assertEqual(venue.recover_address(venue.eip191_digest(stamp), headers["X-derivesignature"]), self.WALLET)
+        self.assertTrue(all("--auto-execute" in a for a in world.filed))
+
+    def test_an_action_is_signed_by_the_wallet_as_its_own_signer(self):
+        world = self.world()
+        fake = types.SimpleNamespace(run=world.run, TimeoutExpired=subprocess.TimeoutExpired)
+        with mock.patch.object(venue, "subprocess", fake), mock.patch.object(venue, "AUTO_EXECUTE", True):
+            trader = derive.OwnerTrader(self.WALLET)
+            signed = trader.sign_action(7, derive.MODULES["trade"], "0x", 300)
+        typed = json.loads(world.filed[-1][world.filed[-1].index("--data") + 1])
+        self.assertEqual((typed["message"]["signer"], typed["message"]["owner"], signed["signer"]),
+                         (self.WALLET, self.WALLET, self.WALLET))
+        self.assertEqual(venue.recover_address(venue.derive_action_digest(typed), signed["signature"]), self.WALLET)
+
+    def test_a_key_still_valid_is_used_to_its_end_and_never_renewed(self):
+        self.vault.put(self.WALLET, {"wallet": self.WALLET, "session_key": TRADE_SIGNER, "key": hex(TRADE_KEY),
+                                     "expiry_sec": int(__import__("time").time()) + 10 * 86400})
+        cred = venue.derive_session_key(self.WALLET)
+        self.assertEqual(cred["session_key"], TRADE_SIGNER)
+        self.assertNotIn("keygen", [c for c, _ in self.vault.calls])
+
+    def test_with_no_key_it_is_the_wallet_itself(self):
+        self.assertEqual(venue.derive_session_key(self.WALLET), {"wallet": self.WALLET, "owner_signed": True})
+
+    def test_outside_its_duty_the_wallet_signs_nothing(self):
+        world = self.world()
+        fake = types.SimpleNamespace(run=world.run, TimeoutExpired=subprocess.TimeoutExpired)
+        with mock.patch.object(venue, "subprocess", fake), self.assertRaises(venue.Refused):
+            venue.owner_login(self.WALLET)
+        self.assertEqual(world.filed, [])

@@ -33,7 +33,9 @@ and only then signs the order with the trading key and sends it. A background ru
 second the moment the owner signs and tells them the outcome (rail.watch).
 
 A duty trading from its own Butler wallet adds `--wallet 0x... --auto-execute` to every
-command: that wallet's cards are signed hands-free, so run 2 follows run 1 at once.
+command: that wallet's cards are signed hands-free, so run 2 follows run 1 at once. A chat may
+name a free Butler wallet (its duty deleted) with `--wallet <label>` for setup, cancel, close and
+withdraw: every card is then that wallet's own. One bound to a duty is that duty's alone.
 
 A copy duty (copy trading another duty's Derive trades) runs three commands of its own, only
 inside that duty and on its own wallet (references/duty.md § Copy trading):
@@ -354,6 +356,27 @@ class Trader:
         signature = rail.vault_sign_action(self.wallet, self.signer, typed)
         return {"nonce": typed["message"]["nonce"], "signer": self.signer, "signature": signature,
                 "signature_expiry_sec": int(typed["message"]["expiry"])}
+
+
+class OwnerTrader(Trader):
+    """The account as its own wallet reaches it, where no trading key is held and none can be made (a
+    teardown's pinned vault): an account opened before this skill, by Butler's old options rail. The login
+    and every action are the wallet's own signatures, which its tearing-down duty gives at once."""
+
+    def __init__(self, wallet):
+        self.wallet = self.signer = rail.checksummed(wallet)
+        self.headers = rail.owner_login(self.wallet)
+
+    def sign_action(self, subaccount, module, data, ttl):
+        typed = rail.derive_action(subaccount, action_nonce(), module, data, int(time.time()) + ttl,
+                                    self.wallet, self.wallet)
+        signature = rail.owner_sign_action(self.wallet, typed)
+        return {"nonce": typed["message"]["nonce"], "signer": self.wallet, "signature": signature,
+                "signature_expiry_sec": int(typed["message"]["expiry"])}
+
+
+def trader_of(wallet, cred):
+    return OwnerTrader(wallet) if cred.get("owner_signed") else Trader(wallet, cred)
 
 
 class VerifierReader(Trader):
@@ -1523,7 +1546,7 @@ def trade(args):
     cred = trade_login(wallet)
     if cred.get("waiting_for"):
         return cred
-    trader = Trader(wallet, cred)
+    trader = trader_of(wallet, cred)
     if COPYING and getattr(args, "direct", False):
         return direct_trade(trader, args, intent, parts, state)
     if state is None:
@@ -1778,7 +1801,7 @@ def trader_for(wallet, login=None):
             time.sleep(COPY_RUN_WAIT_SEC)
         cred = (login or trade_login)(wallet)
         if not cred.get("waiting_for"):
-            return Trader(wallet, cred)
+            return trader_of(wallet, cred)
     return None
 
 
@@ -3405,7 +3428,7 @@ def orders(args):
     cred = trade_login(wallet)
     if cred.get("waiting_for"):
         return cred
-    account = read_account(Trader(wallet, cred))
+    account = read_account(trader_of(wallet, cred))
     rows = [o for a in account["accounts"] for o in a["open_orders"]]
     return {"venue": "derive", "orders": rows,
             "reserved_usd": round(sum(a["reserved_for_orders_usd"] for a in account["accounts"]), 2)}
@@ -3416,7 +3439,7 @@ def cancel(args):
     cred = trade_login(wallet)
     if cred.get("waiting_for"):
         return cred
-    trader = Trader(wallet, cred)
+    trader = trader_of(wallet, cred)
     key = args.idempotency_key
     state = rail.load_approval(key)
     if args.subaccount is None:
@@ -3559,7 +3582,7 @@ def withdraw(args):
     cred = trade_login(wallet)
     if cred.get("waiting_for"):
         return cred
-    trader = Trader(wallet, cred)
+    trader = trader_of(wallet, cred)
     state = rail.load_approval(key)
     if state and (bool(state["payload"].get("all")) != everything
                   or (not everything and state["payload"].get("amount") != format(amount.normalize(), "f"))):
@@ -3701,6 +3724,9 @@ def login(args):
     cred = trade_login(wallet)
     if cred.get("waiting_for"):
         return cred
+    if cred.get("owner_signed"):
+        raise Refused("a trading key cannot be set up here (this Butler's vault is read-only for this wallet); "
+                      "nothing was done")
     return {"venue": "derive", "ready": True, "wallet": wallet, "trading_key": cred["session_key"],
             "expires": time.strftime("%Y-%m-%d", time.gmtime(cred["expiry_sec"]))}
 
@@ -3749,11 +3775,31 @@ def read_command(name, rest):
 
 
 OTHER_WALLET_REFUSAL = (
-    "refused: --wallet acts for another Butler wallet only inside that wallet's own duty "
-    "(--auto-execute). In a chat the cards are signed by the owner's AI Wallet, so nothing was "
-    "filed: reading it is `account --wallet <address>`; its money comes out with its duty's own "
-    "teardown, and an old options-trading duty's wallet with `acp options withdraw` "
+    "refused: that wallet belongs to a duty, and only that duty acts for it; nothing was filed. Delete or "
+    "stop that duty: its teardown brings the money home. Reading it is `account --wallet <address>` "
     "(references/account.md)")
+#: What a chat may do on a free Butler wallet it names: bring money home, never put more in.
+FREE_WALLET_OPS = ("orders", "setup", "cancel", "close", "withdraw")
+FREE_WALLET_REFUSAL = ("refused: on a free Butler wallet a chat only closes out (setup, cancel, close, withdraw); "
+                       "nothing was filed. Its USDC on Ethereum comes home with `bevo-wallet withdraw --wallet "
+                       "<label> --all`")
+
+
+def chat_wallet(ref):
+    """The Butler EVM wallet a chat named by label, id or address; Refused unless exactly one is."""
+    answer = rail.wallet_cli(["list", "--fresh"], timeout=60)
+    rows = (answer or {}).get("wallets")
+    if not isinstance(rows, list):
+        raise Unreadable("the Butler wallet list could not be read; nothing was done")
+    ref = ref.strip().lower()
+    hits = [r for r in rows if isinstance(r, dict) and r.get("chainType") == "ethereum"
+            and r.get("status") != "archived" and rail.ADDRESS.match(str(r.get("address") or ""))
+            and ref in (str(r.get("label") or "").lower(), str(r.get("walletId") or "").lower(),
+                        str(r.get("address") or "").lower())]
+    if len(hits) != 1:
+        raise Refused("%s Butler EVM wallet is named %s (`bevo-wallet list`); nothing was done"
+                      % ("no" if not hits else "more than one", ref))
+    return hits[0]
 
 
 NO_OWN_WALLET = ("this duty has no Butler wallet of its own, so it may only read; nothing was done. A duty "
@@ -3884,17 +3930,30 @@ def main(argv=None):
     rail.IN_DUTY = args.auto_execute
     op = "setup" if args.op == "login" else args.op
     if args.wallet:
-        if not rail.ADDRESS.match(args.wallet):
+        if args.auto_execute and not rail.ADDRESS.match(args.wallet):
             print("refused: --wallet must be a 0x address", file=sys.stderr)
             return 2
-        # In a chat every card is the owner's main wallet's: another wallet's key setup, trade or
-        # withdrawal could never be signed by it, and a deposit would leave the main wallet's money
-        # in an account this skill cannot take it out of. Only that wallet's own duty acts for it.
+        # In a chat a wallet bound to a duty is that duty's alone. A free one (its duty deleted) is
+        # closed out from the chat, every card that wallet's own; nothing more is put in.
         if op != "orders" and not args.auto_execute:
-            print(OTHER_WALLET_REFUSAL, file=sys.stderr)
-            print(json.dumps(rail.envelope(2, None, OTHER_WALLET_REFUSAL), indent=2))
+            try:
+                row = chat_wallet(args.wallet)
+            except (Refused, Unreadable) as exc:
+                print("refused: %s" % exc, file=sys.stderr)
+                print(json.dumps(rail.envelope(2, None, str(exc)), indent=2))
+                return 2
+            why = OTHER_WALLET_REFUSAL if row.get("boundDutyId") else \
+                FREE_WALLET_REFUSAL if op not in FREE_WALLET_OPS else None
+            if why:
+                print(why, file=sys.stderr)
+                print(json.dumps(rail.envelope(2, None, why), indent=2))
+                return 2
+            args.wallet = row["address"]
+            rail.FREE_WALLET["id"] = str(row["walletId"])
+        elif not rail.ADDRESS.match(args.wallet):
+            print("refused: --wallet must be a 0x address", file=sys.stderr)
             return 2
-        rail.WALLET["override"] = args.wallet
+        rail.WALLET["override"] = rail.checksummed(args.wallet)
     if op in COPY_COMMANDS:
         return rail.serve(COPY_COMMANDS[op], args, Anomaly, one_line=True)
     run = {"setup": login, "orders": orders, "cancel": cancel, "withdraw": withdraw,

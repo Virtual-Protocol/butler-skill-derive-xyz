@@ -418,7 +418,8 @@ def derive_subaccount_ids(wallet, headers=None):
     return body.get("subaccount_ids") or []
 
 
-def read_derive(wallet, ids=None, universes=True, pct=derive.FULL_COVER_PCT):
+def read_derive(wallet, ids=None, universes=True, pct=derive.FULL_COVER_PCT, headers=None):
+    """`headers` log in some other way than the trading key (the wallet's own login)."""
     body = {"wallet": wallet}
     try:
         body["ethereum"] = ethereum_usdc(wallet)
@@ -430,10 +431,12 @@ def read_derive(wallet, ids=None, universes=True, pct=derive.FULL_COVER_PCT):
     if not ids:
         body["account"] = derive_account_of([], names, pct)
         return body
-    cred = derive_read_cred(wallet)
-    if cred is NEEDS_SETUP:
-        return {**body, **NEEDS_SETUP}
-    headers = rail.login_headers(cred)
+    if headers is None:
+        cred = derive_read_cred(wallet)
+        if cred is NEEDS_SETUP:
+            return {**body, **NEEDS_SETUP}
+        headers = rail.login_headers(cred)
+
     def read(sid):
         sub = derive.rpc("private/get_subaccount", {"subaccount_id": sid}, headers) or {}
         # The fallback subaccount Derive also creates (manager 0) trades nothing.
@@ -447,6 +450,43 @@ def read_derive(wallet, ids=None, universes=True, pct=derive.FULL_COVER_PCT):
 
     views = [v for v in rail.parallel(*[(lambda s=sid: read(s)) for sid in ids]) if v is not None]
     body["account"] = derive_account_of(views, names, pct)
+    return body
+
+
+def open_orders_margin(sub):
+    """What Derive's keyless margin read says resting orders hold back in one subaccount (its rows'
+    `open_orders_margin`), as a positive figure: the orders themselves show only to a login."""
+    rows = list(sub.get("collaterals") or []) + list(sub.get("positions") or [])
+    return round(sum(abs(num(r.get("open_orders_margin"))) for r in rows), 2)
+
+
+def read_derive_public(wallet, ids=None):
+    """The account with no login at all (`public/margin_watch`, one call per subaccount): every
+    collateral and position, but no resting order, which Derive shows only to a login. A subaccount
+    whose rows say orders hold margin back lists them in `unseenOrders` instead. For a wallet whose
+    account this butler holds no key for: one opened before this skill."""
+    ids = derive_subaccount_ids(wallet) if ids is None else ids
+
+    def read(sid):
+        sub = derive.rpc("public/margin_watch", {"subaccount_id": sid}) or {}
+        if not sub:
+            return None
+        # No manager id in this read: standard margin is the prime manager; which portfolio manager
+        # (one per currency) does not matter to a close-out.
+        sub = {**sub, "subaccount_id": sid, "open_orders": [],
+               "manager_id": DERIVE_PRIME_MANAGER_ID if sub.get("margin_type") == "SM" else 2}
+        view = derive_subaccount_view(sub)
+        view["unseenOrdersUsd"] = open_orders_margin(sub)
+        return view
+
+    views = [v for v in rail.parallel(*[(lambda s=sid: read(s)) for sid in ids]) if v is not None] if ids else []
+    body = {"wallet": wallet, "keyless": True, "account": derive_account_of(views, {})}
+    try:
+        body["ethereum"] = ethereum_usdc(wallet)
+    except Unreadable as exc:
+        body["ethereum"] = {"usdc": None, "error": str(exc)}
+    body["account"]["unseenOrders"] = [{"subaccountId": v["subaccountId"], "reservedUsd": v["unseenOrdersUsd"]}
+                                       for v in views if v["unseenOrdersUsd"] > 0]
     return body
 
 
@@ -556,12 +596,21 @@ def withdrawals_on_the_way(wallet):
                     % said}
 
 
-def read(wallet, pct=derive.FULL_COVER_PCT):
+KEYLESS_LINE = ("Read without a login (Butler holds no trading key for this wallet's account): resting "
+                "orders are not listed, and `unseenOrders` names a subaccount where orders hold money back.")
+
+
+def read(wallet, pct=derive.FULL_COVER_PCT, keyless=False):
     """The account, or why it is not here. `pct` reads every sold put at that share of its strike x size
-    (part collateral), with Derive's own margin headroom; 100, full cover, adds nothing."""
+    (part collateral), with Derive's own margin headroom; 100, full cover, adds nothing. `keyless`:
+    another Butler wallet's account this butler has no trading key for is read without a login rather
+    than not at all."""
     head = {"venue": "derive", "name": NAME, "site": SITE}
     try:
         body = read_derive(wallet, pct=pct)
+        if keyless and body.get("action") == "setup":
+            body = read_derive_public(wallet)
+            return {**head, "available": True, **body, "lines": [KEYLESS_LINE] + derive_lines(body)}
     except (Unreadable, Refused, OSError, ValueError, KeyError, TypeError) as exc:
         why = " ".join(str(exc).split()) or type(exc).__name__
         return {**head, "available": False, "error": why,
@@ -638,8 +687,8 @@ def main(argv=None):
             found = derive_liquidations(wallet, args.liquidations_since)
             print(json.dumps({"venue": "derive", "liquidations": found}))
             return 0
-        body = read(wallet, pct)
-        if body.get("available"):
+        body = read(wallet, pct, keyless=bool(args.wallet))
+        if body.get("available") and not body.get("keyless"):
             rail.note_expiries(wallet, body.get("account"))
     except Refused as exc:
         print("refused: %s" % exc, file=sys.stderr)
