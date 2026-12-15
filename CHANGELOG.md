@@ -2,16 +2,7 @@
 
 ## 0.2.2
 
-- **A copied order nobody took goes again.** An open every 10 s for up to a minute, never past its expiry,
-  at the same price limit. A close four times, its limit widening from 10% off Derive's mark to 25%, and to
-  40% when the platform sends it again later (`retry` on the action). One that may have traded is never
-  sent twice. A skipped answer adds `detail`, what Derive or the skill said.
-- **A copy's setup follows its deposit in one run**, from the bridge until Derive shows the cash, for up to
-  240 s. A duty's own deposit goes on through its bridge the same way, for up to 90 s.
-- **A duty low on cash can close what it holds.** The free cash its next trade needs was asked of a close too.
-- An early buy-back is reported like any other fill, so copies of the duty follow it at once.
-
-## 0.2.1
+Copy trading, behind the platform's switch: nothing here runs until the platform turns copying on.
 
 - **Copy trading** (`metadata.butler.copy`, `references/duty.md` § Copy trading): another owner's copy
   duty can follow a duty that trades options here. Minimum $11, Derive's own minimum deposit.
@@ -39,6 +30,19 @@
 - **A duty's code names no wallet.** derive.py finds the one bound to the duty (or filed under its
   `WALLET_LABEL`); a duty with none may only read.
 - **Requests go through `HTTPS_PROXY` / `HTTP_PROXY`** when set.
+- **A copied order nobody took goes again.** An open every 10 s for up to a minute, never past its expiry,
+  at the same price limit. A close four times, its limit widening from 10% off Derive's mark to 25%, and to
+  40% when the platform sends it again later (`retry` on the action). One that may have traded is never
+  sent twice. A skipped answer adds `detail`, what Derive or the skill said.
+- **A copy's setup follows its deposit in one run**, from the bridge until Derive shows the cash, for up to
+  240 s. A duty's own deposit goes on through its bridge the same way, for up to 90 s.
+- **A duty low on cash can close what it holds.** The free cash its next trade needs was asked of a close too.
+- An early buy-back is reported like any other fill, so copies of the duty follow it at once.
+- **A duty built here is accepted as built.** Its program called the SDK's `ready` and `copy_report`
+  through `getattr(bevo, ...)`, which the Butler's duty lint refuses, so the Butler patched the
+  installed skill to file the duty, and the Platforms sync then stopped reading Derive (the skill no
+  longer matched its release). Both are now called by name; an older SDK without them logs and
+  carries on as before.
 
 ## 0.2.1
 

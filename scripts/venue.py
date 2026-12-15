@@ -738,8 +738,17 @@ def _keyed(argv):
         return stop_copy(address, key, everything)
 
 
+USAGE = """usage: venue.py precheck --walletid ID --address ADDR --json
+       venue.py withdraw --walletid ID --address ADDR (--all|--cash) --json [--idempotency-key KEY]
+       venue.py withdraw --idempotency-key KEY   (inside a duty: everything, from its own wallet)
+"""
+
+
 def main(argv):
     cmd = argv[0] if argv else ""
+    if cmd in ("-h", "--help"):
+        sys.stdout.write(USAGE)
+        return 0
     if cmd == "withdraw" and "--idempotency-key" in argv and "--address" not in argv:
         # The old `exit` call: one line, derive.py's exit codes, and holdUntil null when there is none.
         return rail.serve(lambda _: {"holdUntil": None, **_keyed(argv)}, None, derive.Anomaly, one_line=True)
