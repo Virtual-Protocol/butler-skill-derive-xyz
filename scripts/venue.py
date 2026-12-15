@@ -27,10 +27,16 @@ waits, so the usual exit pays Derive's fee once. Only the withdrawal is signed b
 a trading key, when the copy was stopped before it had one): cancels and closes are the key's own.
 Only a copy's Stop (`is_copy`) also waits for the copy's first deposit and forgets its setup when empty.
 
-Derive shows an account only to a key the wallet registered, so both read under the trading key
-derive.py keeps in the vault for the wallet. Cancels, closes and the withdrawal are derive.py's
-own commands, signed hands-free by the duty's wallet (--auto-execute), and only as the one the
-Butler pinned.
+Derive shows a whole account only to a login, so both read under the trading key derive.py keeps in
+the vault for the wallet. Cancels, closes and the withdrawal are derive.py's own commands, signed
+hands-free by the duty's wallet (--auto-execute), and only as the one the Butler pinned.
+
+An account opened before this skill (by Butler's old options rail) has no key here, and a pinned vault
+makes none. precheck then reads it with no login at all (Derive's public margin read: cash and options,
+no resting orders, an order row where orders hold margin back). withdraw logs in with the wallet's own
+signature and has the wallet sign each close, transfer and the withdrawal itself, which its
+tearing-down duty gives at once; outside a duty's run it signs nothing and keeps the account
+(`refused`).
 """
 import argparse
 import concurrent.futures
@@ -81,6 +87,7 @@ WITHDRAW_GAP_SEC = 120
 DEPOSIT_TITLE = "deposit on its way into Derive; withdrawn once it is credited"
 DEPOSIT_UNREAD = "deposits into Derive could not be checked (%s)"
 ASSET_KEPT = "not withdrawn by this skill; withdraw it at derive.xyz"
+UNSEEN_ORDERS_TITLE = "resting orders on Derive subaccount %s, listed once the wallet signs in"
 PERP_KEPT = "a perp is not closed by this skill; close it at derive.xyz"
 
 
@@ -98,15 +105,32 @@ def _title(p):
     return "%s %s %s" % ("Bought" if p["size"] > 0 else "Sold", account.js_str(abs(p["size"])), p["instrument"])
 
 
-def _read(address, before=None):
-    """The account view, None when Derive has none for the wallet; raises when it cannot be read."""
+_OWNER_LOGIN = {}
+
+
+def keyless(address):
+    """Whether this butler holds no trading key for the wallet: an account opened before this skill."""
+    return account.derive_read_cred(address) is account.NEEDS_SETUP
+
+
+def _read(address, before=None, signed=False):
+    """The account view, None when Derive has none for the wallet; raises when it cannot be read. With no
+    trading key, the keyless read (no resting orders), or with `signed` the wallet's own login."""
     portfolio.read_only()
     has = bool(account.derive_subaccount_ids(address))
+    bare = has and keyless(address)
     if before:
-        before(has)
+        before(has, bare)
     if not has:
         return None
-    body = account.read_derive(address)
+    if not bare:
+        body = account.read_derive(address)
+    elif signed:
+        if address not in _OWNER_LOGIN:
+            _OWNER_LOGIN[address] = rail.owner_login(address)
+        body = account.read_derive(address, headers=_OWNER_LOGIN[address])
+    else:
+        body = account.read_derive_public(address)
     if body.get("action") == "setup":
         raise rail.Refused("Derive holds an account for this wallet, but this butler has no trading key for it")
     view = body.get("account") or {}
@@ -295,6 +319,8 @@ def close_out(address, view, now=time.time, deadline=None, moving=None):
         raise rail.Unreadable("too many positions or orders to list")
     reserves = [account.resting_reserve([o], account.derive_parts) for o in orders]
     reserved = sum(held for held, calls in reserves if held > 0 and not calls)
+    # A keyless read lists no resting order, only what orders hold back per subaccount.
+    reserved += sum(o.get("reservedUsd") or 0 for o in view.get("unseenOrders") or [])
     buyback = sum(abs(p["valueUsd"]) for p in positions if p["size"] < 0 and p["valueUsd"] is not None)
     usdc = view.get("usdc")
     if usdc is None:
@@ -321,6 +347,9 @@ def close_out(address, view, now=time.time, deadline=None, moving=None):
         if not row["closable"] and expiry > now():
             later.append(expiry)
     out["holdUntil"] = _iso(max(later)) if later else None
+    for o in view.get("unseenOrders") or []:
+        out["orders"].append({"key": "orders:%s" % o["subaccountId"], "title": UNSEEN_ORDERS_TITLE % o["subaccountId"],
+                              "reservedUsd": o["reservedUsd"]})
     for o in orders:
         held, calls = account.resting_reserve([o], account.derive_parts)
         out["orders"].append({"key": str(o["orderId"])[:120], "title": ("%s %s %s at $%s" % (
@@ -342,8 +371,9 @@ def precheck(address, now=time.time):
     close_out's, the same ones the portfolio read reports."""
     moving = {}
 
-    def before(has):
-        moving["now"] = moving_now(address, has, now)
+    def before(has, bare):
+        # Derive's withdrawal history shows only to a login; with no key, the ledger and the chain alone.
+        moving["now"] = moving_now(address, has and not bare, now)
 
     try:
         view = _read(address, before=before)
@@ -552,7 +582,15 @@ def _withdraw(address, everything, now, stop):
     started = stop.started if stop else now()
     stamp = int(started)
     hard_stop = started + HARD_STOP
-    view = _read(address)
+    try:
+        view = _read(address, signed=True)
+    except rail.Refused as exc:
+        if stop or not keyless(address):
+            raise
+        # An account opened before this skill, outside its duty's own run: nothing signs for it here.
+        out["kept"].append({"key": "account", "title": ("Derive account not closed out: %s" % exc)[:ROW_TITLE_MAX],
+                            "valueUsd": None, "reason": "refused"})
+        return out
     if stop:
         stop.saw(view)
     if view is None:
@@ -596,7 +634,7 @@ def _withdraw(address, everything, now, stop):
         return out
     # Cancelled orders free what they held back: read again for what can come out now.
     try:
-        view = _read(address) or {}
+        view = _read(address, signed=True) or {}
     except (rail.Refused, rail.Unreadable):
         if not (out["moved"] or out["kept"] or out["pending"]):
             raise
@@ -920,6 +958,9 @@ def main(argv):
                    {"venue": VENUE, "mode": "all" if everything else "cash", "moved": [], "pending": [], "kept": [],
                     "empty": True, "withdrawalSent": 0})
         else:
+            if cmd == "withdraw" and os.environ.get("BEVO_SERVICE_ID"):
+                # The duty's own exit: a wallet signature here (an old account's login) is given at once.
+                rail.AUTO_EXECUTE = rail.IN_DUTY = True
             out = precheck(address) if cmd == "precheck" else withdraw(address, everything)
     except Exception as e:  # noqa: BLE001
         if cmd != "precheck":

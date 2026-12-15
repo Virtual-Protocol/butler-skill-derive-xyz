@@ -134,25 +134,28 @@ moves nothing and still costs a fee.
 A duty that trades (an order manager, or one from `references/duty.md`) always trades from
 a wallet of its own, and keeps its money in that wallet's Derive account, apart
 from the main one. A chat can **read** it (`account --wallet <ADDRESS>`, `<ADDRESS>` from
-`bevo-wallet list`, by its label) but never act for it: every chat card is the main
-wallet's, so `derive.py` refuses `--wallet` for anything but reads outside that duty. Never
-try, and never deposit into it from a chat. "Bring my duty's money home":
+`bevo-wallet list`, by its label). For an account this skill holds no key for, the read
+needs no login and lists no resting orders; `unseenOrders` names a subaccount where orders
+hold money back. "Bring my duty's money home":
 
-1. **A duty of this skill, still running or paused:** `duty_delete`, on their yes (it moves
-   money). Its teardown (`scripts/venue.py`) runs in the duty itself: resting orders
-   cancelled, each option closed at market when the book is within 10% of Derive's mark or no
-   more than $1 off it for the whole position (never past that), and, once every position is closed, the free
-   USDC withdrawn in one go to the duty's wallet, then swept home. An option outside that rule is kept, with the reason and its
-   expiry, and retried on the next pass; it settles to cash at expiry. A duty built with `--withdraw-on-finish` does this itself on `STOP`
-   (`references/duty.md` § Stopping it).
-2. **An old `options-trading` duty's wallet** (an `options-order-manager`, or one the old
-   skill wrote): this skill holds no key for it. Its money comes out the way it went in,
-   through Butler's options rail, with a card:
-   `acp options withdraw --venue derive --amount <USDC> --wallet <LABEL> --idempotency-key <KEY>:withdraw`,
-   then `bevo-wallet withdraw --wallet <LABEL> --all --idempotency-key <KEY>:home` once it
-   has landed (15 to 30 minutes; `holds nothing to withdraw` means not yet). Butler refuses
-   to delete that duty while its Derive account holds money or an option, so take the money
-   out first; an open option settles at expiry.
+1. **The wallet is bound to a duty** (`bevo-wallet list` names its duty), of this skill or
+   an old options duty: never act for it from a chat; `derive.py` refuses. `duty_delete`
+   (or stop it), on their yes (it moves money). Its teardown (`scripts/venue.py`) runs in
+   the duty itself: resting orders cancelled, each option closed at market when the book is
+   within 10% of Derive's mark or no more than $1 off it for the whole position (never past
+   that), and, once every position is closed, the free USDC withdrawn in one go to the
+   duty's wallet, then swept home. An option outside that rule is kept, with the reason and
+   its expiry, and retried on the next pass; it settles to cash at expiry. An account opened
+   before this skill (an old options duty's) is closed the same way, each step signed by
+   the duty's wallet itself, hands-free, with no new key. A duty built with
+   `--withdraw-on-finish` does this itself on `STOP` (`references/duty.md` § Stopping it).
+2. **A free wallet** (its duty already deleted): close it out from the chat, every card
+   that wallet's own: add `--wallet <LABEL>` to `setup`, `cancel`, `close` and `withdraw`,
+   as for the main wallet (steps 5 to 8). Nothing else takes `--wallet` for it: never
+   deposit, open or buy there. Once the USDC shows on Ethereum,
+   `bevo-wallet withdraw --wallet <LABEL> --all --idempotency-key <KEY>:home` brings it to
+   the main wallet. `cannot yet file a card for a wallet other than the AI Wallet`: say this
+   Butler must be updated first; nothing was filed.
 
 Say first that Derive keeps about $1 of each withdrawal.
 
@@ -167,9 +170,9 @@ Buying it back would free it now."
 Moved first: "To buy the SOL call, $45 moved from your main Derive account into a new SOL
 account. Bought 0.5 SOL-20261106-116-C for $5.63."
 
-A duty's wallet: "Taking $<amount> out of Derive into the order's own wallet first: Derive
-keeps about $1 of it, and it usually lands in 5 to 10 minutes. Then a second card sends it to
-your AI Wallet."
+A free wallet: "Taking $<amount> out of Derive into that wallet first, with its own cards:
+Derive keeps about $1 of it, and it usually lands in 5 to 10 minutes. Then one more card sends it
+to your AI Wallet."
 
 Withdraw: "Withdrawing $<amount> from Derive: two cards, a Derive login and the
 withdrawal. It reaches your wallet on Ethereum, usually in 5 to 10 minutes, less Derive's

@@ -7,7 +7,7 @@ withdraw), and duties that trade options by themselves. This README is for the p
 maintaining the repo. A butler receives `SKILL.md`, `references/**/*.md`,
 `scripts/**/*.py` and `scripts/**/*.mjs`.
 
-- **Version:** 0.3.2 (`SKILL.md`). What changed in each release: `CHANGELOG.md`.
+- **Version:** 0.3.3 (`SKILL.md`). What changed in each release: `CHANGELOG.md`.
 - **Registry name:** `derive-xyz`. Not listed in the hub's `skills.json` yet.
 - **Split from** `options-trading` 2.19.0, which served Derive, Paradex and Rysk from one
   skill. Paradex and Rysk become `paradex-trade` and `rysk-finance`. This skill fires only
@@ -383,7 +383,7 @@ depth; nothing a butler reads states these figures except the $11 minimum deposi
   Virtuals platform fee goes as Derive's `extra_fee` (`PLATFORM_FEE_RATE`, 0 for now).
 - **Minimums:** ETH 0.1 contracts on a 0.01 step, BTC 0.01 on 0.00001.
 - **Funding:** $11 minimum deposit (Derive keeps one arriving under $10), credited about
-  2 minutes after it is mined. A withdrawal takes 15 to 30 minutes, less a fee capped at
+  2 minutes after it is mined. A withdrawal usually lands in 5-10 minutes, less a fee capped at
   $1; the `:home` trade has a $2 minimum.
 - **Reference fixture:** `ETH-20261030-2300-P` (bid 26.7, mark 28.6, index 2578.7) sells
   2.17 contracts on $5,000 for $57.94 gross, $2.18 fee, $55.76 net, about 17.8% a year.

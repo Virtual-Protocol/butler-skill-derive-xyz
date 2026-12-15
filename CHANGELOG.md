@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3.3
+
+- **An old options duty's wallet comes home through its teardown.** An account Butler's old options
+  rail opened has no trading key here, and a teardown's vault makes none. `venue.py precheck` now reads
+  it with no login (Derive's public margin read: cash and options; resting orders show as one row per
+  subaccount where they hold margin back), so the teardown sees it and goes on to `withdraw`. `withdraw`
+  logs in with the wallet's own signature and has the wallet sign each cancel's approval, close,
+  transfer and the withdrawal itself, which its tearing-down duty gives at once. Outside a duty's run it
+  signs nothing and keeps the account (`refused`).
+- **Under a teardown's pinned vault a key still valid is used to its end**, never renewed (renewing
+  needs a new key, which that vault refuses). A copy stopped before it had a trading key now exits the
+  same way, with the wallet's own signatures.
+- **A free Butler wallet (its duty deleted) is closed out from a chat**: `--wallet <label>` on `setup`,
+  `cancel`, `close` and `withdraw`, every card that wallet's own. A wallet bound to a duty is still
+  refused: delete or stop that duty, and its teardown brings the money home. `account --wallet` reads
+  an account this skill holds no key for without a login.
+- No step points at the retired `acp options` any more.
+
 ## 0.3.2
 
 - **A duty teardown answers the venue contract in full** (`SKILL_STANDARD.md`). `empty` stays false
