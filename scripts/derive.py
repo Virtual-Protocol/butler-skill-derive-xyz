@@ -1670,8 +1670,13 @@ READY_RETRY_SEC = 600
 def leader_duty():
     """A leader's own duty run: a duty session (a chat has none), not a copy duty (the runtime rings
     for a copy itself), not one of this skill's copy commands, and not the platform verifier."""
-    return (os.environ.get("BEVO_SESSION_ID", "").startswith(DUTY_SESSION) and not os.environ.get("BEVO_COPY_SKILL")
+    return (os.environ.get("BEVO_SESSION_ID", "").startswith(DUTY_SESSION) and not copy_duty()
             and not COPYING and not verifying())
+
+
+def copy_duty():
+    """A copy duty's run: the runtime names a copy's pinned skills in `BEVO_COPY_SKILLS`."""
+    return bool(os.environ.get("BEVO_COPY_SKILLS"))
 
 
 def bevo_copy(kind):

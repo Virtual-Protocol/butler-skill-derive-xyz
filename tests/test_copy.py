@@ -2178,7 +2178,7 @@ class SkillDoorbellAndReady(unittest.TestCase):
 
     def env(self, extra=None, drop=()):
         env = {k: v for k, v in os.environ.items()
-               if k not in ("BEVO_SESSION_ID", "BEVO_SERVICE_ID", "BEVO_COPY_SKILL", "BEVO_VERIFY", "BEVO_DUTY_VERSION")}
+               if k not in ("BEVO_SESSION_ID", "BEVO_SERVICE_ID", "BEVO_COPY_SKILLS", "BEVO_VERIFY", "BEVO_DUTY_VERSION")}
         env.update(self.LEADER)
         env.update(extra or {})
         for k in drop:
@@ -2192,7 +2192,7 @@ class SkillDoorbellAndReady(unittest.TestCase):
             self.assertFalse(derive.leader_duty())  # a chat
         with self.env({"BEVO_SESSION_ID": "agent:main:bevo:chat:1"}):
             self.assertFalse(derive.leader_duty())
-        with self.env({"BEVO_COPY_SKILL": "{}"}):
+        with self.env({"BEVO_COPY_SKILLS": "[{}]"}):
             self.assertFalse(derive.leader_duty())  # a copy duty
         with self.env({"BEVO_VERIFY": "1"}):
             self.assertFalse(derive.leader_duty())
