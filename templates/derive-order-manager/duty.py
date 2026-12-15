@@ -760,8 +760,8 @@ def set_up(account, now):
             # Its own wallet's USDC to its own Derive account's address: hands-free, as its sends are.
             subprocess.run(["acp", "trade", "--token-in", "usdc", "--chain-in", "8453", "--amount-in",
                             plan["amount_in"], "--token-out", "usdc", "--chain-out", str(plan["chain_out"]),
-                            "--recipient", plan["recipient"], "--slippage", plan["slippage"],
-                            "--idempotency-key", key, "--json"],
+                            "--recipient", plan["recipient"], *(plan.get("purpose_args") or []),
+                            "--slippage", plan["slippage"], "--idempotency-key", key, "--json"],
                            capture_output=True, text=True, timeout=170, check=False)
             S["deposits"], S["deposit_at"] = n + 1, now
             bevo.status("moving", amount=amount)

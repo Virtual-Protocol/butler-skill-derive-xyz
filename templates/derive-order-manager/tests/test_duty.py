@@ -273,7 +273,8 @@ class Venue:
         self.registered.append(list(argv))
         return {"venue": "derive", "filed": False, "plan": {
             "amount_in": argv[argv.index("--amount") + 1], "chain_out": 1,
-            "recipient": PRIME_ADDRESS if self.subaccount else OPENING_ADDRESS, "slippage": "0.5"},
+            "recipient": PRIME_ADDRESS if self.subaccount else OPENING_ADDRESS, "slippage": "0.5",
+            **({"purpose_args": ["--purpose", "deposit", "--venue", "Derive"]} if self.purpose else {})},
             "registered": params}
 
     def account(self):
@@ -821,6 +822,15 @@ class Funding(unittest.TestCase):
             "--amount", "15", "--idempotency-key", "om:duty-1:%s:deposit:0"
             % fake.state["order"], "--plan", "--auto-execute", "--wallet", WALLET])
         self.assertTrue(fake.notes[0].startswith("ETH put order · Working your order to buy 0.1"))
+
+    def test_its_deposit_carries_the_purpose_flags_only_when_the_plan_has_them(self):
+        venue = Venue(free=0.0, cash=15.0)
+        venue.purpose = True
+        fake = run(minutes(3), venue, {"ACTION": "buy", "SIZE": 0.1, "WORST_PRICE": 56, "FEE_USD": 0.6})
+        self.assertEqual(orders(fake, "deposit")[0][1], [
+            "trade", "--token-in", "usdc", "--chain-in", "8453", "--amount-in", "15", "--token-out", "usdc",
+            "--chain-out", "1", "--recipient", PRIME_ADDRESS, "--purpose", "deposit", "--venue", "Derive",
+            "--slippage", "0.5", "--json"])
 
     def test_a_first_deposit_opens_prime_and_every_later_one_pays_prime(self):
         venue = Venue(free=0.0, cash=15.0, subaccount=None)
