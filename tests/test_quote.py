@@ -545,7 +545,8 @@ class PlatformFeeTest(unittest.TestCase):
         self.assertEqual(buy["worked"], {
             "params": {"INSTRUMENT": ETH_CALL, "ACTION": "buy", "SIZE": 1.0, "WORST_PRICE": 52.5,
                        "FEE_USD": 1.1, "SIZE_STEP": 0.01, "MIN_SIZE": 0.01, "TICK_SIZE": 0.1,
-                       "MAKER_FEE_RATE": 0.0001, "DERIVE_SCRIPTS": str(SCRIPTS), "FILL_NOW_PRICE": 50},
+                       "MAKER_FEE_RATE": 0.0001, "DERIVE_SCRIPTS": str(SCRIPTS),
+                       "DERIVE_PY": str(SCRIPTS / "derive.py"), "FILL_NOW_PRICE": 50},
             "fund_usdc": 55, "at_mark_saves_usd": 1.0, "saves_up_to_usd": 1.9, "saves_up_to_pct": 3.8,
             "price_saves_usd": 1.0, "fee_saves_usd": 0.9, "ask_over_fair_pct": 2.0, "recommended": False})
         self.assertEqual(buy["route_question"], "Which route? A plain yes buys now from the order book, at the ask.")

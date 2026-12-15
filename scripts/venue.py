@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Closing a duty wallet out of Derive, for the Butler's teardown (`metadata.butler.venue`).
+"""Closing a duty wallet out of Derive, for the Butler's teardown and a copy's Stop (`metadata.butler.venue`).
 
     venue.py precheck --walletid <id> --address 0x... --json
     venue.py withdraw --walletid <id> --address 0x... (--all|--cash) --json [--idempotency-key K]
+    venue.py withdraw --idempotency-key K       as a copy program runs its old `exit`
 
 `precheck` says what the wallet's Derive account still holds and changes nothing. `withdraw`
 cancels every resting order and withdraws the free USDC to that same wallet on Ethereum, never
@@ -12,16 +13,28 @@ no more than $1 over it (under it, for a bought option) for the whole position. 
 IOC reduce-only order bounded at that limit, never past it. An option outside the rule, with no
 counterparty, expired, or that Derive refuses is kept with the reason and its expiry day; an
 option left alone settles to cash at expiry, and the Butler runs the teardown again on each sync.
-`--cash` closes nothing. It is safe to run again: each run starts from what Derive holds now.
+`--cash` closes nothing. It is safe to run again: each run starts from what Derive holds now. The
+answer adds `empty` (nothing left but cash it sent, or dust under Derive's minimum; a deposit still on
+its way in, or deposits that cannot be checked, are `pending` rows and keep it false), `withdrawalSent`
+(what this run sent, net of Derive's fee) and `holdUntil` when an option is kept until it settles.
+
+Under `--idempotency-key` (`Stop`; a copy's Stop passes `copyexit:<stopId>`): the same steps and the same fair-close rule, each
+close labelled with the key, nothing sent twice under it, and `ok`, `empty`, `withdrawalSent` (net of
+Derive's fee, over every run under the key) and `holdUntil` (unix seconds, left out when none) beside
+the answer. Its free cash does not wait behind an option that cannot be closed now: it leaves at once
+and the rest follows in a later run. While a close is only unfinished, or filled in this run, the cash
+waits, so the usual exit pays Derive's fee once. Only the withdrawal is signed by the wallet then (and
+a trading key, when the copy was stopped before it had one): cancels and closes are the key's own.
+Only a copy's Stop (`is_copy`) also waits for the copy's first deposit and forgets its setup when empty.
 
 Derive shows an account only to a key the wallet registered, so both read under the trading key
 derive.py keeps in the vault for the wallet. Cancels, closes and the withdrawal are derive.py's
 own commands, signed hands-free by the duty's wallet (--auto-execute), and only as the one the
 Butler pinned.
 """
+import argparse
 import concurrent.futures
 import datetime
-import hashlib
 import json
 import os
 import re
@@ -56,12 +69,19 @@ CASH_ONCE_TITLE = "cash comes out once every position is closed"
 DUST_TITLE = "Derive balance no larger than its withdrawal fee"
 OPTION_KEPT = "this run closes no option; it settles to cash at expiry"
 EXPIRED_KEPT = "expired %s; settles to cash, next run withdraws"
-KEY_RE = re.compile(r"[A-Za-z0-9:_-]{1,96}")
-SENT_TITLE = "cash comes out once the withdrawal sent earlier under this key has landed"
+KEY = re.compile(r"^[A-Za-z0-9:_-]{1,96}$")
+#: Why an option cannot be closed now; any other reason is a close that failed and is tried again.
+UNCLOSABLE = ("price_too_far", "no_counterparty", "not_closable", "position_kept")
+#: A copy's cash waits this many runs for a close or a cancel that keeps failing, then leaves without it.
+STOP_TRIES = 3
+#: A settled option's cash reaches the account within this of its expiry.
+SETTLE_MARGIN_SEC = 2 * 3600
+#: Derive's balance can lag a withdrawal it has taken: the next one under a key waits this long.
+WITHDRAW_GAP_SEC = 120
 DEPOSIT_TITLE = "deposit on its way into Derive; withdrawn once it is credited"
 DEPOSIT_UNREAD = "deposits into Derive could not be checked (%s)"
-NET_FIELDS = ("net_usd", "received_usd", "net_usdc")
-FEE_FIELDS = ("fee_usd", "withdrawal_fee_usd")
+ASSET_KEPT = "not withdrawn by this skill; withdraw it at derive.xyz"
+PERP_KEPT = "a perp is not closed by this skill; close it at derive.xyz"
 
 
 def _unreadable(reason):
@@ -216,6 +236,9 @@ def moves_of(moving, wallet=None):
                 move["tradeId"] = i["tradeId"]
             if i.get("deliveredAt"):
                 move["deliveredAt"] = _iso(i["deliveredAt"])
+            kept = i.get("wallet") if isinstance(i.get("wallet"), dict) else None
+            if kept and isinstance(kept.get("balance"), (int, float)) and isinstance(kept.get("at"), (int, float)):
+                move["wallet"] = _baseline(None, kept["balance"], kept["at"])
         else:
             ref = i.get("id") or "op-%s" % (i.get("operationId") or "%s-%s" % (i.get("at"), usd))
             move = {"id": _move_id("wd", ref), "dir": "out", "usd": usd, "startedAt": _iso(i["at"]),
@@ -369,6 +392,14 @@ def _helper(address, *argv, timeout=40, deadline=None, now=time.time):
     return None, "the duty's wallet did not sign by itself"
 
 
+def fair_edge(size, mark, within=CLOSE_WITHIN):
+    """The furthest from the mark a close may go, per contract: `within` of it, or CLOSE_EXTRA_USD for
+    the whole position, whichever is more. Above the mark to buy a sold option back, under it to sell."""
+    if size < 0:
+        return max(mark * (1 + within), mark + CLOSE_EXTRA_USD / -size)
+    return min(mark * (1 - within), mark - CLOSE_EXTRA_USD / size)
+
+
 def fair_close(size, ticker, tick, ceiling, rate):
     n = abs(size)
     mark, ask, bid = derive.num(ticker.get("M")), derive.num(ticker.get("a")), derive.num(ticker.get("b"))
@@ -379,14 +410,14 @@ def fair_close(size, ticker, tick, ceiling, rate):
     if size < 0:
         if not ask > 0 or ask_size + 1e-9 < n:
             return None, "no_counterparty", "nobody offers the full %s on the book" % account.js_str(n)
-        top = max(mark * (1 + CLOSE_WITHIN), mark + CLOSE_EXTRA_USD / n)
+        top = fair_edge(size, mark)
         if ask > top + 1e-9:
             return None, "price_too_far", "ask %s vs mark %s: %+.0f%%, $%s over" % (
                 ask, mark, (ask / mark - 1) * 100, account.usd2((ask - mark) * n))
         return "--max-cost", derive.num(derive.floor_to_tick(top, tick)) * n * (1 + rate) + ceiling
     if not bid > 0 or bid_size + 1e-9 < n:
         return None, "no_counterparty", "nobody bids for the full %s on the book" % account.js_str(n)
-    low = min(mark * (1 - CLOSE_WITHIN), mark - CLOSE_EXTRA_USD / n)
+    low = fair_edge(size, mark)
     if bid + 1e-9 < derive.num(derive.ceil_to_tick(max(low, t), tick)):
         return None, "price_too_far", "bid %s vs mark %s: %+.0f%%, $%s under" % (
             bid, mark, (bid / mark - 1) * 100, account.usd2((mark - bid) * n))
@@ -407,14 +438,14 @@ def _kept(p, reason, text):
                     "reason": reason}
 
 
-def _close(address, p, ids, deadline, bound, now=time.time):
+def _close(address, p, stamp, deadline, bound, now=time.time, stop=None):
     n = abs(p["size"])
     sold = p["size"] < 0
-    step = "close:%s:%s" % (p["instrument"], p.get("subaccountId", "x"))
-    used = ids.name(step)
-    got, why = _helper(address, "close", "--instrument", p["instrument"], "--size", repr(n), "--order", "ioc",
-                       bound[0], repr(bound[1]), "--idempotency-key", used, deadline=deadline, now=now)
-    ids.settle(step, used, got)
+    got, why = stop.close(p["instrument"], n, bound) if stop else \
+        _helper(address, "close", "--instrument", p["instrument"], "--size", repr(n), "--order", "ioc",
+                bound[0], repr(bound[1]), "--idempotency-key",
+                "teardown:%d:close:%s:%s" % (stamp, p["instrument"], p.get("subaccountId", "x")),
+                deadline=deadline, now=now)
     if why:
         return [_kept(p, "close_failed", "close refused (%s)" % why)]
     if got.get("filled_size") is None:
@@ -435,7 +466,7 @@ def _close(address, p, ids, deadline, bound, now=time.time):
     return rows
 
 
-def _position(address, p, ids, started, now, blocked=()):
+def _position(address, p, stamp, started, now, blocked=(), stop=None):
     value = None if p["valueUsd"] is None else abs(p["valueUsd"])
     if (p.get("expirySec") or 0) <= now():
         return [("kept", {"key": p["instrument"],
@@ -457,106 +488,28 @@ def _position(address, p, ids, started, now, blocked=()):
     fair = fair_close(p["size"], ticker, inst.get("tick_size"), ceiling, derive.platform_fee_rate())
     if fair[0] is None:
         return [_kept(p, fair[1], fair[2])]
-    return _close(address, p, ids, started + BUDGET, fair, now)
+    return _close(address, p, stamp, started + BUDGET, fair, now, stop)
 
 
-class Exit:
-    def __init__(self, key, address, stamp):
-        self.key, self.address, self.stamp, self.run_sent = key, address, stamp, 0.0
-        self.data = {"key": key, "address": address.lower(), "steps": {}, "sent": {}}
-        if not key:
-            return
-        try:
-            with open(self.path()) as fh:
-                kept = json.load(fh)
-        except (OSError, ValueError):
-            kept = None
-        if isinstance(kept, dict) and kept.get("key") == key:
-            if str(kept.get("address") or "").lower() != address.lower():
-                raise rail.Refused("--idempotency-key %s was used for another wallet; use a new key" % key)
-            self.data.update(steps=dict(kept.get("steps") or {}), sent=dict(kept.get("sent") or {}))
-        while True:
-            used = self.name("withdraw")
-            state = rail.load_approval(used)
-            if not state or state.get("status") != "done":
-                break
-            self.settle("withdraw", used, state.get("outcome") or {})
-
-    def path(self):
-        return os.path.join(rail.STATE_DIR, "exit-%s.json" % hashlib.sha256(self.key.encode()).hexdigest()[:32])
-
-    def save(self):
-        os.makedirs(rail.STATE_DIR, mode=0o700, exist_ok=True)
-        tmp = self.path() + ".tmp"
-        with open(tmp, "w") as fh:
-            json.dump(self.data, fh)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, self.path())
-
-    def name(self, step):
-        if not self.key:
-            return "teardown:%d:%s" % (self.stamp, step)
-        return "%s:%s:%d" % (self.key, step, self.data["steps"].get(step, 0))
-
-    def settle(self, step, used, got, usd=None):
-        sent = None
-        if step == "withdraw":
-            state = rail.load_approval(used) if self.key else None
-            outcome = got if got is not None else (state or {}).get("outcome") if (state or {}).get("status") == "done" else None
-            if outcome is not None:
-                sent = _net(outcome, usd)
-                self.run_sent += sent
-        if not self.key:
-            return sent
-        state = rail.load_approval(used)
-        if sent is not None:
-            self.data["sent"][used] = sent
-        if got is not None or state is None or state.get("status") in ("done", "ended"):
-            self.data["steps"][step] = self.data["steps"].get(step, 0) + 1
-        self.save()
-        return sent
-
-    def sent(self):
-        if not self.key:
-            return round(self.run_sent, 2)
-        return round(sum(float(v) for v in self.data["sent"].values()), 2)
-
-    def landing(self):
-        if not self.key or not self.data["sent"]:
-            return False
-        try:
-            moving = transit.withdrawals_in_transit(self.address)
-        except Exception:
-            return True
-        return bool(moving.get("unreadable")) or any(not i.get("deliveredAt") for i in moving.get("items") or [])
+def net_sent(got):
+    """What a withdrawal derive.py sent brings to the wallet: its USDC less Derive's fee (the $1 cap when
+    Derive gave none)."""
+    fee = derive.num((got.get("derive") or {}).get("fee"))
+    return max(0.0, derive.num(got.get("withdrawn_usdc")) - (fee if fee > 0 else DUST_USD))
 
 
-def _number(value):
-    try:
-        n = float(value)
-    except (TypeError, ValueError):
-        return None
-    return n if n == n and n >= 0 else None
-
-
-def _net(outcome, gross):
-    for name in NET_FIELDS:
-        if _number(outcome.get(name)) is not None:
-            return round(_number(outcome[name]), 2)
-    amount = _number(outcome.get("withdrawn_usdc"))
-    amount = _number(gross) or 0.0 if amount is None else amount
-    fee = next((_number(outcome.get(n)) for n in FEE_FIELDS if _number(outcome.get(n)) is not None), None)
-    if fee is None:
-        fee = _number(outcome.get("max_fee_usd"))
-    if fee is None:
-        fee = float(derive.WITHDRAW_MAX_FEE_USD)
-    return round(max(amount - fee, 0.0), 2)
+def hold_until(holds, now):
+    """`holdUntil` for options kept until they settle: the latest expiry and the time Derive takes to
+    credit it, at least SETTLE_MARGIN_SEC / 2 from now."""
+    return int(max(max(holds) + SETTLE_MARGIN_SEC, now() + SETTLE_MARGIN_SEC / 2))
 
 
 def arriving(address, out, deadline, now=time.time):
+    """A deposit still on its way into Derive (or deposits that could not be checked) as `pending` rows:
+    its cash shows only once credited, so the venue is not empty until then."""
     try:
         got = transit.deposits_in_transit(address, now, deadline)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         got = {"items": [], "unreadable": str(exc) or type(exc).__name__}
     if got.get("unreadable"):
         out["pending"].append({"key": "deposit", "title": (DEPOSIT_UNREAD % got["unreadable"])[:ROW_TITLE_MAX],
@@ -566,33 +519,42 @@ def arriving(address, out, deadline, now=time.time):
             continue
         ref = i.get("txHash") or (i.get("actionId") is not None and "action-%s" % i["actionId"]) or i.get("at")
         out["pending"].append({"key": _move_id("dep", ref), "title": DEPOSIT_TITLE,
-                               "valueUsd": _number(i.get("amountUsd")), "approvalId": None})
+                               "valueUsd": derive.num(i.get("amountUsd")) or None, "approvalId": None})
     return out
 
 
-def result(out, ids, hold=()):
-    out["empty"] = not out["pending"] and all(k.get("reason") == "below_minimum" for k in out["kept"])
-    out["withdrawalSent"] = ids.sent() if ids else 0
-    if hold and not out["empty"]:
-        out["holdUntil"] = int(max(hold))
+def withdraw(address, everything, now=time.time, stop=None):
+    """`stop` is a keyed exit (`Stop`), which signs, sends and counts in its own way; with none this is a
+    duty's teardown, and the answer adds this run's `empty`, `withdrawalSent` and `holdUntil`."""
+    out = _withdraw(address, everything, now, stop)
+    if stop is None:
+        sent, holds = out.pop("_sent", None), out.pop("_holds", [])
+        before = len(out["pending"])
+        arriving(address, out, now() + transit.BUDGET_SEC, now)
+        out["withdrawalSent"] = round(sent["valueUsd"], 2) if sent else 0
+        out["empty"] = all(k.get("reason") == "below_minimum" for k in out["kept"]) \
+            and all(row is sent for row in out["pending"][:before]) and len(out["pending"]) == before
+        if holds and not out["empty"]:
+            out["holdUntil"] = hold_until(holds, now)
     return out
 
 
-def withdraw(address, everything, now=time.time, key=None):
-    with rail.key_lock("exit:%s" % key if key else None):
-        ids = Exit(key, address, int(now()))
-        hold = []
-        out = _withdraw(address, everything, now, ids, hold)
-        arriving(address, out, min(ids.stamp + HARD_STOP, now() + transit.BUDGET_SEC), now)
-        return result(out, ids, hold)
+def _hold(out, p, rows, stop):
+    """A duty teardown's note of an option kept until it settles, for `holdUntil` (a Stop keeps its own)."""
+    if stop is None and p.get("expirySec") and any(
+            bucket == "kept" and row.get("reason") in UNCLOSABLE for bucket, row in rows):
+        out.setdefault("_holds", []).append(p["expirySec"])
 
 
-def _withdraw(address, everything, now, ids, hold):
+def _withdraw(address, everything, now, stop):
     mode = "all" if everything else "cash"
     out = {"venue": VENUE, "mode": mode, "moved": [], "pending": [], "kept": []}
-    started = now()
-    stop = started + HARD_STOP
+    started = stop.started if stop else now()
+    stamp = int(started)
+    hard_stop = started + HARD_STOP
     view = _read(address)
+    if stop:
+        stop.saw(view)
     if view is None:
         return out
 
@@ -603,31 +565,31 @@ def _withdraw(address, everything, now, ids, hold):
             out["pending"].append({"key": o["orderId"], "title": "order still resting", "valueUsd": 0, "approvalId": None})
             left = True
             continue
-        step = "cancel:%s" % o["orderId"][:40]
-        used = ids.name(step)
-        got, why = _helper(address, "cancel", "--order-id", o["orderId"], "--subaccount", str(o["accountId"]),
-                           "--idempotency-key", used, deadline=stop, now=now)
-        ids.settle(step, used, got)
+        got, why = stop.cancel(o) if stop else \
+            _helper(address, "cancel", "--order-id", o["orderId"], "--subaccount", str(o["accountId"]),
+                    "--idempotency-key", "teardown:%d:cancel:%s" % (stamp, o["orderId"][:40]), deadline=hard_stop, now=now)
         if why:
             blocked.add(o["instrument"])
-            left = True
+            left = left or not stop or stop.tries_again(o["orderId"])
             out["kept"].append({"key": o["orderId"], "title": ("order not cancelled (%s)" % why)[:200], "valueUsd": 0,
                                 "reason": "close_failed"})
 
     positions = view.get("positions") or []
     if everything:
         for p in sorted(positions, key=lambda r: r["size"] >= 0):
-            for bucket, row in _position(address, p, ids, started, now, blocked):
+            rows = _position(address, p, stamp, started, now, blocked, stop)
+            for bucket, row in rows:
                 out[bucket].append(row)
-                left = left or bucket != "moved"
-                if row.get("reason") == "position_kept" and (p.get("expirySec") or 0) > now():
-                    hold.append(p["expirySec"])
+            unfinished = stop.waits_for(p, rows) if stop else any(bucket != "moved" for bucket, _ in rows)
+            left = left or unfinished
+            _hold(out, p, rows, stop)
     else:
         for p in positions:
             bucket, row = _kept(p, "position_kept", OPTION_KEPT)
             out[bucket].append(row)
-            if (p.get("expirySec") or 0) > now():
-                hold.append(p["expirySec"])
+            if stop:
+                stop.waits_for(p, [(bucket, row)])
+            _hold(out, p, [(bucket, row)], stop)
 
     if now() - started > BUDGET:
         out["pending"].append({"key": "cash", "title": CASH_TITLE, "valueUsd": 0, "approvalId": None})
@@ -640,6 +602,8 @@ def _withdraw(address, everything, now, ids, hold):
             raise
         out["pending"].append({"key": "cash", "title": CASH_TITLE, "valueUsd": 0, "approvalId": None})
         return out
+    if stop:
+        stop.after = view
     usdc = view.get("usdc")
     free = float(usdc) if usdc is not None and not (view.get("positions") or []) else float(
         view.get("freeForNewPutsUsd") or 0)
@@ -655,20 +619,235 @@ def _withdraw(address, everything, now, ids, hold):
     if now() - started > BUDGET:
         out["pending"].append({**cash, "approvalId": None})
         return out
-    if ids.landing():
-        out["pending"].append({**cash, "title": SENT_TITLE, "approvalId": None})
-        return out
-    used = ids.name("withdraw")
-    got, why = _helper(address, "withdraw", "--all", "--idempotency-key", used, timeout=60, deadline=stop, now=now)
-    sent = ids.settle("withdraw", used, got, round(free, 2))
-    if why and sent is None:
+    got, why = stop.withdraw(free) if stop else \
+        _helper(address, "withdraw", "--all",
+                "--idempotency-key", "teardown:%d:withdraw" % stamp, timeout=60, deadline=hard_stop, now=now)
+    if why:
         out["kept"].append({**cash, "title": ("%s: %s" % (CASH_TITLE, why))[:200], "reason": "refused"})
     else:
-        out["moved"].append({**cash, "valueUsd": sent, "txHash": None})
+        # Derive pays out on Ethereum about 20 minutes later; the next precheck no longer counts it.
+        out["pending"].append({**cash, "approvalId": None})
+        if not stop and got is not None:
+            if got.get("withdrawn_usdc") is not None:
+                out["pending"][-1]["valueUsd"] = round(net_sent(got), 2)
+            out["_sent"] = out["pending"][-1]
+    return out
+
+
+class Stop:
+    """A copy's Stop under its key, as `withdraw` runs it: what earlier runs under the key did, kept in the
+    copy commands' state, and the steps done in this process. A close's approval card would ask the wallet
+    to sign, so a Stop's cancels and closes go out on the trading key alone (derive.COPYING); no command
+    line can ask for that."""
+
+    def __init__(self, address, key, started, now=time.time):
+        self.address, self.key, self.started, self.now = address, key, started, now
+        self.state = derive.CopyState("exit", key)
+        self.s = self.state.data
+        self.s.setdefault("withdrawn", 0.0)
+        self.trader = self.after = self.sent_now = None
+        self.exists = True
+        self.listed = False
+        self.holds = []
+
+    def prepare(self):
+        """The trading key (set up hands-free when the copy was stopped before it had one), and a withdrawal
+        an earlier run left open carried on."""
+        self.trader = derive.exit_trader(self.address)
+        if self.trader is None:
+            raise rail.Unreadable("the trading key is still being set up; nothing was closed")
+        key = self.s.get("card")
+        if not key:
+            return
+        if rail.load_approval(key) is None:
+            # Cut off before anything was signed, or its record is in another HOME: then the shared
+            # ledger, written before every send, says whether it went out.
+            sent = [r for r in transit._read()["records"].get(self.address.lower(), [])
+                    if r["at"] >= int(self.s.get("withdraw_at", 0))]
+            self.s.pop("card")
+            if sent:
+                self.unclear(sent[-1]["amountUsd"])
+            self.state.save()
+            return
+        self._send(key)
+
+    def saw(self, view):
+        """This run's first read, before it takes anything out: whether the copy's deposit has arrived, and
+        whether a withdrawal whose answer was lost did leave."""
+        self.exists, view = view is not None, view or {}
+        if not derive.deposit_landing(derive.setup_of(self.address), equity(view), self.listed, self.now()):
+            self.s["landed"] = True
+        maybe = self.s.get("maybe")
+        if maybe:
+            if float(view.get("freeForNewPutsUsd") or 0) < maybe["free_before"] - maybe["amount"] * 0.9:
+                self.s["withdrawn"] = round(self.s["withdrawn"] + maybe["net"], 6)
+                self.s["maybe"] = None
+            elif self.now() - maybe["at"] >= derive.WITHDRAW_TTL_SEC:
+                # Its signature has lapsed and the money is still there: it never left.
+                self.s["maybe"] = None
+        self.state.save()
+
+    def cancel(self, order):
+        try:
+            self.trader.private("private/cancel", {"subaccount_id": order["accountId"], "order_id": order["orderId"],
+                                                   "instrument_name": order["instrument"]})
+        except rail.Unreadable as exc:
+            return None, str(exc)
+        return {}, None
+
+    def close(self, name, size, bound):
+        closes = self.s.setdefault("closes", {})
+        n = closes.get(name, 0)
+        sells = bound[0] == "--min-proceeds"
+        ns = argparse.Namespace(op="close", instrument=name, size=size, order="ioc",
+                                idempotency_key="%s:close:%s:%d" % (self.key, name, n), direct=True,
+                                label=derive.order_label(self.key, "cp-"), min_premium=None, max_collateral=None,
+                                min_price=None, max_price=None, min_proceeds=bound[1] if sells else None,
+                                max_cost=None if sells else bound[1])
+        try:
+            got, why = derive.until_done(derive.trade, ns), None
+        except derive.Anomaly as exc:
+            got, why = exc.out, None if (exc.out or {}).get("filled_size") else str(exc)
+        except (rail.Refused, rail.Unreadable) as exc:
+            got, why = None, str(exc)
+        closes[name] = n + 1
+        self.state.save()
+        return got, why and why[:120]
+
+    def tries_again(self, name):
+        """Counts a failed close or cancel; whether the cash still waits for another try."""
+        tries = self.s.setdefault("tries", {})
+        tries[name] = tries.get(name, 0) + 1
+        self.state.save()
+        return tries[name] < STOP_TRIES
+
+    def waits_for(self, p, rows):
+        """Whether the cash waits for this option: it closed in this run (its cash may not be credited yet),
+        this run ran out of time for it, or its close failed and is tried again."""
+        if any(bucket != "kept" for bucket, _ in rows):
+            return True
+        if rows[0][1]["reason"] not in UNCLOSABLE and self.tries_again(p["instrument"]):
+            return True
+        if p.get("expirySec"):
+            self.holds.append(p["expirySec"])
+        return False
+
+    def withdraw(self, free):
+        """(what went out, why not): (None, None) while an earlier one is open or only just sent."""
+        if self.s.get("card") or self.s.get("maybe") or self.sent_now is not None \
+                or self.now() - self.s.get("withdraw_at", 0) < WITHDRAW_GAP_SEC:
+            return None, None
+        n = self.s.get("withdrawals", 0)
+        key = "%s:withdraw:%d" % (self.key, n)
+        # Kept before the send: a run killed in between carries on with this key, whose own record says it
+        # was done (counted then, once) or that its outcome is unknown (`unclear`), and never sends another.
+        self.s.update(withdrawals=n + 1, withdraw_at=self.now(), free_before=free, card=key)
+        self.state.save()
+        return self._send(key)
+
+    def _send(self, key):
+        try:
+            got = derive.until_done(derive.withdraw, argparse.Namespace(idempotency_key=key, all=True, amount=None))
+        except derive.Anomaly as exc:
+            self.s.pop("card", None)
+            self.unclear(derive.num(((rail.load_approval(key) or {}).get("payload") or {}).get("amount")))
+            sys.stderr.write("warning: withdrawal unclear: %s\n" % exc)
+            self.state.save()
+            return None, None
+        except (rail.Refused, rail.Unreadable) as exc:
+            self.s.pop("card", None)
+            self.state.save()
+            return None, str(exc)
+        if (got or {}).get("waiting_for"):
+            return None, None
+        self.s.pop("card", None)
+        net = net_sent(got)
+        self.s["withdrawn"] = round(self.s["withdrawn"] + net, 6)
+        self.sent_now = round(net, 2)
+        self.state.save()
+        return got, None
+
+    def unclear(self, amount):
+        free = self.s.get("free_before") or amount
+        amount = amount or free
+        self.s["maybe"] = {"amount": amount, "net": max(0.0, amount - DUST_USD), "free_before": free, "at": self.now()}
+
+    def settled(self):
+        """Whether the account holds nothing and nothing is on its way to it. Never in a run that withdrew:
+        the next one reads afresh, and takes what that read may have missed."""
+        view = self.after
+        return (view is not None and not any(p["size"] for p in view.get("positions") or [])
+                and not view.get("openOrders") and float(view.get("freeForNewPutsUsd") or 0) <= DUST_USD
+                and not self.s.get("card") and not self.s.get("maybe") and self.sent_now is None
+                and bool(self.s.get("landed")) and self.listed is False)
+
+    def others(self):
+        """What the account holds that is no option and no USDC: a perp, or an asset kept as collateral."""
+        shape = derive.account_shape(derive.read_account(self.trader))
+        return [("kept", {"key": p["key"], "title": ("%s: %s" % (p["title"], PERP_KEPT if p["key"].endswith("-PERP")
+                                                                 else ASSET_KEPT))[:ROW_TITLE_MAX],
+                          "valueUsd": p["valueUsd"], "reason": "not_closable"})
+                for p in shape["positions"] if not account.derive_parts(p["key"])]
+
+
+def equity(view):
+    """What the account is worth: its USDC plus each option at Derive's mark, a sold one counted against it."""
+    return round((view.get("usdc") or 0) + sum((p["valueUsd"] or 0) * (1 if p["size"] > 0 else -1)
+                                               for p in view.get("positions") or []), 2)
+
+
+def is_copy(address, key):
+    """Whether a keyed exit is a copy's Stop: the platform's copy Stop key (`copyexit:<stopId>`), or a wallet
+    a copy-setup ran for. Only then does it look for the copy's first deposit and forget its setup."""
+    return key.startswith("copyexit:") or bool(derive.setup_of(address))
+
+
+def stop_copy(address, key, everything, now=time.time):
+    """`withdraw` under any key: see `Stop`, and the top of this file for what it answers. The caller holds
+    the key's lock."""
+    copy = is_copy(address, key)
+    derive.COPYING = True
+    rail.WALLET["override"] = address
+    rail.AUTO_EXECUTE = rail.IN_DUTY = True
+    stop = Stop(address, key, now(), now)
+    # Read before the account: a deposit credited in between is then seen twice, never missed.
+    stop.listed = derive.deposit_listed(address, stop.started + transit.BUDGET_SEC)
+    out = {"venue": VENUE, "mode": "all" if everything else "cash", "moved": [], "pending": [], "kept": []}
+    stop.exists = bool(account.derive_subaccount_ids(address))
+    if stop.exists:
+        stop.prepare()
+        out = withdraw(address, everything, now, stop)
+    if stop.exists:
+        empty = stop.settled()
+        if empty:
+            for bucket, row in stop.others():
+                out[bucket].append(row)
+                empty = False
+        if stop.sent_now is not None or stop.s.get("card") or stop.s.get("maybe"):
+            rows = [p for p in out["pending"] if p["key"] == "cash"]
+            if not rows:
+                rows = [{"key": "cash", "title": CASH_TITLE, "valueUsd": 0, "approvalId": None}]
+                out["pending"] += rows
+            if stop.sent_now is not None:
+                rows[0]["valueUsd"] = stop.sent_now
+    elif copy:
+        # A copy stopped before its first deposit landed: there is nothing to close or withdraw.
+        empty = not derive.first_deposit_moving(address, stop.s, stop.listed, now())
+        stop.state.save()
+    else:
+        empty = stop.listed is False
+    if stop.listed is not False:
+        arriving(address, out, stop.started + transit.BUDGET_SEC, now)
+    if empty and copy:
+        derive.forget_setup(address)
+    out.update(empty=empty, withdrawalSent=round(stop.s["withdrawn"], 2))
+    if stop.holds:
+        out["holdUntil"] = hold_until(stop.holds, now)
     return out
 
 
 def _args(argv):
+    """(command, address or None, --all, key or None)."""
     if not argv or argv[0] not in ("precheck", "withdraw"):
         raise rail.Refused("the command is precheck or withdraw")
     cmd, address, mode, key, i = argv[0], None, None, None, 1
@@ -676,17 +855,27 @@ def _args(argv):
         arg = argv[i]
         if arg == "--address" and i + 1 < len(argv):
             address, i = argv[i + 1], i + 1
-        elif arg == "--idempotency-key" and cmd == "withdraw" and key is None and i + 1 < len(argv):
-            key, i = argv[i + 1], i + 1
-            if not KEY_RE.fullmatch(key):
-                raise rail.Refused("--idempotency-key is 1 to 96 of A-Z a-z 0-9 : _ -")
         elif arg == "--walletid" and i + 1 < len(argv):
             i += 1
+        elif arg == "--idempotency-key" and cmd == "withdraw" and i + 1 < len(argv) and key is None:
+            key, i = argv[i + 1], i + 1
         elif arg in ("--all", "--cash") and cmd == "withdraw" and mode is None:
             mode = arg
         elif arg != "--json":
             raise rail.Refused("unknown argument %s" % arg)
         i += 1
+    if key is not None and not KEY.fullmatch(key):
+        raise rail.Refused("--idempotency-key is 1 to 96 of A-Z a-z 0-9 : _ -")
+    pinned = os.environ.get("BEVO_SIGNER_ADDRESS")
+    if key is not None and address is None and mode is None:
+        # A copy program's old `exit` passes only the key: everything, from the duty's own wallet. The
+        # pinned signer only cross-checks it.
+        if not os.environ.get("BEVO_SERVICE_ID"):
+            raise rail.Refused("withdraw with only --idempotency-key runs only inside a duty (BEVO_SERVICE_ID)")
+        address, mode = rail.duty_wallet(), "--all"
+        if not address:
+            raise rail.Refused("no wallet to withdraw for: this duty has no EVM wallet of its own")
+        pinned = pinned or address
     # The Butler asks about a duty's Solana wallet too; Derive has no account for one.
     if address and re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", address):
         return cmd, None, mode == "--all", key
@@ -694,21 +883,44 @@ def _args(argv):
         raise rail.Refused("--address is the wallet's 0x or Solana address")
     if cmd == "withdraw" and mode is None:
         raise rail.Refused("withdraw takes --all or --cash")
-    pinned = os.environ.get("BEVO_SIGNER_ADDRESS")
     if cmd == "withdraw" and (not pinned or pinned.lower() != address.lower()):
         raise rail.Refused("withdraw runs only for the wallet the Butler pinned (BEVO_SIGNER_ADDRESS)")
     return cmd, rail.checksummed(address), mode == "--all", key
 
 
+def _keyed(argv):
+    _, address, everything, key = _args(argv)
+    if address is None:
+        return {"venue": VENUE, "mode": "all" if everything else "cash", "moved": [], "pending": [], "kept": [],
+                "empty": True, "withdrawalSent": 0}
+    with rail.key_lock(key):
+        return stop_copy(address, key, everything)
+
+
+USAGE = """usage: venue.py precheck --walletid ID --address ADDR --json
+       venue.py withdraw --walletid ID --address ADDR (--all|--cash) --json [--idempotency-key KEY]
+       venue.py withdraw --idempotency-key KEY   (inside a duty: everything, from its own wallet)
+"""
+
+
 def main(argv):
     cmd = argv[0] if argv else ""
+    if cmd in ("-h", "--help"):
+        sys.stdout.write(USAGE)
+        return 0
+    if cmd == "withdraw" and "--idempotency-key" in argv and "--address" not in argv:
+        # The old `exit` call: one line, derive.py's exit codes, and holdUntil null when there is none.
+        return rail.serve(lambda _: {"holdUntil": None, **_keyed(argv)}, None, derive.Anomaly, one_line=True)
     try:
         cmd, address, everything, key = _args(argv)
-        if address is None:
-            out = (_empty() if cmd == "precheck" else result(
-                {"venue": VENUE, "mode": "all" if everything else "cash", "moved": [], "pending": [], "kept": []}, None))
+        if key is not None:
+            out = {"ok": True, **_keyed(argv)}
+        elif address is None:
+            out = (_empty() if cmd == "precheck" else
+                   {"venue": VENUE, "mode": "all" if everything else "cash", "moved": [], "pending": [], "kept": [],
+                    "empty": True, "withdrawalSent": 0})
         else:
-            out = precheck(address) if cmd == "precheck" else withdraw(address, everything, key=key)
+            out = precheck(address) if cmd == "precheck" else withdraw(address, everything)
     except Exception as e:  # noqa: BLE001
         if cmd != "precheck":
             # Not the contract's shape on purpose: the Butler then treats the venue as not emptied.

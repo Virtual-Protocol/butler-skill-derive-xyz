@@ -132,6 +132,13 @@ class Purpose(unittest.TestCase):
                 run(world, "--amount", "25", *KEY)
             self.assertEqual(world.trades, [trade("1", DERIVE_DEPOSIT)])
 
+    def test_a_bridge_to_the_wallet_itself_is_a_move_never_tagged_a_deposit(self):
+        with mock.patch.dict(os.environ, {"BUTLER_TRADE_PURPOSE": "1"}):
+            self.assertNotIn("--purpose", rail.trade_argv("10", 1, "k:bridge"))
+            tagged = rail.trade_argv("10", 1, "k:send", "0x" + "1" * 40)
+        self.assertEqual(tagged[tagged.index("--recipient"):tagged.index("--slippage")],
+                         ["--recipient", "0x" + "1" * 40] + self.FLAGS)
+
     def test_the_plan_for_a_duty_carries_the_flags_only_when_set(self):
         with mock.patch.dict(os.environ, {"BUTLER_TRADE_PURPOSE": "1"}):
             code, out, _ = run(World(), "--amount", "25", "--plan", *KEY)

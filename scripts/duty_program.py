@@ -6,10 +6,11 @@ its money is on the venue before it watches, it never deposits when it fires, it
 when it is ready, short, fired and how each order ended, and each trouble once.
 
 It runs the skill's own helper, derive.py: `account` reads its account, `open`, `buy`,
-`close`, `cancel` and `withdraw` place each order and withdrawal, `deposit --plan` says where
-a deposit lands. It always trades from its own Butler wallet: each runs with --wallet and
---auto-execute, so the approval card it files is that wallet's own and is signed at once, and
-the run that trades follows within seconds.
+`close`, `cancel` and `withdraw` place each order and withdrawal, `deposit` moves its cash onto
+the venue and `home` sends it back to the AI Wallet. It always trades from its own Butler
+wallet: inside a duty, derive.py finds the wallet bound to it and signs hands-free, so the
+approval card it files is that wallet's own and is signed at once, and this code never names a
+wallet or an address. That keeps it publishable for copying.
 """
 import json, math, os, sys, time
 import bevo
@@ -60,26 +61,29 @@ def script(path, *args, timeout=170):
 
 
 def own_wallet():
-    """Its own wallet's address (the Butler wallet bound to it), or None when unread."""
+    """Its own wallet's address, or None when unread or it has none. The skill's own matcher
+    (rail.own_wallet_row) picks it, the one derive.py acts as, so the two never differ."""
     if S.get("wallet"):
         return S["wallet"]
     try:
         rows = (bevo.read("/wallets") or {}).get("wallets") or []
     except bevo.BevoError:
         return None
-    for row in rows:
-        if (isinstance(row, dict) and row.get("chainType") == "ethereum" and row.get("status") != "archived"
-                and str(row.get("address") or "").startswith("0x")
-                and (row.get("boundDutyId") == bevo.SERVICE_ID or (LABEL and row.get("label") == LABEL))):
-            S["wallet"] = str(row["address"])
-            return S["wallet"]
-    return None
+    sys.dont_write_bytecode = True  # nothing written beside the skill's scripts
+    sys.path.insert(0, os.path.dirname(DERIVE_PY))
+    try:
+        from rail import own_wallet_row
+    finally:
+        sys.path.pop(0)
+    row = own_wallet_row(rows, bevo.SERVICE_ID, LABEL)
+    if row:
+        S["wallet"] = str(row["address"])
+    return S.get("wallet")
 
 
 def own(args):
-    """`args` with its own wallet's flags, or None when its address is unread."""
-    wallet = own_wallet()
-    return [*args, "--wallet", wallet, "--auto-execute"] if wallet else None
+    """`args` to run from its own wallet (derive.py finds it), or None when the wallet is unread."""
+    return list(args) if own_wallet() else None
 
 
 def trade(key, *args):
@@ -128,6 +132,7 @@ def quote(*args):
 ACCOUNT = {}  # the last account read: locked collateral comes back when a put settles
 READ = {}  # this run's account read, shared by the program and the rule
 KEY_WAIT_TRIES, KEY_WAIT_SECONDS = 8, 30
+BRIDGE_TRIES, BRIDGE_SECONDS = 9, 10
 
 
 def read_account():
@@ -183,17 +188,56 @@ def order():
 # <<< rule
 
 
-def deposit_plan(amount, key):
-    """Where its own wallet's money lands on Derive (derive.py deposit --plan), or {"error": why}."""
-    args = own(["deposit", "--amount", ("%.2f" % amount).rstrip("0").rstrip("."), "--idempotency-key", key, "--plan"])
+def deposit(amount, key):
+    """Its own wallet's money onto Derive by derive.py deposit, which moves it there itself: first
+    to its own wallet on the venue's chain, then, run again under the same key once that has
+    landed, on to the venue. ("sent", None) once it is on its way to the venue, ("bridging", None)
+    while the first step lands, ("unclear", why) when the run gave no clear answer (it may have
+    filed: the same key is run again, never a new one), or ("refused", why): nothing was filed."""
+    args = own(["deposit", "--amount", ("%.2f" % amount).rstrip("0").rstrip("."), "--idempotency-key", key])
     if args is None:
-        return {"error": "its wallet is unread"}
+        return "unclear", "its wallet is unread"
     code, answer, why = script(DERIVE_PY, *args)
-    return answer if code == 0 else {"error": why or "no answer"}
+    for _ in range(BRIDGE_TRIES):  # seconds away, so not left to the next run; "waiting" is the owner's card
+        if code != 0 or answer.get("stage") != "bridging":
+            break
+        time.sleep(BRIDGE_SECONDS)
+        code, answer, why = script(DERIVE_PY, *args)
+    if code == 2:
+        return "refused", why or answer.get("card_line") or "it could not work out where to deposit"
+    if code != 0:
+        return "unclear", why or "no answer came back"
+    return ("bridging" if answer.get("stage") in ("bridging", "waiting") else "sent"), None
+
+
+def carry_deposit(free):
+    """The deposit still on its way to the venue, run again under its key. True while it is."""
+    pending = S.get("deposit_pending")
+    if not pending:
+        return False
+    stage, why = deposit(pending["amount"], pending["key"])
+    if stage == "refused":
+        S.pop("deposit_pending", None)
+        S["deposit_at"] = time.time()
+        S["deposited"] = max(0.0, S.get("deposited", 0) - pending["amount"])  # it never reached the venue
+        say("deposit", f"{NAME}: its ${pending['amount']:,.2f} did not go to {WHERE} yet: {why}",
+            f"{NAME} not deposited")
+        return False
+    if stage == "sent":
+        S.pop("deposit_pending", None)
+        S["deposit_at"], S["free_before"] = time.time(), free  # `depositing` waits for it to land
+    elif stage == "unclear":
+        bevo.log(f"its deposit's next step is unclear ({why}); the same key goes again next run")
+    bevo.status("moving", amount=pending["amount"], venue=WHERE)
+    if stage == "sent" and not ACCOUNT.get("exists"):
+        key_on_landing()
+    return True
 
 
 def move_in(free):
     """Its own wallet's USDC onto the venue. True when it deposited: that run trades nothing."""
+    if carry_deposit(free):
+        return True
     if time.time() - S.get("deposit_at", 0) < 600:
         return False
     cash = bevo.balance().cash_usd
@@ -202,31 +246,44 @@ def move_in(free):
     amount = math.floor(cash * 100) / 100
     n = S.get("deposits", 0)
     key = bevo.key("deposit", bevo.SERVICE_ID, n)
-    found = deposit_plan(amount, key)
-    plan = found.get("plan")
-    if not plan:
+    stage, why = deposit(amount, key)
+    if stage == "refused":
         S["deposit_at"] = time.time()  # tried: the next try is ten minutes on
-        why = found.get("error") or found.get("card_line") or "it could not work out where to deposit"
         say("deposit", f"{NAME}: its ${amount:,.2f} did not go to {WHERE} yet: {why}", f"{NAME} not deposited")
         return False
-    # Its own wallet's USDC to the venue's address for that wallet, by its own key: hands-free
-    # from its own wallet, as its sends are (butler.md, a trade from its own wallet).
-    argv = ["acp", "trade", "--token-in", "usdc", "--chain-in", "8453", "--amount-in", plan["amount_in"],
-            "--token-out", "usdc", "--chain-out", str(plan["chain_out"])]
-    if plan.get("recipient"):
-        argv += ["--recipient", plan["recipient"]]
-    argv += plan.get("purpose_args") or []
-    sent = bevo.run(argv + ["--slippage", plan["slippage"], "--idempotency-key", key, "--json"], timeout=170)
     S["deposits"], S["deposit_at"], S["free_before"] = n + 1, time.time(), free
     S["deposited"] = S.get("deposited", 0) + amount  # what a loss is counted from
-    sent_id = (sent.data or {}).get("tradeId") if sent.exit_code == 0 and isinstance(sent.data, dict) else None
-    noted = own(["deposit-sent", "--idempotency-key", key, "--trade-id", str(sent_id)]) if sent_id else None
-    if noted:
-        script(DERIVE_PY, *noted, timeout=60)
+    if stage != "sent":
+        S["deposit_pending"] = {"key": key, "amount": amount}
     bevo.status("moving", amount=amount, venue=WHERE)
-    if sent.exit_code == 0 and not ACCOUNT.get("exists"):
+    if stage == "sent" and not ACCOUNT.get("exists"):
         key_on_landing()
     return True
+
+
+READY = []  # this run has told the Butler it can trade
+
+
+def tell_ready():
+    """Once a run, while it can trade: a copy of it follows only a duty that said so. An older SDK
+    has no `ready`: logged, and nothing is said."""
+    if READY:
+        return
+    READY.append(True)
+    try:
+        bevo.ready()
+    except Exception as exc:  # noqa: BLE001 - never stops the duty (an older SDK has no ready)
+        bevo.log(f"ready not said: {exc}")
+
+
+def tell_fill(answer):
+    """A fill's `copy` report to the Butler: a doorbell that has it read the venue now (copy-watch),
+    which is what copies of this duty follow, not this body. Logged and skipped on an older SDK."""
+    if isinstance(answer, dict) and isinstance(answer.get("copy"), dict):
+        try:
+            bevo.copy_report(answer["copy"])
+        except Exception as exc:  # noqa: BLE001 - never stops the duty (an older SDK has no copy_report)
+            bevo.log(f"copy report not sent: {exc}")
 
 
 def key_on_landing():
@@ -440,6 +497,7 @@ def owner_close():
         S.pop(k, None)
     S["close_said"] = [k for k in S.get("close_said", []) if k != name]
     if fate == "done":
+        tell_fill(answer)
         text = run_hook("receipt", args, answer) or f"{NAME}: bought back {name}."
     else:
         text = (f"{NAME}: buying back {name} may have gone through; your options account on {WHERE} says "
@@ -482,6 +540,7 @@ def follow_up():
         S["closed"] = S.get("closed", []) + [sent[sent.index("--instrument") + 1]]
     S["done"], S["traded_at"] = S.get("done", 0) + 1, time.time()  # a rule reads traded_at
     if fate == "done":
+        tell_fill(answer)
         count = f"{WORDS['unit']} {S['done']} of {ROLLS}" if ROLLS else f"Trade {S['done']} of {TIMES}"
         text = run_hook("receipt", sent, answer) or f"{NAME}: done, {line}. {count}."
         bevo.notify(text, push=f"{NAME}: filled")
@@ -535,51 +594,20 @@ def wallet_cash():
         return None
 
 
-def wallet_usdc():
-    """Its own wallet's USDC on each chain, {chain id: amount}, read fresh by address (what a
-    Derive withdrawal lands in is on Ethereum); None when unread."""
-    r = bevo.run(["bevo-wallet", "list", "--fresh"], timeout=60)
-    if r.ok is not True:
-        return None
-    for row in r.get("wallets", []):
-        if row.get("label") != LABEL or row.get("status") == "archived":
-            continue
-        if not isinstance(row.get("balances"), list):
-            return None
-        usdc = {}
-        for b in row["balances"]:
-            if str(b.get("symbol") or "").upper() != "USDC":
-                continue
-            amount, where = b.get("amount"), b.get("chainId")
-            if where is None:
-                continue
-            if amount is None:
-                return None
-            usdc[int(where)] = usdc.get(int(where), 0.0) + float(amount)
-        return usdc
-    return None
-
-
 def wallet_home(n):
-    """Its USDC back to the owner's AI Wallet: one `bevo-wallet withdraw --amount` per chain
-    holding $1 or more, read from the wallet first. No `--to` pays the owner's own wallet on that
-    chain, and from the duty's own session that runs without a card (`--all` always asks one).
-    ("sent", dollars), ("asked", dollars) when the server filed a card instead, or (None, 0)."""
-    usdc = wallet_usdc()
-    if usdc is None:
+    """Its USDC back to the owner's AI Wallet, by derive.py home: ("sent", dollars), ("asked",
+    dollars) when the server filed a card instead, ("empty", 0) when a send failed but a fresh read
+    finds the wallet empty (it went through), or (None, 0)."""
+    args = own(["home", "--idempotency-key", bevo.key("home", bevo.SERVICE_ID, n)])
+    if args is None:
         return None, 0
-    total, asked = 0.0, False
-    for chain, held in sorted(usdc.items()):
-        amount = math.floor(held * 100) / 100
-        if amount < 1:
-            continue
-        key = bevo.key("home", bevo.SERVICE_ID, n, chain)
-        r = bevo.run(["bevo-wallet", "withdraw", "--wallet", LABEL, "--amount", f"{amount:.2f}", "--token",
-                      "usdc", "--chain-id", str(chain), "--idempotency-key", key])
-        if r.ok is not True:
-            return None, 0
-        total, asked = total + amount, asked or bool(r.get("asked"))
-    return ("asked" if asked else "sent"), total
+    code, answer, _ = script(DERIVE_PY, *args)
+    status = answer.get("status") if code == 0 else None
+    if status in ("sent", "asked"):
+        return status, float(answer.get("usd") or 0)
+    if answer.get("empty"):
+        return "empty", 0
+    return None, 0
 
 
 def depositing(free):
@@ -600,7 +628,7 @@ def finish(reason):
     """No new trade from here. Without WITHDRAW_ON_FINISH it stops now. With it, it waits until
     nothing ties money to the venue (no position, no locked collateral, no fill or deposit still
     landing), takes all its USDC off the venue, waits for that to reach its wallet, sends
-    everything in its wallet back to the AI Wallet (`bevo-wallet withdraw`), and then stops.
+    everything in its wallet back to the AI Wallet (`derive.py home`), and then stops.
     Money that shows up on the venue before the end sends it back to the withdrawal."""
     if not WITHDRAW:
         bevo.done(f"{NAME}: {reason}.")
@@ -618,6 +646,10 @@ def finish(reason):
     free = float(ACCOUNT.get("freeForNewPutsUsd") or 0) if ACCOUNT.get("exists") else 0.0
     locked = float(ACCOUNT.get("lockedForPutsUsd") or 0)
     phase = S.get("phase", "settle")
+    if S.get("deposit_pending") and phase != "withdrawing":  # carried on to the venue, then withdrawn
+        carry_deposit(free)
+        bevo.status("finishing", venue=WHERE)
+        return
     if phase != "withdrawing":
         if positions or locked >= 1:
             S["phase"] = "settle"
@@ -659,7 +691,7 @@ def finish(reason):
             S["phase"], S["home_from"] = "home", now
         elif fate == "refused":  # never ran: try again in five minutes
             S["phase"], S["wretry_at"] = "settle", now + 300
-            if "free" in why.lower():
+            if "free" in str(why).lower():
                 S["wrefusals"] = S.get("wrefusals", 0) + 1
             say("withdraw", f"{NAME}: taking its money off {WHERE} was refused ({why}). It tries "
                 f"again every five minutes.", f"{NAME}: withdrawal refused")
@@ -695,9 +727,13 @@ def finish(reason):
     n = S.get("homes", 0)
     S["homes"] = n + 1
     sent, total = wallet_home(n)
-    if sent:
+    if sent in ("sent", "asked"):
         S.setdefault("home_cash", total)
     if sent == "sent":
+        done_home(reason)
+        return
+    # A send that failed but a fresh read finds the wallet empty: it went through.
+    if sent == "empty" and cash is not None and cash >= 2:
         done_home(reason)
         return
     if sent == "asked":  # finishing now would withdraw that card: wait until the wallet is empty
@@ -705,10 +741,6 @@ def finish(reason):
         say("home_card", f"{NAME}: its money is ready to go back to your AI Wallet. Approve the "
             f"card to send it.", f"{NAME}: approve to send its money home")
         bevo.status("home")
-        return
-    left = wallet_usdc()  # a fresh read: a send that errored may still have gone through
-    if cash is not None and cash >= 2 and left is not None and all(v < 1 for v in left.values()):
-        done_home(reason)
         return
     S["home_retry"] = now + 1800
     say("home", f"{NAME}: sending its money back to your AI Wallet did not go through. It "
@@ -756,6 +788,8 @@ for tick in bevo.ticks():
         S["ready"] = True
         bevo.notify(run_hook("ready", free) or f"{NAME}: ${free:,.0f} ready on {WHERE}. Watching now.",
                     push=f"{NAME} is ready")
+    if S.get("ready"):
+        tell_ready()
     loss = loss_check(free) if S.get("ready") else None
     if loss == "hit":
         S["finishing"] = f"its losses reached ${MAX_LOSS:,.0f}"
@@ -768,8 +802,13 @@ for tick in bevo.ticks():
     # Collateral an open put locks comes back when it settles: short only if it fired now, or
     # free and locked together cannot pay for the next trade.
     locked = float(ACCOUNT.get("lockedForPutsUsd") or 0)
+    closing = None
     if free < NEED and (met or free + locked < NEED):
-        short(free, met, seen)
+        # Getting out of a position spends none of it: a close is never said to be short.
+        if met and held() and tick.reached(S.get("retry_at", 0)):
+            closing = order()
+        if not (closing and closing[0] and closing[0][0] == "close"):
+            short(free, met, seen)
         if not met:
             continue
     S.pop("low_at", None)
@@ -791,7 +830,7 @@ for tick in bevo.ticks():
         else:
             bevo.status("retrying", seen=seen)
         continue
-    argv, line = order()
+    argv, line = closing or order()
     if not argv and S.get("hold"):
         hold = S["hold"]
         S["retry_at"] = time.time() + 300

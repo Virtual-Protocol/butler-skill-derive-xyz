@@ -201,8 +201,8 @@ Not verified live (no key was used): that `private/get_subaccount`'s `initial_ma
 --collateral-pct` reads them; missing, they are `null`); when Derive starts a liquidation
 against that headroom; whether the margin engine credits a sale's premium the way the
 preflight assumes; positions other than options (a perp) are left out of the preflight; and
-the shape of `private/get_liquidation_history` (`account --liquidations-since <unix s>` reads it
-per subaccount, `start_timestamp` / `end_timestamp` in ms, each auction's options from its bids'
+the shape of `public/get_liquidation_history` (Derive serves no private one: checked live
+2026-12-15; `account --liquidations-since <unix s>` reads it per subaccount, no key needed, `start_timestamp` / `end_timestamp` in ms, each auction's options from its bids'
 `amounts_liquidated`; an auction naming none counts for every put the duty is checking).
 
 ## Settlement
@@ -230,7 +230,7 @@ is worth if everything were closed now, Derive's own subaccount value, and no do
 - When the buy-backs cost more than the USDC held, `freeUsd` is 0 and `held` carries an
   `underwater` row saying so; the shortfall is never hidden by a negative figure.
 - What a withdrawal gathers is the raw USDC left once the options are bought back and the orders
-  cancelled; the `withdraw` step's `usd` and `withdraw --all`'s cash row (`moved` once sent, counted in
+  cancelled; the `withdraw` step's `usd` and `withdraw --all`'s cash row (`pending` once sent, counted in
   `withdrawalSent`) use that, not `freeUsd`.
   While an option is still open, a `--cash` withdrawal takes only Derive's headroom.
 - The portfolio's own position rows keep a sold option's signed value (negative); with `summary.cash` their

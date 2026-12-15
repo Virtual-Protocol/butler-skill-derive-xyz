@@ -7,7 +7,7 @@ withdraw), and duties that trade options by themselves. This README is for the p
 maintaining the repo. A butler receives `SKILL.md`, `references/**/*.md`,
 `scripts/**/*.py` and `scripts/**/*.mjs`.
 
-- **Version:** 0.4.0 (`SKILL.md`). What changed in each release: `CHANGELOG.md`.
+- **Version:** 0.3.2 (`SKILL.md`). What changed in each release: `CHANGELOG.md`.
 - **Registry name:** `derive-xyz`. Not listed in the hub's `skills.json` yet.
 - **Split from** `options-trading` 2.19.0, which served Derive, Paradex and Rysk from one
   skill. Paradex and Rysk become `paradex-trade` and `rysk-finance`. This skill fires only
@@ -55,6 +55,7 @@ read: that key sat where the model could read it, so the owner sets up a new one
 | If this leaks | It can |
 | --- | --- |
 | The trading key (until it expires or is revoked) | trade options and move USDC between the wallet's own subaccounts; never withdraw |
+| The copy verifier's read-only key (`copy-grant`; made in the verifier, which has no vault, and held by it alone) | read the account; never trade, move or withdraw |
 
 A read never files a card. A wallet whose Derive account exists but whose key is not in
 the vault reads as `action: setup`; one with no Derive account at all reads as
@@ -121,7 +122,7 @@ and `CLOSE_MAX_COST`.
 - `withdraw` cancels every resting order, then with `--all` closes each option at market, sold
   notes first, one at a time (IOC, reduce-only, signed by the duty's wallet), then withdraws
   the free USDC to the duty's own wallet on Ethereum with `derive.py withdraw --all` (USDC's 6
-  decimals, no sub-cent dust), reported `moved` (sent toward the wallet; `precheck` counts it in
+  decimals, no sub-cent dust), reported `pending` (on its way to the wallet; `precheck` counts it in
   transit until it lands). The cash leaves once, after every position is
   closed, so Derive's withdrawal fee is paid once: while any option is still open (kept, expired
   and awaiting settlement, or not yet closed), the cash is `pending` ("cash comes out once every
@@ -132,34 +133,53 @@ and `CLOSE_MAX_COST`.
   expiry; an option left alone settles to cash at expiry, and the Butler runs the teardown again
   on each sync. `--cash` closes nothing. It runs only for the wallet the Butler pinned
   (`BEVO_SIGNER_ADDRESS`).
-- Every `withdraw` answer carries `empty`, `withdrawalSent` and, for an option kept to expiry,
-  `holdUntil` (`SKILL_STANDARD.md` venue contract). `empty` is true only when nothing is left at
-  Derive for the wallet: no option, no resting order, no free cash, nothing `pending` and nothing
-  `kept` but a balance under the $1 fee (`below_minimum`), and no deposit still on its way into
-  Derive; cash already sent counts as gone. Each `withdraw` reads Derive's pending deposits (the source
-  `precheck`'s `inTransitUsd` uses): an undelivered one is a `pending` row with its amount, and a failed
-  read a `pending` row `deposit` with `valueUsd: null`, so either keeps `empty` false.
-  `withdrawalSent` is the USD sent toward the wallet net of Derive's fee (the net figure `derive.py`
-  reports if any, else the amount less the fee charged, Derive's $1 cap when no fee is reported), the
-  same figure as the `moved` cash row's `valueUsd`: this run's alone without a key, every run's under
-  the same key. `holdUntil` (unix seconds) is the latest expiry of the options `--cash`
-  keeps to expiry (`position_kept`), never with `empty: true`.
-- `withdraw --idempotency-key <key>` (`^[A-Za-z0-9:_-]{1,96}$`, a copy Stop passes
-  `copyexit:<stopId>`; anything else is refused, exit 1) makes the exit replay-safe. Each cancel,
-  close and withdrawal it hands to `derive.py` runs under `<key>:<step>:<n>`, so every close order's
-  Derive `label` is derived from the key. `<n>` moves on only once that step's outcome is known; a
-  re-run reuses the same `derive.py` key for anything that may have been sent, so `derive.py` answers
-  its recorded outcome or refuses, and never sends it again. What was withdrawn under the key is kept in
-  `exit-<hash>.json` beside the approvals (one wallet per key), and while a withdrawal sent under it
-  has not landed no further withdrawal goes out (the cash is `pending`). Without a key nothing
-  changes: each run's keys carry its own start time.
+- Every `withdraw` answer carries `empty` and `withdrawalSent` (`SKILL_STANDARD.md` venue contract),
+  and `holdUntil` when an option is kept until it settles. `empty` is true only when nothing is left at
+  Derive for the wallet: no option, no resting order, no free cash, nothing `kept` but a balance under
+  the $1 fee (`below_minimum`), and no deposit still on its way into Derive; cash already sent counts as
+  gone. Each `withdraw` reads Derive's pending deposits (the source `precheck`'s `inTransitUsd` uses): an
+  undelivered one is a `pending` row with its amount, and a failed read a `pending` row `deposit` with
+  `valueUsd: null`, so either keeps `empty` false. `withdrawalSent` is the USD sent toward the wallet
+  less Derive's fee (the fee Derive reports, else its $1 cap), the same figure as the cash row's
+  `valueUsd`: this run's alone without a key, every run's under a key. `holdUntil` (unix seconds) is the
+  latest expiry plus two hours, the time Derive takes to credit a settled option, of each option kept
+  that cannot be closed now (`position_kept`, `price_too_far`, `no_counterparty`, `not_closable`); never
+  with `empty: true`.
+- Under `--idempotency-key <key>` (`^[A-Za-z0-9:_-]{1,96}$`; anything else is refused, exit 1) it runs
+  as below for a copy's Stop: each close labelled from the key, nothing sent twice under it, and
+  `withdrawalSent` over every run. Only a copy's Stop (key `copyexit:<stopId>`, or a wallet a copy-setup
+  ran for) also waits for the copy's first deposit and forgets its setup once empty; any other key on a
+  wallet with no Derive account is empty unless Derive lists a deposit on its way.
+
+**Stopping a copy** runs the same `withdraw`, with `--idempotency-key` (`Stop` in `venue.py`;
+`derive.py copy-exit` is an alias). What differs:
+
+- The answer adds `ok`, `empty`, `withdrawalSent` (USD sent under the key over every run, net of
+  Derive's fee) and, when a held option turns to cash on a date, `holdUntil` (unix seconds: the latest
+  expiry plus two hours).
+- Each close carries the label `cp-` + the first 20 hex of sha256(the key), and cancels and closes are
+  signed by the trading key alone. The wallet signs the withdrawal, and a trading key only when the copy
+  was stopped before it had one.
+- Nothing is sent twice under the key: each step's key is kept before it is sent, and a withdrawal whose
+  outcome was lost is settled from the account's balance, never repeated.
+- When only options that cannot be closed now are left (`price_too_far`, `no_counterparty`,
+  `not_closable`, expired, or a close that failed three runs), the free cash leaves now and the rest in a
+  later run. While a close is unfinished, or filled in this run, the cash waits for the next one.
+- `empty` is true once a fresh read shows no position, order or free cash over $1, and no deposit is on
+  its way: none that Derive lists, none setup has sent and not seen credited, and, for a wallet with no
+  Derive account, 15 minutes with nothing seen moving. Cash already sent to the wallet counts as gone.
+- Called with only the key, as a copy program runs its old `exit`, it runs only in a duty
+  (`BEVO_SERVICE_ID`), takes the duty's own wallet and `--all`, and answers one line with `holdUntil`
+  null when there is none.
+
+The copy commands keep their progress beside the ledger below (`copy-*.json`).
 
 ## Money in transit
 
 | Flow | Sent by | Normally takes | How the skill knows it landed |
 | --- | --- | --- | --- |
-| Deposit (USDC bridged from the wallet to Derive's deposit address on Ethereum, then credited) | `derive.py deposit` as a card in chat; a duty's own run (`move_in` in `duty_program.py`: `deposit --plan`, then its own `acp trade`) | a few minutes (bridge, then Derive's credit) | Two legs. The bridge leg, from the wallet to the deposit address, is covered by bevo-server's own transfer record (`venue_report.transfers`), which the server opens for the cross-chain trade and closes when the money arrives. From the moment the money is at the deposit address until Derive credits it, `public/get_pending_deposits` lists it (`detected`, `pending`, `confirmed`) and it counts in `inTransitUsd`; a `confirmed` entry is over once `public/get_onchain_action_history` shows its action `applied` (Derive keeps listing a credited deposit for a day or more, so the list alone never decides). `reverted` never arrives and `bridging` is the bridge leg, so neither counts; any other status the skill does not know makes the venue unreadable. A deposit under Derive's minimum is reported in `held`, not in transit: `below_min` (waiting for a later deposit to top it up) and `below_min_deposit: true` (kept by Derive's security module). Read before the account itself, so a credit between the two reads counts twice rather than not at all; read for a wallet with an account or a deposit sent from it in the last 2 h (renewed while Derive still lists one waiting); a failed read is unreadable, never 0 |
-| Withdrawal (to the wallet on Ethereum) | `derive.py withdraw`; the teardown's `venue.py withdraw --all` (one withdrawal, after every position is closed; reported `moved`, and summed in `withdrawalSent`) | about 10 minutes (observed 9–11; Derive says up to 20) | the payout `tx_hash` from Derive's history, confirmed on Ethereum; else a matching USDC transfer from the payout address; else Derive's `Settled` status. Unproven after 1 h is unreadable, never 0 |
+| Deposit (USDC bridged from the wallet to Derive's deposit address on Ethereum, then credited) | `derive.py deposit` as a card in chat; a duty's own run (`move_in` in `duty_program.py`: `derive.py deposit`, a bridge to its own wallet on Ethereum, then a send from there) | a few minutes (bridge, then Derive's credit) | Two legs. The bridge leg, from the wallet to the deposit address, is covered by the server's own transfer record, not by this skill: `inTransitUsd` leaves out the time between the wallet's send and Derive's `detected`. A duty's own send from its wallet on Ethereum (no `acp trade`, so no transfer record covers it) is listed as an `in` move from the send, with `wallet` (its USDC on Ethereum read before the send), until Derive lists the deposit (matched by transaction hash, else by amount and time) or for at most 30 minutes; Derive's row then carries the same id and baseline. From the moment the money is at the deposit address until Derive credits it, `public/get_pending_deposits` lists it (`detected`, `pending`, `confirmed`) and it counts in `inTransitUsd`; a `confirmed` entry is over once `public/get_onchain_action_history` shows its action `applied` (Derive keeps listing a credited deposit for a day or more, so the list alone never decides). `reverted` never arrives and `bridging` is the bridge leg, so neither counts; any other status the skill does not know makes the venue unreadable. A deposit under Derive's minimum is reported in `held`, not in transit: `below_min` (waiting for a later deposit to top it up) and `below_min_deposit: true` (kept by Derive's security module). Read before the account itself, so a credit between the two reads counts twice rather than not at all; read for a wallet with an account or a deposit sent from it in the last 2 h (renewed while Derive still lists one waiting); a failed read is unreadable, never 0 |
+| Withdrawal (to the wallet on Ethereum) | `derive.py withdraw`; the teardown's `venue.py withdraw --all` (one withdrawal, after every position is closed; reported `pending`, and summed in `withdrawalSent`) | about 10 minutes (observed 9–11; Derive says up to 20) | the payout `tx_hash` from Derive's history, confirmed on Ethereum; else a matching USDC transfer from the payout address; else Derive's `Settled` status. Unproven after 1 h is unreadable, never 0 |
 
 A withdrawal is written to the ledger **before** it is sent (`withdrawals.json` under
 `$BEVO_SKILL_DATA_DIR/derive-xyz`, the one directory a chat command, a duty run and the portfolio sync
@@ -223,7 +243,9 @@ it. A credited deposit whose action carries no `updated_at` is not listed.
 
 A deposit `derive.py deposit` plans or files is noted in the same ledger with its key, amount and Derive's
 deposit address (the plan's recipient, which becomes `depositTo: [{chainId: 1, address}]`). A duty's
-`move_in` sends the deposit itself with `acp trade`; when that answers a `tradeId` it runs
+own deposit (`move_in`, through `derive.py deposit`) is noted the same way once its send from its own
+wallet on Ethereum goes, with no `tradeId`: that last leg is a plain send, not an `acp trade`. A caller that
+sent a planned deposit with `acp trade` itself notes its id with
 `derive.py deposit-sent --idempotency-key <key> --trade-id <id>`, and a chat deposit auto-executed by
 `acp trade` notes it directly. A pending deposit gets that `tradeId` when it matches a noted send one to one,
 oldest first: listed no more than 2 minutes before the send, for 90% to 100% of the amount sent. Notes are
@@ -294,9 +316,9 @@ nothing is recorded and the notices carry no `placedFrom`.
   `bytes` fields (Derive's `Action`: the trading key's registration and every withdrawal) and
   takes this skill's Platforms rows for derive.xyz once its venue-sync switch is on, retiring
   the rows the server and `options-trading` wrote before.
-- A duty's own wallet deposits with `acp trade --recipient` (Derive's deposit address); the
-  dApp SOP (rule 5) says such a trade files a card even from a duty's own wallet unless the
-  owner locked that recipient. Not yet checked with a live duty.
+- A duty's own wallet deposits in two hands-free steps: `acp trade` to itself on Ethereum (no
+  `--recipient`, which would file an owner card), then a USDC send from it to Derive's deposit
+  address. Not yet checked with a live duty that the funding card is the only card.
 - Ran live 2026-12-07 on a test owner's main wallet: `setup`, `account`, `quote`, `buy`,
   `close`, resting orders and `cancel`, RFQ buy and sell-back (each finished by the background
   run once the card was approved), `deposit`, `withdraw --all`, `venue.py precheck`, and the
@@ -424,10 +446,11 @@ scripts/
   quote.py, market.py       quotes and market reads (run through derive.py)
   account.py                the account read
   rail.py                   the trading key, the vault, the approval card, deposits
+  verifier_key.py           the copy verifier's read-only key, outside the vault (it has none)
   session.mjs               the only code that talks to the vault: keygen, sign, the session
   portfolio.py              the hourly platforms sync, and the expiry notices it returns
                             (with BEVO_NOTICE_PREVIEW=1, a staging chat sync, a preview of every one)
-  venue.py                  a duty wallet's teardown
+  venue.py                  a duty wallet's teardown, and a copy's Stop
   transit.py                withdrawals sent from Derive and not yet arrived
   make_duty.py, duty_program.py   a duty that trades on a rule
 templates/
