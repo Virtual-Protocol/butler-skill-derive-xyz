@@ -122,12 +122,14 @@ class InADuty(unittest.TestCase):
     def test_each_step_is_noted_so_the_portfolio_counts_the_deposit_as_on_its_way(self):
         import transit
         noted = []
-        with mock.patch.object(transit, "note_deposit", lambda wallet: noted.append(wallet)):
+        with mock.patch.object(transit, "note_deposit", lambda wallet, send=None: noted.append((wallet, send))):
             world, go, _ = self.two_step(30, {8453: 30.0, 1: 0.0})
-            self.assertEqual(noted, [DUTY_WALLET])
+            self.assertEqual(noted, [(DUTY_WALLET, None)])
             world.balances = {8453: 0.0, 1: 29.87}
             self.assertEqual(go()[1]["stage"], "sent")
-        self.assertEqual(noted, [DUTY_WALLET] * 2)
+        # The send is noted with Derive's deposit address, for `depositTo`; a plain send has no tradeId.
+        self.assertEqual(noted[1], (DUTY_WALLET, {"key": "ot:eth:1:deposit", "usd": 29.87, "chainId": 1,
+                                                  "address": DERIVE_DEPOSIT}))
 
     def test_cash_on_ethereum_is_sent_without_a_bridge(self):
         world, _, [(code, out, _)] = self.two_step(40, {1: 40.0})

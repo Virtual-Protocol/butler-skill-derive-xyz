@@ -2,7 +2,7 @@
 
 A template takes its skill's version (`derive-order-manager@<derive-xyz version>`).
 
-## Unreleased
+## derive-xyz 0.3.1
 
 - **Copy trading.** Each fill's `copy` report goes to `bevo.copy_report`, and it calls
   `bevo.ready()` once a run when it has started working; an SDK without either works the same.
@@ -10,6 +10,11 @@ A template takes its skill's version (`derive-order-manager@<derive-xyz version>
   skill bridges the wallet's USDC to itself first, then sends it.
 - **`DERIVE_PY`**, the full path of the skill's `derive.py`, as a quote's `worked.params` now
   give it. A duty filed with `DERIVE_SCRIPTS` alone runs `DERIVE_SCRIPTS/derive.py` as before.
+
+## derive-xyz 0.3.0
+
+- Unchanged: it works full cover only. The skill's part collateral (`--collateral-pct`) is not
+  passed to it.
 
 ## derive-xyz 0.1.0
 

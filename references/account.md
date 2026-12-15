@@ -39,6 +39,7 @@ assets`, and never report an unreadable account as empty.
 | `positions[].expiresIn` | "in 10 days": never work a date out yourself. |
 | `account.openOrders` | Resting orders (`references/resting.md`): `orderId`, `side`, `size`, `limitPricePerUnitUsd`, `filledSize`. What they hold back is out of `freeForNewPutsUsd` already. |
 | `ethereum.usdc` | USDC already in the owner's wallet on Ethereum, such as a withdrawal that has arrived. |
+| `collateralPct`, `fullCoverUsd`, `marginHeadroomUsd`, `maintenanceHeadroomUsd`, `underLiquidation` | Only with `account --collateral-pct N` (puts posted on part collateral, `selling.md` § Part collateral), on the account and each subaccount: `lockedForPutsUsd` is then N% of each sold put's strike x size (`fullCoverUsd` is the full), `freeForNewPutsUsd` never more than Derive's initial-margin headroom; the headrooms are Derive's own (under 0: under its margin), `null` when Derive sent none. Without the flag nothing changes. |
 
 ## A check
 
@@ -65,9 +66,10 @@ memory.
 The trade script handles this itself once the owner approves, never you:
 
 - If that account holds less free USDC than the trade needs, `derive.py` moves **only
-  the gap** into it from their other Derive accounts, largest first, then trades. The
-  first time, it opens the account. The card says so under `Moves first` ("up to $N"),
-  and it never moves more than that.
+  the gap** into it from their other Derive accounts, largest first, then trades; short of
+  it, it moves what they hold free and Derive decides on the trade. The first time, it opens
+  the account. The card says so under `Moves first` ("up to $N"), and it never moves more
+  than that. A buy-back moves nothing: its only bound is its ceiling.
 - What is left over stays where it is; the next trade, or a withdrawal, moves it again.
   So free USDC is the total across accounts: never ask the owner to move it, and never
   deposit just because one account is short while the total covers the trade.
@@ -89,9 +91,13 @@ delay, not a discrepancy: answer from the read.
 
 - `valueUsd`: Derive's own worth of every subaccount (collateral plus options at mark, a sold option
   counted against it), never under 0. It leaves the wallet's USDC on Ethereum to the wallet's figures.
-- Positions: `size` is the contracts held, `entryPrice`/`markPrice` per contract, `pnlUsd` against
-  that entry, details the strike, expiry, kind and subaccount. Orders: limit price, unfilled `size`,
+- Positions: `size` is the contracts held, `pnlUsd` against its entry. Orders: limit price, unfilled `size`,
   `reservedUsd` held back.
+- Display `lines` (`SKILL_STANDARD.md`): `data.summary` has `cash`, `maintenance_margin`,
+  `margin_used` (maintenance / worth x 100, percentage points) and `available` (cash less maintenance, never
+  under 0), on the card, null when Derive sent no margin figure; with the positions they add up to `valueUsd`.
+  A sold option's `lines`: `buyback_now`, `premium_received`, `expires` (ISO 8601); a bought one's: `paid`,
+  `expires`. No collateral line (puts share one account). `details` stays one release.
 - `closeOut` (top level, `done` only) is what closing the wallet out faces; `knownAccount: true` rides
   an error when this butler knows the wallet has an account. `not_used`: no account and nothing in transit.
 - Errors: `RATE_LIMITED`, `VENUE_DOWN`, `NO_CREDENTIAL`, `CREDENTIAL_INVALID`, `UNEXPECTED`.
@@ -107,8 +113,8 @@ moves nothing and still costs a fee.
 
 - The amount is at most this turn's `freeForNewPutsUsd` (the total across accounts; the
   script gathers it into one before paying out, `Gathers first` on the card), rounded
-  down to the cent. "All of it" is that figure. More is refused with what is free:
-  nothing is filed.
+  down to the cent. "All of it" is that figure. More is the owner's call: Derive decides, and
+  the answer then carries Derive's `margin` after it (`venue.md` § Margin); say its `text` first.
 - `--preview` first: it files nothing and gives `say_first`, said before any card.
 - Then the same command files two cards from the owner's own wallet: a Derive login and the
   withdrawal itself. Both within 15 minutes; it withdraws once, the moment both are signed, and
