@@ -6,6 +6,11 @@ later, without them in the chat: set off by a condition (a price, a move, any si
 a set time, or on a schedule, once or again and again. That is a duty whose own code
 trades, never a trade filed from chat now.
 
+For every duty here, `DERIVE_SCRIPTS` is what
+`echo "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts"` prints and `LANGUAGE` is this
+chat's (`en`, `ko`, `zh`). A duty's own new wallet is made on the owner's yes to its rules;
+no cards.
+
 When it is asked, check the condition (the price, the day). A price is the helper's
 `spot` (`derive.py minimum --underlying <ASSET>`), never a token search; unread, say so and
 ask whether it is already true, never assume it is not. Not met: a duty. Already met:

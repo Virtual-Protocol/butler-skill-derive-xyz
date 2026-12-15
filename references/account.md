@@ -83,6 +83,22 @@ hourly sync from `scripts/portfolio.py`, never by the model: no `bevo-platforms 
 a trade, deposit or withdrawal the row can lag; a row behind this turn's read is that
 delay, not a discrepancy: answer from the read.
 
+`scripts/portfolio.py --address <wallet>` (`--walletid` is accepted and ignored) exports
+`read(address)` and has no subcommands. Run by hand it prints one envelope, e.g.
+`{"ok":true,"status":"done","data":{"valueUsd":112.4,...},"notices":[],"awakeUntil":null,"closeOut":{...}}`.
+
+- `valueUsd`: Derive's own worth of every subaccount (collateral plus options at mark, a sold option
+  counted against it), never under 0. It leaves the wallet's USDC on Ethereum to the wallet's figures.
+- Positions: `size` is the contracts held, `entryPrice`/`markPrice` per contract, `pnlUsd` against
+  that entry, details the strike, expiry, kind and subaccount. Orders: limit price, unfilled `size`,
+  `reservedUsd` held back.
+- `closeOut` (top level, `done` only) is what closing the wallet out faces; `knownAccount: true` rides
+  an error when this butler knows the wallet has an account. `not_used`: no account and nothing in transit.
+- Errors: `RATE_LIMITED`, `VENUE_DOWN`, `NO_CREDENTIAL`, `CREDENTIAL_INVALID`, `UNEXPECTED`.
+- "My positions": run `account`, or read the stored Platforms row.
+- Notices: a heads-up a day before an option expires, and its outcome once settled; a duty's
+  `REPORTS_OWN_POSITIONS` or `REPORTS_POSITIONS` silences both.
+
 ## A withdrawal
 
 "Withdraw my free USDC" means out of Derive, to the owner's wallet. It is `derive.py
