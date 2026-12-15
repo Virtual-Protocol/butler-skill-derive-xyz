@@ -341,6 +341,13 @@ class Teardown(unittest.TestCase):
         self.assertNotIn("--amount", argv)
         self.assertEqual(out["pending"][0]["key"], "cash")
 
+    def test_the_answer_says_empty_and_what_it_sent(self):
+        out, _ = self.run_withdraw([view(12.34), view(12.34)])
+        self.assertEqual((out["empty"], out["withdrawalSent"]), (True, out["pending"][0]["valueUsd"]))
+        self.assertNotIn("_sent", out)
+        out, _ = self.run_withdraw([None])
+        self.assertEqual((out["empty"], out["withdrawalSent"]), (True, 0))
+
     def test_resting_orders_are_cancelled_before_the_withdrawal(self):
         order = {"orderId": "o-1", "accountId": 7, "side": "buy", "size": 1, "filledSize": 0,
                  "instrument": "ETH-20261225-3000-P", "limitPricePerUnitUsd": 2}
@@ -1111,6 +1118,54 @@ class Moves(unittest.TestCase):
         with mock.patch.object(transit.rail, "http_json", lambda *a, **k: body):
             got = transit._applied_actions(0, self.NOW + 20, lambda: self.NOW)
         self.assertEqual(got, {9: {"status": "applied", "at": 1796976134.428}})
+
+    def own_send(self, usd=24.8, tx=DEPOSIT_TX, ago=60):
+        send = {"key": "ot:x:deposit", "usd": usd, "chainId": 1, "address": self.DEPOSIT_TO,
+                "wallet": {"balance": 30.0, "at": self.NOW - ago - 5}}
+        if tx:
+            send["txHash"] = tx
+        transit.note_deposit(WALLET, lambda: self.NOW - ago, send=send)
+
+    def derive_lists(self, usd=24.8, tx=DEPOSIT_TX):
+        self.pending = [{"action_id": None, "asset": transit.DEPOSIT_USDC, "amount": str(int(usd * 1e6)),
+                         "status": "detected", "below_min_deposit": False, "timestamp": (self.NOW - 30) * 1000,
+                         "tx_hash": tx}]
+
+    def test_its_own_send_is_an_in_move_from_the_send_with_the_wallet_read_before_it(self):
+        self.own_send()
+        out = self.close_out()
+        baseline = {"chainId": 1, "token": transit.USDC, "balance": 30.0, "at": "2027-01-15T07:58:55+00:00"}
+        self.assertEqual(out["moves"], [{"id": "dep:" + self.DEPOSIT_TX, "dir": "in", "usd": 24.8,
+                                         "startedAt": "2027-01-15T07:59:00+00:00", "txHash": self.DEPOSIT_TX,
+                                         "wallet": baseline}])
+        self.assertEqual(out["inTransitUsd"], 24.8)
+        # Derive lists it: its row stands for the send, one move under the same id, never two.
+        self.derive_lists()
+        out = self.close_out()
+        self.assertEqual([(m["id"], m["usd"], m["wallet"]) for m in out["moves"]],
+                         [("dep:" + self.DEPOSIT_TX, 24.8, baseline)])
+        self.assertEqual(out["inTransitUsd"], 24.8)
+
+    def test_its_own_send_without_a_hash_is_matched_by_amount_and_time(self):
+        self.own_send(tx=None)
+        self.assertEqual(self.close_out()["inTransitUsd"], 24.8)
+        self.derive_lists(usd=24.8)
+        out = self.close_out()
+        self.assertEqual((len(out["moves"]), out["inTransitUsd"]), (1, 24.8))
+
+    def test_its_own_send_derive_never_lists_is_dropped_after_30_minutes(self):
+        self.own_send()
+        self.clock = self.NOW - 60 + transit.OWN_SEND_LIST_SEC
+        self.assertEqual(len(self.close_out()["moves"]), 1)
+        self.clock += 1
+        self.assertEqual(self.close_out()["moves"], [])
+
+    def test_a_credited_deposit_is_no_longer_listed_as_landing(self):
+        self.deposit(24.8)
+        with self.patched():
+            self.assertTrue(derive.deposit_listed(WALLET))
+            self.credit()
+            self.assertFalse(derive.deposit_listed(WALLET))
 
     def test_a_deposit_no_trade_explains_carries_no_trade_id(self):
         self.deposit(5.0)

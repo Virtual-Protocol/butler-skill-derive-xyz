@@ -488,18 +488,15 @@ def liquidated_instruments(auction):
 
 def derive_liquidations(wallet, since_sec):
     """Derive's own record of liquidations of the wallet's subaccounts from `since_sec` to now
-    (private/get_liquidation_history, under the trading key): {subaccountId, instruments (None when the
-    auction names none), at}. Unread raises Unreadable: a close-out is never assumed either way."""
-    cred = derive_read_cred(wallet)
-    if cred is NEEDS_SETUP:
-        raise Unreadable("this butler has no trading key for the wallet, so Derive's liquidations are unread")
-    headers = rail.login_headers(cred)
+    (public/get_liquidation_history; Derive serves no private one): {subaccountId, instruments (None when
+    the auction names none), at}. Unread raises Unreadable: a close-out is never assumed either way."""
     now_ms, since_ms = int(time.time() * 1000), int(max(since_sec, 0) * 1000)
     out = []
     try:
-        for sid in derive_subaccount_ids(wallet, headers):
-            body = derive.rpc("private/get_liquidation_history",
-                              {"subaccount_id": sid, "start_timestamp": since_ms, "end_timestamp": now_ms}, headers)
+        for sid in derive.derive_accounts(wallet):
+            body = derive.rpc("public/get_liquidation_history",
+                              {"subaccount_id": int(sid), "start_timestamp": since_ms, "end_timestamp": now_ms,
+                               "page_size": 1000})
             rows = body if isinstance(body, list) else (body or {}).get("auctions") or []
             for auction in rows:
                 if not isinstance(auction, dict):
@@ -636,7 +633,7 @@ def main(argv=None):
                 raise Refused("--wallet takes a 0x address")
             wallet = rail.checksummed(args.wallet)
         else:
-            wallet = rail.wallet_of_owner()
+            wallet = rail.duty_wallet() or rail.wallet_of_owner()
         if args.liquidations_since is not None:
             found = derive_liquidations(wallet, args.liquidations_since)
             print(json.dumps({"venue": "derive", "liquidations": found}))

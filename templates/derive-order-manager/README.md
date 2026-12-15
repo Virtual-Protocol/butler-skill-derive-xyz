@@ -4,9 +4,9 @@ Works one Derive options order for a better price than filling it at once (the b
 selling, the ask buying): it asks the makers, rests at Derive's mark, and gives ground
 toward the book slowly, never past the worst price the owner agreed to. It trades
 hands-free from **the duty's own butler wallet**: one funding card, and none after it.
-Each command is the derive-xyz skill's `derive.py` with `--wallet <its wallet>
---auto-execute`: its approval card is that wallet's own and is signed at once, so the
-second run, the one that trades, follows within seconds.
+Each command is the derive-xyz skill's `derive.py`, which finds that wallet itself: its
+approval card is that wallet's own and is signed at once, so the second run, the one that
+trades, follows within seconds.
 
 ## How it is filed
 
@@ -53,5 +53,6 @@ sends when, and what to know: the derive-xyz skill's `references/order-manager.m
 | `SIZE_STEP`, `MIN_SIZE`, `TICK_SIZE`, `MAKER_FEE_RATE` | | Derive's, from the quote |
 | `FILL_NOW_PRICE` | default `WORST_PRICE` | the book's price at filing, for the receipt |
 | `STOP` | `true` | cancel what rests, send the receipt, finish |
+| `DERIVE_PY` | path | the skill's `derive.py`; unset, `DERIVE_SCRIPTS/derive.py` |
 | `DERIVE_SCRIPTS` | path | the skill's scripts folder |
 | `LANGUAGE` | `en`, `ko` or `zh` | the language every note is written in, for good: the chat's when it is filed; unset, the owner's app language |

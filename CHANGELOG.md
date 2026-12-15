@@ -1,5 +1,76 @@
 # Changelog
 
+## 0.3.1
+
+Copy trading, behind the platform's switch: nothing here runs until the platform turns copying on.
+
+- **Copy trading** (`metadata.butler.copy`, `references/duty.md` § Copy trading): another owner's copy
+  duty can follow a duty that trades options here. Minimum $11, Derive's own minimum deposit.
+  - `copy-setup` funds the copy and sets up its trading key, resumable under its key; `--usd N` moves at
+    most $N in all. It is ready once $10 shows on Derive and nothing more can be deposited.
+  - `copy` sizes one copied action on the copy's whole cash and places it once, labelled with the
+    action's key and signed by the trading key alone. Opens are held to 5% off the leader and to the
+    teardown's fair-close edge (10% off the mark, or $1 for the whole order if that is more), closes to
+    that edge.
+  - `copy-watch` reads, for the platform's verifier, what a wallet holds and did: equity, positions,
+    deposits and withdrawals (`withdrawnUsd` net of Derive's fee), and each fill with its mark, fee and
+    price verdict. `copy-grant` makes the read-only key it reads with. That key never sees Butler's
+    vault, which the verifier has none of; `scripts/verifier_key.py` signs with it there and nowhere else.
+  - A filled trade in a leader's duty rings the doorbell, and the duty is said ready once it can trade.
+- **One exit for a copy's Stop.** `venue.py withdraw` takes `--idempotency-key`: the same steps and
+  fair-close rule, each close labelled with the key, nothing sent twice under it, and the answer adds
+  `ok`, `empty`, `withdrawalSent` and `holdUntil`. A copy's free cash does not wait behind an option that
+  cannot be closed now; while a close is only unfinished it does, so the usual exit pays one fee. A
+  deposit Derive still lists, or one setup sent, is never read as empty. `copy-exit` runs the same code.
+  Without the option a teardown is unchanged.
+- **A duty's own wallet deposits in two hands-free steps:** a bridge of its USDC to itself on Ethereum,
+  then, run again under the same key once it has landed, a send to Derive's deposit address. A trade
+  with a recipient files a card for the owner, which a duty cannot wait on. `derive.py home` sends the
+  money back. In chat a deposit is one card, as before.
+- **A duty's code names no wallet.** derive.py finds the one bound to the duty (or filed under its
+  `WALLET_LABEL`); a duty with none may only read.
+- **Requests go through `HTTPS_PROXY` / `HTTP_PROXY`** when set.
+- **A copied order nobody took goes again.** An open every 10 s for up to a minute, never past its expiry,
+  at the same price limit. A close four times, its limit widening from 10% off Derive's mark to 25%, and to
+  40% when the platform sends it again later (`retry` on the action). One that may have traded is never
+  sent twice. A skipped answer adds `detail`, what Derive or the skill said.
+- **A copy's setup follows its deposit in one run**, from the bridge until Derive shows the cash, for up to
+  240 s. A duty's own deposit goes on through its bridge the same way, for up to 90 s.
+- **A duty low on cash can close what it holds.** The free cash its next trade needs was asked of a close too.
+- An early buy-back is reported like any other fill, so copies of the duty follow it at once.
+- **A duty's own deposit counts as on its way from the send.** Its last leg is a plain send from its
+  wallet on Ethereum, not an `acp trade`, so `moves` lists it as an `in` move from the send with
+  `wallet` (its USDC on Ethereum read before the send) until Derive lists the deposit, or for at most
+  30 minutes. A copy's setup deposits the same way.
+- **A credited deposit no longer holds a copy's Stop.** Derive's credited deposit stays listed,
+  delivered, for 30 minutes (0.3.0); the Stop and setup now wait only for one still on its way.
+- **The teardown's answer says `empty` and `withdrawalSent`** without a key too (this run's send), as
+  the venue contract asks.
+- **Part-collateral duties are copied at their share.** A leader's sold put posted on part collateral
+  was reported as spending its full strike x size, more than its cash, so the server dropped the
+  signal. Now the open carries `instrument.collateralPct`, the share its subaccount posts after it
+  (its USDC over its sold puts' full cover, from Derive's own figures), `spendUsd` is that share of
+  the put's strike x size, and `venueCashBeforeUsd` all the USDC there. The copy sells the size whose
+  own reading comes to the action's fraction (the server holds its fill to that), capped so it is
+  never posted thinner than the leader; a copy that holds less than the leader did sells at full
+  cover. Derive's margin refusal is skipped `margin`.
+- **A position Derive liquidated is a forced close.** A liquidation shows in no trade history: the
+  position just changes. When positions moved unexplained, or an option was transferred, `copy-watch`
+  reads `public/get_liquidation_history` and reports each bid's change to a position as a close with
+  `forced: true` and `route: "liquidation"`. With nothing to explain the move, nothing is made up.
+- **A duty's close-out check reads Derive's record again.** `account --liquidations-since` called
+  `private/get_liquidation_history`, which Derive does not serve (HTTP 404, checked live 2026-12-15),
+  so a part-collateral duty never read the record: every put that went before expiry read as
+  "record unread", with no new put after. It now reads `public/get_liquidation_history` (no key).
+- **`copy-watch`'s account adds up at any share of collateral.** A sold put is worth 0 and its
+  buy-back comes out of the free USDC, as the close-out view counts it; a part-collateral account
+  read high by the unposted cover before.
+- **A duty built here is accepted as built.** Its program called the SDK's `ready` and `copy_report`
+  through `getattr(bevo, ...)`, which the Butler's duty lint refuses, so the Butler patched the
+  installed skill to file the duty, and the Platforms sync then stopped reading Derive (the skill no
+  longer matched its release). Both are now called by name; an older SDK without them logs and
+  carries on as before.
+
 ## 0.3.0
 
 - **The Platforms portfolio carries display lines.** `data.summary` is `cash`, `maintenance_margin`, `margin_used` (percentage points) and `available` (cash less maintenance margin, never below 0), all shown on the card and null when Derive sent no margin figure; with the positions they add up to `valueUsd`. Each position has `lines`: a sold option `buyback_now`, `premium_received`, `expires` (ISO 8601); a bought one `paid`, `expires`. No collateral line. `details` stays for one release.
