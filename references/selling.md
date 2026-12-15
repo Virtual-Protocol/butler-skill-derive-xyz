@@ -94,7 +94,8 @@ Four beats, in this order. The bad case comes first, with a dollar figure from
 
 Then the ownership question, **on its own**, in the asset's terms, after the offer
 and before any card: "Happy to own 0.13 ETH at $2,200 on 30 October?" A yes to the
-yield is not a yes to this; never fold it into "shall I go ahead?".
+yield is not a yes to this; never fold it into "shall I go ahead?". It ends the reply:
+no "What you can do" list after it, and no other strike, expiry, asset or venue.
 
 ## A no to owning it
 

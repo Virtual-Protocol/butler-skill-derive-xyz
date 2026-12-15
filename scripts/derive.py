@@ -1575,6 +1575,61 @@ def withdraw_all_amount(account, main):
     return whole + decimal.Decimal("%.2f" % others), round(main["free_usd"] + others, 2)
 
 
+WITHDRAW_ARRIVES = "5-10 minutes"
+
+
+def _withdrawal_states(wallet):
+    import glob
+    for path in glob.glob(os.path.join(rail.STATE_DIR, "approval-*.json")):
+        try:
+            with open(path) as fh:
+                state = json.load(fh)
+            p = state.get("payload") or {}
+            if ":withdraw:" in str(p.get("tag") or "") and str(p.get("wallet") or wallet).lower() == wallet.lower():
+                yield state
+        except (OSError, ValueError, AttributeError):
+            continue
+
+
+def other_withdrawal(wallet, key, another, now=None):
+    """Refused while another withdrawal of this wallet waits for its cards, or (unless `another`) is still
+    on its way: Derive accepted it and neither Derive's withdrawal history says it settled nor its USDC
+    has landed on Ethereum (transit's ledger). Derive's balance can show it late, so the balance is never
+    the test: the same money is never withdrawn twice by accident."""
+    now = time.time() if now is None else now
+    for state in _withdrawal_states(wallet):
+        if state.get("key") == key:
+            continue
+        if state.get("status") == "filed" and now < state.get("expires_sec", 0) + rail.APPROVAL_TTL_SEC:
+            raise Refused("a withdrawal of %s already waits for its cards (--idempotency-key %s): run that same "
+                          "command again to finish it or see how it ended; nothing new was filed"
+                          % (money(float(state["payload"].get("amount") or 0)), state["key"]))
+    if another:
+        return
+    on_way = transit.withdrawals_in_transit(wallet)
+    if not on_way["items"] and on_way["usd"] > 0:
+        raise Refused("%s already left Derive and could not be checked (%s). Nothing new was filed: a second "
+                      "withdrawal only on the owner's own ask after hearing this, with --another"
+                      % (money(on_way["usd"]), on_way["unreadable"]))
+    pending = [i for i in on_way["items"] if not i.get("deliveredAt")]
+    if pending:
+        said = "; ".join("%s at %s UTC%s" % (money(i["amountUsd"]), time.strftime("%H:%M", time.gmtime(i["at"])),
+                                             " (Derive operation %s)" % i["operationId"] if i.get("operationId") else "")
+                         for i in pending)
+        raise Refused("a withdrawal already left Derive and has not landed on Ethereum yet: %s. Derive's balance can "
+                      "show it a few minutes late. Nothing new was filed: a second withdrawal only on the owner's own "
+                      "ask after hearing this, with --another" % said)
+
+
+def withdraw_say_first(amount_text, gather):
+    line = ("Derive sends %s USDC to your own wallet on Ethereum; it usually lands in %s, and Derive keeps a fee of "
+            "about $1 (at most $1.00) out of it. Two cards from your wallet follow: a Derive login, then the "
+            "withdrawal itself." % (amount_text, WITHDRAW_ARRIVES))
+    if gather > 0:
+        line += " It first gathers %s from your other Derive accounts." % money(gather)
+    return line
+
+
 def withdraw(args):
     key = args.idempotency_key
     everything = bool(getattr(args, "all", False))
@@ -1612,6 +1667,26 @@ def withdraw(args):
         amount_text = format(amount.normalize(), "f")
         target = {"manager_id": main["manager_id"], "name": universe_name(main), "min_usdc": 0}
         gather, _, _ = plan_funding(account, target, need)
+        if not rail.AUTO_EXECUTE:
+            other_withdrawal(wallet, key, bool(getattr(args, "another", False)))
+            said = rail.approval_path(key)[:-5] + ".preview"
+            if getattr(args, "preview", False):
+                os.makedirs(rail.STATE_DIR, mode=0o700, exist_ok=True)
+                with open(said, "w") as fh:
+                    json.dump({"amount": amount_text, "all": everything, "at": time.time()}, fh)
+                return {"venue": "derive", "preview": True, "filed": False, "amount_usdc": amount_text,
+                        "to": wallet, "network": "Ethereum", "arrives": "usually " + WITHDRAW_ARRIVES, "max_fee_usd": 1.0,
+                        "say_first": withdraw_say_first(amount_text, gather),
+                        "next": "say say_first to the owner, then run the same command without --preview"}
+            try:
+                with open(said) as fh:
+                    seen = json.load(fh)
+            except (OSError, ValueError):
+                seen = None
+            if not seen or time.time() - seen.get("at", 0) > 30 * 60 or bool(seen.get("all")) != everything \
+                    or (not everything and seen.get("amount") != amount_text):
+                raise Refused("the owner hears where and when it lands, and the fee, before any card: run this "
+                              "command with --preview first and say its say_first; nothing was filed")
         margin = None
         if main["positions"] and under_cover(main["usdc"] + gather - float(amount), main["positions"],
                                              main["reserved_for_orders_usd"], main["assets"]):
@@ -1637,7 +1712,7 @@ def withdraw(args):
                               "--reading", json.dumps(reading, ensure_ascii=False), "--idempotency-key", tag + ":action"],
                              "acp wallet sign-typed-data")
         state = {"key": key, "status": "filed", "expires_sec": int(time.time()) + 15 * 60,
-                 "payload": {"amount": amount_text, "all": everything, "need": need,
+                 "payload": {"amount": amount_text, "all": everything, "need": need, "wallet": wallet,
                              "subaccount_id": main["subaccount_id"], "target": target,
                              "typed": typed, "stamp": stamp, "tag": tag, "gather": gather,
                              **({"margin": margin} if margin else {})}}
@@ -1659,8 +1734,9 @@ def withdraw(args):
         return {"venue": "derive", "ready": False, "waiting_for": "signature",
                 "sign_keys": [p["tag"] + ":login", p["tag"] + ":action"],
                 "card_line": "Two cards from your wallet withdraw %s USDC from Derive to your wallet on Ethereum: a "
-                             "Derive login and the withdrawal itself (Derive takes a fee of up to $1.00). Approve "
-                             "both within 15 minutes, then run the same command again." % p["amount"],
+                             "Derive login and the withdrawal itself (Derive takes a fee of up to $1.00). It usually lands in %s. "
+                             "Approve both within 15 minutes, then run the same command again."
+                             % (p["amount"], WITHDRAW_ARRIVES),
                 **({"margin": p["margin"]} if p.get("margin") else {})}
     login, action = results[0][1], results[1][1]
     if (rail.recover_address(rail.eip191_digest(p["stamp"]), login.get("signature")) or "").lower() != wallet.lower() \
@@ -1698,7 +1774,7 @@ def withdraw(args):
         raise Anomaly("Derive may have taken the withdrawal (%s); it was not sent again. Check the account." % exc)
     noted = transit.attach(wallet, record_id, transit.operation_id_of(res))
     out = {"venue": "derive", "withdrawn_usdc": p["amount"], "subaccount_id": p["subaccount_id"], "to": wallet,
-           "gathered_first_usd": p["gather"], "max_fee_usd": 1.0, "arrives": "about 20 minutes, on Ethereum",
+           "gathered_first_usd": p["gather"], "max_fee_usd": 1.0, "arrives": "usually " + WITHDRAW_ARRIVES + ", on Ethereum",
            "derive": res}
     if p.get("margin"):
         out["margin"] = p["margin"]
@@ -1784,6 +1860,10 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["watch-balance"]:
         return watch_balance(argv)
+    try:
+        rail.resume_watches()
+    except Exception:  # noqa: BLE001 - restarting another card's run never stops this command
+        pass
     if argv and argv[0] in READS:
         return read_command(argv[0], argv[1:])
     parser = argparse.ArgumentParser(prog="derive.py", description=__doc__.split("\n")[0],
@@ -1835,6 +1915,12 @@ def main(argv=None):
     how.add_argument("--amount", type=str, help="USDC to withdraw, to at most 6 decimals")
     how.add_argument("--all", action="store_true", help="every free USDC, to the last unit")
     p.add_argument("--idempotency-key", required=True)
+    p.add_argument("--preview", action="store_true",
+                   help="file nothing: what to say first (where and when it lands, the fee); then the same "
+                        "command without it files the cards")
+    p.add_argument("--another", action="store_true",
+                   help="a second withdrawal while an earlier one is still on its way, only on the "
+                        "owner's own ask after hearing it is")
     args = parser.parse_args(argv)
     rail.AUTO_EXECUTE = args.auto_execute
     rail.IN_DUTY = args.auto_execute

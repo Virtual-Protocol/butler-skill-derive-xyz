@@ -353,6 +353,9 @@ class World:
     def d_private_withdraw(self, p):
         return {"status": "requested"}
 
+    def d_private_get_withdrawal_history(self, p):
+        return {"events": getattr(self, "history", [])}
+
     def d_private_send_rfq(self, p):
         return {"rfq_id": "r-1"}
 
@@ -393,7 +396,9 @@ class Harness(unittest.TestCase):
         self.vault.put(OWNER, {"wallet": OWNER, "session_key": TRADE_SIGNER, "key": hex(TRADE_KEY),
                                "expiry_sec": 4102444800})
 
-    def run_cli(self, world, *argv):
+    def run_cli(self, world, *argv, preview=True):
+        if preview and argv[:1] == ("withdraw",) and "--preview" not in argv and "--auto-execute" not in argv:
+            self.run_cli(world, *argv, "--preview", preview=False)
         derive._PUBLIC.clear()
         out, err = io.StringIO(), io.StringIO()
         fake = types.SimpleNamespace(run=world.run, TimeoutExpired=subprocess.TimeoutExpired)
@@ -965,13 +970,15 @@ class Withdraw(Harness):
         [rec] = derive.transit._read()["records"][OWNER.lower()]
         self.assertIn("wallet", rec)
 
-    def test_a_withdrawal_signed_by_another_wallet_is_refused_and_one_over_the_cover_only_warns(self):
+    def test_a_withdrawal_over_the_cover_only_warns(self):
         held = {"instrument_name": PUT, "amount": "-0.1", "average_price": "20"}
         world = MarginWorld(subs=[sub(7, 1, 310, positions=[held])])
         code, out, err = self.run_cli(world, "withdraw", "--amount", "25", "--idempotency-key", "k:w2")
         self.assertEqual(code, 0, err)
         self.assertEqual(out["margin"]["usdc"], 285.0)
         self.assertIn("against $285.00 of USDC", out["margin"]["text"])
+
+    def test_a_withdrawal_signed_by_another_wallet_is_refused(self):
         world = World(subs=[sub(7, 1, 10)])
         args = ["withdraw", "--amount", "5", "--idempotency-key", "k:w3"]
         self.run_cli(world, *args)

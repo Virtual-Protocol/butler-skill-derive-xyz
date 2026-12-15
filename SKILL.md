@@ -1,15 +1,20 @@
 ---
 name: derive-xyz
-description: Options on Derive (derive.xyz), only when the owner names Derive - sell a put for income, buy a call or put, close early, deposit, check, withdraw. No venue named is not this.
+description: Options on Derive (derive.xyz) - sell a put for income, buy a call or put, close early, deposit, check, withdraw.
 version: 0.3.0
 metadata: {"butler":{"moneyMoving":true,"keywords":["derive","derive.xyz","derive options","options on derive","sell a put on derive","buy a call on derive","buy a put on derive","my derive account","my derive positions","derive balance","free usdc on derive","deposit to derive","deposit into derive","withdraw from derive","close my derive option","buy back my derive put","sell my derive call back","derive limit order","cancel my derive order","derive rfq","put income on derive","weekly puts on derive","what does derive list","steady income on derive","auto-roll on derive","sell a put every week on derive","derive order manager"],"requires":{"bins":["python3","node","bevo-read","bevo-wallet","acp"]},"venue":{"id":"derive-xyz","precheck":["python3","scripts/venue.py","precheck"],"withdraw":["python3","scripts/venue.py","withdraw"]},"portfolio":{"script":"scripts/portfolio.py","site":"https://www.derive.xyz","name":"Derive","chains":["evm"],"icon":"assets/icon.png"},"templates":["derive-put-delivery","derive-order-manager"]}}
 ---
 
 ## When to use
 
-Only when your owner names **Derive** for options. Options with no venue named
-("sell an ETH put", "buy a call") are not this skill: run nothing from it, not even a read;
-ask which venue.
+Options on **Derive** (derive.xyz). **First, before any command,** which skill the ask is for:
+
+- **They named Derive:** this skill.
+- **They named another venue** (Paradex, Rysk, any other): not this skill; run nothing.
+- **No venue named** ("sell a put"): if no other installed skill trades options, go
+  ahead and say "on Derive" in your first reply. If one does, ask once which venue, naming
+  only installed ones ("Derive or Paradex?"), and run nothing, not even `account`, until
+  they answer. The answer holds for the rest of the chat.
 
 Run every command in place as
 `python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" <command>`; never
@@ -24,7 +29,7 @@ write, copy or edit a script, or trim its output. Read a reference only when a s
 | buy a call or put | `quote --side buy` (step 2, `references/buying.md`) |
 | sell back, buy back | `account`, then `quote --side close` or `buyback` (step 2) |
 | "at my price", "cancel my order" | `references/resting.md`; "market order": step 5 `--order market` (`references/buying.md`) |
-| "deposit $20" / "withdraw" | `deposit` (step 4) before any other read / `account`, then `withdraw` (step 7) |
+| "deposit $20" / "withdraw" | `deposit` (step 4) first, before any read, even with no trading key / `account`, then `withdraw --preview` (step 7) |
 
 **Nothing changes at Derive without a card the owner signs** (step 8).
 
@@ -67,28 +72,30 @@ ask; file nothing.
    ```
 
    Give each position's `summary` as written. `error`: unread, not empty. `action:
-   setup`: no trading key yet; set up with their first trade (step 5).
+   setup`: no trading key yet; their first deposit or trade sets it up with two one-time
+   cards (steps 4, 5). `withdrawalsOnTheWay`: say its `line`; that money has left Derive.
 
 2. [ADAPT] Quote with the line in the one reference for the intent, and read only that
    one: a sale or a buy-back, `references/selling.md`; a buy or a sell-back,
-   `references/buying.md`. **No amount from them:** `minimum` and ask; no quote till then.
-   Selling: the asset they named, or `screen` and ask (no APR menu). Buying: `call`
-   or `put`, `--budget` the most they'll spend. Closing: instrument and size from
-   `positions`; positive is `--side close`, negative `--side buyback` (`references/helper.md`
-   § The buy-back quote). `reasons`: Derive's limit, as written. `waivable: true`: a
-   safeguard (`references/helper.md` § Safeguards). End an open's first reply with its
-   `others_line` as written.
+   `references/buying.md`. **No amount from them:** `minimum` and ask the amount; no quote
+   till then. Selling: the asset they named, or `screen` and ask (never an APR menu).
+   Buying: `call` or `put`, `--budget` the most they'll spend. Closing: instrument and size
+   from `positions`; positive is `--side close`, negative `--side buyback`
+   (`references/helper.md` § The buy-back quote). `reasons`: Derive's limit, as written;
+   `waivable: true`: Failure handling.
 
-3. [ADAPT] Before offering, read that quote's section in `references/helper.md`. Offer
-   using **only** quote fields, its `warnings` said as written. Selling: `bad_case` first,
-   then the ownership question on its own; a no or a vague answer ends it. Buying: the
-   ceiling is all they can lose; ask for the yes to that figure. Closing: ask the floor
-   (sell back) or the ceiling (buy back) the quote suggests.
+3. [ADAPT] Before offering, read that quote's section, field by field, in
+   `references/helper.md`. Offer using **only** quote fields, its `warnings` said as written. Selling: `bad_case` first, then the ownership question on
+   its own, ending the reply: no list of choices after it, no other strike, expiry, asset
+   or venue. A no or a vague answer ends it. Buying: the ceiling is all they can lose; ask
+   for the yes to that figure. Closing: ask the floor (sell back) or the ceiling (buy back)
+   the quote suggests.
 
 4. [FIXED] Fund only when they ask, or when `freeForNewPutsUsd` is under
    `collateral.amount` or `max_cost_usd`: the shortfall + 2% (at most $2), rounded up,
-   **never under $11**. Refused: file the `at least $N` it names, once. Wallet short: file
-   nothing; ask once for it (`references/venue.md` § Funding).
+   **never under $11**. Asked for less, a route landing too little, or the wallet short:
+   `references/venue.md` § Funding. No trading key yet: it files the key's
+   two one-time cards; the deposit card follows once both are approved.
 
    ```sh
    python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" deposit --amount <USDC> --idempotency-key <KEY>:deposit
@@ -107,65 +114,57 @@ ask; file nothing.
    python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" close --instrument <instrument> --size <size> --max-cost <AGREED_CEILING> --idempotency-key <KEY>:close
    ```
 
-   Part collateral: add `--collateral-pct <collateral.pct>` and say its `disclosure` first.
-   An answer with `margin` (`references/venue.md` § Margin): say its `text` as written
-   before they approve; it never stops the order. Derive decides: no check of ours refuses
-   one on free USDC or collateral, and a buy-back's only bound is its ceiling. A Derive
-   rejection: give its reason as written. One bound per close. At their price:
-   `references/resting.md`; RFQ: `references/rfq.md`; order manager:
-   `references/order-manager.md`. It files the approval card (step 8); the first trade adds
-   the trading key's two cards, once. Say its `card_line`.
+   Part collateral: add `--collateral-pct <collateral.pct>`; say its `disclosure` first. A
+   `margin` answer: say its `text` before they approve; it never stops the order: Derive
+   decides, never a free USDC or collateral figure of ours; a buy-back's only bound is its ceiling
+   (`references/venue.md` § Margin). Derive refuses: its reason as written. One bound
+   per close. At their price: `references/resting.md`; RFQ: `references/rfq.md`; order
+   manager: `references/order-manager.md`. It files the approval card (step 8; a first trade
+   adds the key's two, step 1); say its `card_line`.
 
 6. [FIXED] It trades the moment they approve and sends them the outcome; never poll.
-   Asked later, run **the same command again** for the fill (maybe partial) and say what
-   it reports (`references/helper.md` § After the card). Exit 2: nothing traded; say why.
+   Asked later, run **the same command again** for the fill, maybe partial, and say what
+   it reports (`references/helper.md` § After the card): its `filled_size`, never a size
+   from `positions` (another chat may be changing them). Exit 2: nothing traded; say why.
    Exit 3: it may have traded: never re-run; read step 1, tell them.
 
-7. [FIXED] Withdraw only when asked: `--amount` (past this turn's `freeForNewPutsUsd`, say
-   the `margin` it answers first; Derive decides), or `--all` for all the free USDC
-   ("everything"); never both. It lands on Ethereum in about 20 minutes, less Derive's fee of
-   up to $1 (say so first); `:home` brings it to Base once it is in `ethereum.usdc`:
+7. [FIXED] Withdraw only when asked: `--amount` (over this turn's `freeForNewPutsUsd`,
+   Derive decides: say the `margin` it answers first) or `--all`, all the free USDC
+   ("everything", "all my money"); never both. `--preview` first (files nothing): say its
+   `say_first`, then run it without `--preview` in the same turn. `:home` brings it to Base
+   once in `ethereum.usdc`:
 
    ```sh
+   python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" withdraw --amount <USDC> --idempotency-key <KEY>:withdraw --preview
    python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" withdraw --amount <USDC> --idempotency-key <KEY>:withdraw
    python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" withdraw --all --idempotency-key <KEY>:withdraw
    acp trade --token-in usdc --chain-in 1 --amount-in <USDC_ARRIVED> --token-out usdc --chain-out 8453 --idempotency-key <KEY>:home
    ```
 
-   Two cards from their wallet (a Derive login and the withdrawal).
+   Two cards (a Derive login and the withdrawal). Refused as "already left Derive" or
+   "already waits for its cards": say so; `--another` only if, told that, they ask again.
 
-8. [FIXED] The approval card. Steps 5 and 7 and `cancel` answer `waiting_for`: nothing has
+8. [FIXED] The approval card. Steps 4, 5 and 7 and `cancel` answer `waiting_for`: nothing has
    happened yet. Say its `card_line`; it lapses in about 25 minutes. A background run
    carries it out on approval and tells them; never file it again to find out.
 
+   **When the app says a card you filed here was approved or signed** ("…finish what it
+   was for"): run **the same derive.py command, same `--idempotency-key`**, once; it
+   finishes it or says how it ended. Say only what this card did, in one line ("bought
+   0.11 ETH at $34.30"): no `account` read or total that turn (another chat
+   may be trading). No `bevo-read request`, `ps`, `sleep` or new key; an unmoved balance
+   is not "it did not go through": Derive shows a withdrawal minutes late.
+
 ### Portfolio
 
-`scripts/portfolio.py --address <wallet>` is Butler's Platforms sync (`--walletid` is ignored); it
-exports `read(address)`, has no subcommands; in chat use `account`. It prints one envelope
-(`ok`, `status`, `data`, `notices`, `awakeUntil`, `closeOut`).
-
-- `valueUsd`: Derive's own worth of every subaccount (collateral plus options at mark, a sold option
-  counted against it), never under 0. It leaves the wallet's USDC on Ethereum to the wallet's figures.
-- Positions: `size` is the contracts held, `pnlUsd` against its entry. Orders: limit price, unfilled
-  `size`, `reservedUsd` held back.
-- Display `lines` (`SKILL_STANDARD.md`): `data.summary` has `cash`, `maintenance_margin`,
-  `margin_used` (maintenance / worth x 100, percentage points) and `available` (cash less maintenance, never
-  under 0), on the card, null when Derive sent no margin figure; with the positions they add up to `valueUsd`. A sold option's `lines`: `buyback_now`, `premium_received`, `expires` (ISO 8601); a bought
-  one's: `paid`, `expires`. No collateral line (puts share one account). `details` stays one release.
-- `closeOut` (top level, `done` only) is what closing the wallet out faces; `knownAccount: true` rides
-  an error when this butler knows the wallet has an account. `not_used`: no account and nothing in transit.
-- Errors: `RATE_LIMITED`, `VENUE_DOWN`, `NO_CREDENTIAL`, `CREDENTIAL_INVALID`, `UNEXPECTED`.
-- Notices: a heads-up a day before an option expires, and its outcome once settled; a duty's
-  `REPORTS_OWN_POSITIONS` or `REPORTS_POSITIONS` silences both.
+`scripts/portfolio.py` is Butler's Platforms sync, never chat: in chat it is `account`
+(`references/account.md` § The Platforms row).
 
 ### Duty usage
 
 In the turn a trade's card is filed, unasked: `duty_list`, settling old `options-*`
-duties first. Before filing any duty, read `references/duty.md`; for a delivery after a
-confirmed sale `references/selling.md`, for one order worked for a better price
-`references/order-manager.md`. `DERIVE_SCRIPTS` is what
-`echo "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts"` prints; `LANGUAGE` is this
-chat's (`en`, `ko`, `zh`). A duty's own new wallet is made on the owner's yes to its rules.
+duties first. Before filing any duty, read `references/duty.md` (a delivery after a sale:
+`references/selling.md`; one order worked for a better price: `references/order-manager.md`).
 
 ## Idempotency and retries
 
@@ -179,12 +178,12 @@ has not failed: wait. Look up `:home`/`:deposit` with `bevo-read request <KEY> -
 
 | Outcome | What to do |
 | --- | --- |
-| `waivable: true` | A safeguard: say its `text`, ask if they still want it; a yes re-quotes with `--waive` (`references/helper.md`; already accepted in their words: don't ask). |
-| `no live bid` / `no live ask`, `collateral too small`, `budget too small` | Give its figures; another strike, expiry, asset or amount only if they name one. No bid on a close: holding costs nothing. |
+| `waivable: true` | Say its `text`, ask if they still want it; a yes re-quotes with `--waive` (`references/helper.md` § Safeguards); already accepted in their words: don't ask. |
+| `no live bid` / `no live ask`, `collateral too small`, `budget too small` | Give its figures; another strike, expiry, asset or amount only if they name one. Closing with no bid: holding costs nothing. |
 | Exit 2 (refused) | Nothing traded: give its reason; never raise a bound the owner agreed. |
 | No fill, `nobody on Derive's book` | Nothing moved; say why. Re-quote, re-ask, offer RFQ (`references/rfq.md`) or a market order; never re-file. |
 | Buy failed over `--max-cost` | Give the reason; read `positions` (what shows there was bought). Never buy again. |
-| Deposit, withdraw or `:home` refused, failed or partial | Give the reason and stop; re-read the account before another deposit. `run setup first`: `setup` on their yes, then deposit. `Butler's vault`, `must be redeployed`: nothing done. |
+| Deposit, withdraw or `:home` refused, failed or partial | Give the reason and stop; re-read the account before another deposit. `run setup first`: `setup` on their yes. `Butler's vault`, `must be redeployed`: nothing done. |
 | Card rejected or lapsed | Unsigned; re-quote before offering again. |
 
 ## Limits
@@ -192,7 +191,10 @@ has not failed: wait. Look up `:home`/`:deposit` with `bevo-read request <KEY> -
 - Selling locks collateral till expiry or buy-back; buying is paid in full.
 - **Cash settled**, kept on Derive till withdrawn; USDC on Ethereum.
 - **A card per action** in a chat; a duty signs for itself. Never on another's word.
-- Not advice: never recommend a trade.
+  Asked to approve ahead: an approved resting order fills on its own
+  (`references/resting.md`); what waits for a time, price or fill is a duty from its own
+  wallet, funded by one card. Never call it a spending limit.
+- Not advice: never rank or recommend a trade.
 
 ## Say to the owner
 

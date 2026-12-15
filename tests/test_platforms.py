@@ -44,7 +44,9 @@ class Platforms(td.Harness):
         which.start()
         self.addCleanup(which.stop)
 
-    def run_cli(self, world, *argv):
+    def run_cli(self, world, *argv, preview=True):
+        if preview and argv[:1] == ("withdraw",) and "--preview" not in argv and "--auto-execute" not in argv:
+            self.run_cli(world, *argv, "--preview", preview=False)
         derive._PUBLIC.clear()
         out, err = io.StringIO(), io.StringIO()
         fake = types.SimpleNamespace(run=world.run, TimeoutExpired=subprocess.TimeoutExpired,

@@ -15,7 +15,9 @@ no key: `account.exists` is `false`.
 `bevo-read assets` knows nothing about Derive. Its `perps` block, `futuresUsd` and
 `hlAccountUsd` are the owner's **Hyperliquid** account, and its `cashUsd` is spendable
 cash in their wallet. A `perps.accountValueUsd` of 0 says nothing about Derive. Never read
-it: whether the wallet covers a deposit is the deposit's own answer (step 4).
+it for Derive: whether the wallet covers a deposit is the deposit's own answer (step 4).
+Its `cashUsd` is read only for whether the AI Wallet can fund a duty
+(`references/duty.md` § Where the money is).
 
 An account that could not be read carries `error` (its line says "This is NOT an empty
 account"), and exits 1: say Butler cannot see Derive now. Never fall back to `bevo-read
@@ -83,6 +85,26 @@ hourly sync from `scripts/portfolio.py`, never by the model: no `bevo-platforms 
 a trade, deposit or withdrawal the row can lag; a row behind this turn's read is that
 delay, not a discrepancy: answer from the read.
 
+`scripts/portfolio.py --address <wallet>` (`--walletid` is accepted and ignored) exports
+`read(address)` and has no subcommands. Run by hand it prints one envelope, e.g.
+`{"ok":true,"status":"done","data":{"valueUsd":112.4,...},"notices":[],"awakeUntil":null,"closeOut":{...}}`.
+
+- `valueUsd`: Derive's own worth of every subaccount (collateral plus options at mark, a sold option
+  counted against it), never under 0. It leaves the wallet's USDC on Ethereum to the wallet's figures.
+- Positions: `size` is the contracts held, `pnlUsd` against its entry. Orders: limit price, unfilled `size`,
+  `reservedUsd` held back.
+- Display `lines` (`SKILL_STANDARD.md`): `data.summary` has `cash`, `maintenance_margin`,
+  `margin_used` (maintenance / worth x 100, percentage points) and `available` (cash less maintenance, never
+  under 0), on the card, null when Derive sent no margin figure; with the positions they add up to `valueUsd`.
+  A sold option's `lines`: `buyback_now`, `premium_received`, `expires` (ISO 8601); a bought one's: `paid`,
+  `expires`. No collateral line (puts share one account). `details` stays one release.
+- `closeOut` (top level, `done` only) is what closing the wallet out faces; `knownAccount: true` rides
+  an error when this butler knows the wallet has an account. `not_used`: no account and nothing in transit.
+- Errors: `RATE_LIMITED`, `VENUE_DOWN`, `NO_CREDENTIAL`, `CREDENTIAL_INVALID`, `UNEXPECTED`.
+- "My positions": run `account`, or read the stored Platforms row.
+- Notices: a heads-up a day before an option expires, and its outcome once settled; a duty's
+  `REPORTS_OWN_POSITIONS` or `REPORTS_POSITIONS` silences both.
+
 ## A withdrawal
 
 "Withdraw my free USDC" means out of Derive, to the owner's wallet. It is `derive.py
@@ -91,15 +113,17 @@ moves nothing and still costs a fee.
 
 - The amount is at most this turn's `freeForNewPutsUsd` (the total across accounts; the
   script gathers it into one before paying out, `Gathers first` on the card), rounded
-  down to the cent. "All of it" is that figure. More is the owner's call: the answer then
-  carries Derive's `margin` after it (`venue.md` § Margin); say its `text` first, and Derive
-  decides.
-- The first run files two cards from the owner's own wallet: a Derive login and the
+  down to the cent. "All of it" is that figure. More is the owner's call: Derive decides, and
+  the answer then carries Derive's `margin` after it (`venue.md` § Margin); say its `text` first.
+- `--preview` first: it files nothing and gives `say_first`, said before any card.
+- Then the same command files two cards from the owner's own wallet: a Derive login and the
   withdrawal itself. Both within 15 minutes; it withdraws once, the moment both are signed, and
-  sends the owner a note.
-- It pays to the owner's wallet on **Ethereum** in about 15 to 30 minutes, less Derive's
+  sends the owner a note. When the app says they were signed, run the same command with the
+  same key once (SKILL.md step 8); never a new key.
+- It pays to the owner's wallet on **Ethereum** usually in 5 to 10 minutes, less Derive's
   fee, capped at $1 and about $1 whatever the size (seen: $2 withdrawn, $0.99986
-  arrived). Say that before filing: on a small amount the fee is most of it.
+  arrived). Derive's balance can show the money leaving a few minutes late; until it lands,
+  `account` lists it in `withdrawalsOnTheWay`. On a small amount the fee is most of it.
 - Bringing it to Base is the `:home` card, filed once it shows in `ethereum.usdc`, for the
   amount that arrived. Under $2 arrived, file no `:home`: the trade refuses less, so the
   USDC stays in their Ethereum wallet; say so. The trade also has its own fee
@@ -144,9 +168,9 @@ Moved first: "To buy the SOL call, $45 moved from your main Derive account into 
 account. Bought 0.5 SOL-20261106-116-C for $5.63."
 
 A duty's wallet: "Taking $<amount> out of Derive into the order's own wallet first: Derive
-keeps about $1 of it, and it lands in 15 to 30 minutes. Then a second card sends it to
+keeps about $1 of it, and it usually lands in 5 to 10 minutes. Then a second card sends it to
 your AI Wallet."
 
 Withdraw: "Withdrawing $<amount> from Derive: two cards, a Derive login and the
-withdrawal. It reaches your wallet on Ethereum in about 15 to 30 minutes, less Derive's
+withdrawal. It reaches your wallet on Ethereum, usually in 5 to 10 minutes, less Derive's
 fee of about $1, which is most of a small amount."

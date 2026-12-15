@@ -29,7 +29,7 @@ bridge's cost below; a spread or a depth moves by the hour.
   account its own deposit address there (`public/register_deposit_address`), and a
   keeper sweeps what lands in it.
 - A withdrawal pays to the owner's wallet on Ethereum once Derive's batch is proven,
-  about 15 to 30 minutes, less Derive's fee: capped at $1 and about $1 whatever the size
+  usually 5 to 10 minutes, less Derive's fee: capped at $1 and about $1 whatever the size
   (live 2026-11-24: $2 withdrawn, $0.99986 arrived). Bringing it to
   Base (the `:home` leg) is an ordinary `acp trade`, whose quote gives its own minimum
   and fee. Whether a small amount routes is the quote's call, never yours: quote it,
@@ -52,6 +52,10 @@ deposit as step 4 says; then:
      Its outcome is a trade's: `bevo-read request <KEY>:deposit --route trade`.
    - Exit 2: give the reason as written; nothing was filed. Exit 1: a read failed;
      say so, nothing was filed.
+   - Asked for less than $11: run it anyway; it refuses with Derive's $11 minimum (Derive
+     keeps a deposit under $10): say so, ask whether to deposit $11, file nothing till yes.
+     Refused for a route that lands too little: file the `at least $N` it names, once.
+     Wallet short: file nothing; ask once (below).
 2. **Re-read `account`** until free USDC covers the trade, then step 5. A
    deposit still crediting has not failed: wait, never deposit again to find out.
 

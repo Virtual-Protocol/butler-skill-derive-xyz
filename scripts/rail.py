@@ -152,17 +152,31 @@ def http_json(url, body=None, headers=None, not_found=None, timeout=20):
         raise Unreadable("could not reach %s: %s" % (host, exc))
 
 
-def derive_prime(wallet):
-    """(PRIME subaccount id or None when Derive has none yet, None, the account view): deposits go to
-    the original PRIME, one per wallet. Naming it reads the account, which takes the trading key."""
+DEPOSIT_SETUP_LINE = ("Derive already holds an account for this wallet, and only the trading key can read which "
+                      "of its accounts a deposit goes to. So two one-time cards come first: a Derive login and the "
+                      "trading key, which can never withdraw. Once both are approved, the deposit card follows by "
+                      "itself. Approve both within 15 minutes.")
+
+
+def derive_prime(wallet, mode="file"):
+    """(PRIME subaccount id or None when Derive has none yet, the key cards still waiting or None, the
+    account view): deposits go to the original PRIME, one per wallet. Naming it reads the account,
+    which takes the trading key: a deposit being filed sets the key up first, as a first trade does."""
     here = os.path.dirname(os.path.abspath(__file__))
     if here not in sys.path:
         sys.path.insert(0, here)
     import account
     body = account.read_derive(wallet)
     if body.get("action") == "setup":
-        raise Refused("Derive holds an account for this wallet, and finding where a deposit goes reads it with "
-                      "the trading key: run `setup` first, on the owner's yes; nothing was filed")
+        if mode != "file":
+            raise Refused("Derive holds an account for this wallet, and finding where a deposit goes reads it "
+                          "with the trading key: run `setup` first, on the owner's yes; nothing was filed")
+        cred = derive_session_key(wallet)
+        if cred.get("waiting_for"):
+            return None, {**cred, "card_line": DEPOSIT_SETUP_LINE}, None
+        body = account.read_derive(wallet)
+        if body.get("action") == "setup":
+            raise Unreadable("the trading key is set up but Derive does not accept it yet; nothing was filed")
     return body["account"].get("subaccountId"), None, body["account"]
 
 
@@ -223,7 +237,7 @@ def derive_address(wallet, sub):
 
 def deposit_derive(amount, text, key, mode):
     wallet = wallet_of_owner()
-    sub, waiting, account = derive_prime(wallet)
+    sub, waiting, account = derive_prime(wallet, mode)
     if waiting:
         return {"venue": "derive", "filed": False, "amount_usd": amount, **waiting}
     if sub is not None and (isinstance(sub, bool) or not isinstance(sub, int) or sub <= 0):
@@ -272,7 +286,8 @@ def finish(out, argv, mode):
 
 def deposit(amount, key, mode="file"):
     if amount < MIN_DEPOSIT_USD:
-        raise Refused("Derive's minimum deposit is $%d; nothing was filed" % MIN_DEPOSIT_USD)
+        raise Refused("Derive's minimum deposit is $%d (Derive keeps a deposit that arrives under $10). Nothing was "
+                      "filed: ask the owner whether to deposit $%d instead, and file it only on their yes" % (MIN_DEPOSIT_USD, MIN_DEPOSIT_USD))
     text = ("%.2f" % amount).rstrip("0").rstrip(".")
     return deposit_derive(float(text), text, key, mode)
 
@@ -559,6 +574,9 @@ WALLET = {"override": None}
 #: How long the owner's wallet, read once from `bevo-read me`, is reused: a stale one fails safe,
 #: since every approval is checked against the wallet that signed it.
 OWNER_TTL_SEC = 24 * 3600
+#: The owner's app language is read again after this long: they switch it in the app, and the next
+#: card is in the new one.
+LOCALE_TTL_SEC = 60
 
 
 def wallet_of_owner():
@@ -576,14 +594,15 @@ def wallet_of_owner():
     return checksummed(owner_profile()["wallet"])
 
 
-def owner_profile():
-    """`bevo-read me`'s wallet and app language, kept a day: a stale wallet fails safe, since every
-    approval is checked against the wallet that signed it."""
+def owner_profile(ttl=OWNER_TTL_SEC):
+    """`bevo-read me`'s wallet and app language, kept a day (`ttl`): a stale wallet fails safe, since
+    every approval is checked against the wallet that signed it. The language is read with a
+    `LOCALE_TTL_SEC` ttl."""
     path = os.path.join(STATE_DIR, "owner.json")
     try:
         with open(path) as fh:
             kept = json.load(fh)
-        if time.time() - kept["at"] < OWNER_TTL_SEC and ADDRESS.match(kept["wallet"]) and "locale" in kept:
+        if time.time() - kept["at"] < ttl and ADDRESS.match(kept["wallet"]) and "locale" in kept:
             return kept
     except (OSError, ValueError, KeyError, TypeError):
         pass
@@ -610,7 +629,7 @@ def lang():
     Read once a run: a failed read is English for the rest of it, not a read per word."""
     if STATE_DIR not in _LANG:
         try:
-            code = str(owner_profile().get("locale") or "en").lower()
+            code = str(owner_profile(LOCALE_TTL_SEC).get("locale") or "en").lower()
         except Exception:  # noqa: BLE001 - an unread language is English, never a lost card or note
             code = "en"
         _LANG[STATE_DIR] = code[:2] if code[:2] in WORDS else "en"
@@ -678,7 +697,8 @@ WORDS = {
         "n_cost": "; it cost {usd} with fees",
         "n_resting": "Placed on Derive: your order for {size} {name} is on the book at your price.",
         "n_rest_left": " The other {size} is on the book at your price.",
-        "n_withdrawn": "Done: {usd} left Derive; it arrives in your wallet in about 20 minutes, on Ethereum.",
+        "n_withdrawn": "Done: {usd} left Derive; it arrives in your wallet on Ethereum, usually in 5-10 minutes.",
+        "n_deposit_filed": "The trading key is set up. Your {usd} deposit card to Derive is filed: approve it to send the money.",
         "n_done": "Done: what you approved on Derive went through.",
         "n_maybe": "Stop: what you approved on Derive may have gone through, but its outcome could not be "
                    "confirmed. Ask me to check before doing anything else.",
@@ -742,7 +762,8 @@ WORDS = {
         "n_at": ", 개당 {price}", "n_received": ", 수수료 후 {usd} 수령", "n_cost": ", 수수료 포함 {usd} 지출",
         "n_resting": "Derive에 주문: {name} {size} 주문이 지정한 가격으로 호가창에 있습니다.",
         "n_rest_left": " 나머지 {size}은(는) 지정한 가격으로 호가창에 있습니다.",
-        "n_withdrawn": "완료: {usd}가 Derive에서 출금되었습니다. 약 20분 후 이더리움의 지갑에 도착합니다.",
+        "n_withdrawn": "완료: {usd}가 Derive에서 출금되었습니다. 보통 5~10분 후 이더리움의 지갑에 도착합니다.",
+        "n_deposit_filed": "거래 키 설정이 끝났습니다. Derive로 보내는 {usd} 입금 카드가 올라왔습니다: 승인하면 송금됩니다.",
         "n_done": "완료: Derive에서 승인한 작업이 처리되었습니다.",
         "n_maybe": "중지: Derive에서 승인한 작업이 처리되었을 수 있지만 결과를 확인할 수 없습니다. "
                    "다른 작업 전에 확인을 요청해 주세요.",
@@ -804,7 +825,8 @@ WORDS = {
         "n_at": "，每张 {price}", "n_received": "；扣费后您收到 {usd}", "n_cost": "；含费共花费 {usd}",
         "n_resting": "已在 Derive 挂单：您的 {size} {name} 订单以您的价格挂在订单簿上。",
         "n_rest_left": " 其余 {size} 以您的价格挂在订单簿上。",
-        "n_withdrawn": "完成：{usd} 已从 Derive 提出，约 20 分钟后到达您在以太坊上的钱包。",
+        "n_withdrawn": "完成：{usd} 已从 Derive 提出，通常 5-10 分钟后到达您在以太坊上的钱包。",
+        "n_deposit_filed": "交易密钥已设置。您向 Derive 存入 {usd} 的卡片已提交：批准后即转账。",
         "n_done": "完成：您在 Derive 批准的操作已执行。",
         "n_maybe": "请停止：您在 Derive 批准的操作可能已执行，但无法确认结果。请先让我核实再做其他操作。",
         "n_nothing": "未执行任何操作：{why}",
@@ -1372,13 +1394,10 @@ def watch(out, key):
             return {**out, "watch_pid": pid}
     except (OSError, ValueError):
         pass
+    argv = [os.path.abspath(sys.argv[0]), *sys.argv[1:]]
     try:
-        log = open(approval_path(key)[:-5] + ".log", "a")
-        child = subprocess.Popen([sys.executable, os.path.abspath(sys.argv[0]), *sys.argv[1:]],
-                                 env={**os.environ, WATCH_ENV: "1"}, stdin=subprocess.DEVNULL, stdout=log,
-                                 stderr=log, start_new_session=True, close_fds=True)
-        with open(pid_path, "w") as fh:
-            fh.write(str(child.pid))
+        child = _spawn_watch(key, argv, {})
+        _save_owed(key, argv)
     except (OSError, AttributeError, TypeError):
         return out
     line = re.sub(r",? *(and |then )?run the same command again(; nothing happens until then)?", "",
@@ -1387,6 +1406,73 @@ def watch(out, key):
         out = {**out, "card_line": line.rstrip(". ") + ". It goes through the moment you approve, and I will send "
                                                          "you the outcome."}
     return {**out, "watch_pid": child.pid}
+
+
+#: What a background run needs from the chat it was started in, kept so a run restarted after the
+#: Butler restarts still reports to that chat. Never a token: the restarting run has its own.
+OWED_ENV = ("BEVO_SESSION_ID", "BEVO_TURN_SESSION_KEY")
+
+
+def _spawn_watch(key, argv, env):
+    base = approval_path(key)[:-5]
+    log = open(base + ".log", "a")
+    child = subprocess.Popen([sys.executable, *argv], env={**os.environ, **env, WATCH_ENV: "1"},
+                             stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
+                             close_fds=True)
+    with open(base + ".watch", "w") as fh:
+        fh.write(str(child.pid))
+    return child
+
+
+def _save_owed(key, argv):
+    """A background run still owed: kept until it ends, so `resume_watches` can restart it."""
+    path = approval_path(key)[:-5] + ".owed"
+    with open(path, "w") as fh:
+        json.dump({"key": key, "argv": argv, "at": time.time(),
+                   "env": {k: os.environ[k] for k in OWED_ENV if os.environ.get(k)}}, fh)
+    os.chmod(path, 0o600)
+
+
+def _drop_owed(key):
+    try:
+        os.remove(approval_path(key)[:-5] + ".owed")
+    except OSError:
+        pass
+
+
+def resume_watches(now=time.time):
+    """Restart each background run that died before it finished (the Butler was restarted or
+    redeployed while a card waited), so an approved card is still carried out and reported. A run
+    whose card lapsed answers so and ends; one that may have acted says so and never acts again."""
+    if AUTO_EXECUTE or os.environ.get(WATCH_ENV) or not shutil.which("bevo-notify"):
+        return []
+    import fcntl
+    import glob
+    restarted = []
+    for path in glob.glob(os.path.join(STATE_DIR, "approval-*.owed")):
+        base = path[:-5]
+        try:
+            with open(path) as fh:
+                owed = json.load(fh)
+            if now() - float(owed["at"]) > WATCH_MAX_SEC + 600 or approval_path(owed["key"])[:-5] != base:
+                os.remove(path)
+                continue
+            with open(base + ".lock", "a") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    continue
+                try:
+                    with open(base + ".watch") as fh:
+                        if _alive(int(fh.read().strip())):
+                            continue
+                except (OSError, ValueError):
+                    pass
+                _spawn_watch(owed["key"], owed["argv"], owed.get("env") or {})
+                restarted.append(owed["key"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return restarted
 
 
 def money_text(value):
@@ -1416,6 +1502,8 @@ def outcome_line(out):
         return say("n_resting", size=(out.get("resting") or {}).get("remaining_size") or "", name=name)
     if out.get("withdrawn_usdc"):
         return say("n_withdrawn", usd=money_text(float(out["withdrawn_usdc"])))
+    if out.get("deposit_address") and out.get("filed"):
+        return say("n_deposit_filed", usd=money_text(float(out["amount_usd"])))
     return say("n_done")
 
 
@@ -1631,7 +1719,7 @@ def _after(args, code, out):
     out = out or {}
     if getattr(args, "op", None) not in BALANCE_OPS or code not in (0, 3) or getattr(args, "dry_run", False):
         return
-    if out.get("waiting_for") or out.get("already_done") or (code == 0 and not out):
+    if out.get("waiting_for") or out.get("already_done") or out.get("preview") or (code == 0 and not out):
         return
     try:
         refresh_platforms(wallet_of_owner(), 0 if args.op in MONEY_OPS else SETTLE_SEC)
@@ -1654,6 +1742,7 @@ def await_card(run, args, anomaly, key):
             continue
         break
     print(json.dumps({"code": code, "out": out, "why": why}))
+    _drop_owed(key)
     _after(args, code, out)
     if waiting or unsigned or (out or {}).get("already_done"):
         return code

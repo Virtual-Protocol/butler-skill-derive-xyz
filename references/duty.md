@@ -6,6 +6,11 @@ later, without them in the chat: set off by a condition (a price, a move, any si
 a set time, or on a schedule, once or again and again. That is a duty whose own code
 trades, never a trade filed from chat now.
 
+For every duty here, `DERIVE_SCRIPTS` is what
+`echo "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts"` prints and `LANGUAGE` is this
+chat's (`en`, `ko`, `zh`). A duty's own new wallet is made on the owner's yes to its rules;
+no cards.
+
 When it is asked, check the condition (the price, the day). A price is the helper's
 `spot` (`derive.py minimum --underlying <ASSET>`), never a token search; unread, say so and
 ask whether it is already true, never assume it is not. Not met: a duty. Already met:
@@ -51,8 +56,9 @@ and the money: the amount set aside is the owner's to confirm, so this reply ask
 waits for their answer.
 
 When they named the money (a budget, the collateral, a size), this reply comes before any
-tool call after reading this file, but the one read a condition needs (its price now):
-that figure is one trade's need, and the quote waits for filing. Without one, read only
+tool call after reading this file, but the one read a condition needs (its price now) and
+the two reads of § Where the money is: that figure is one trade's need, and the quote waits
+for filing. Without one, read only
 what the floor needs (one quote) and reply.
 
 A duty's money is on the venue before it can trade: a Derive deposit takes
@@ -77,14 +83,36 @@ and any quote. A reply with only the rule's questions is not this reply, and nei
 one that only asks what they meant (sell or buy, now or on that date): the two come
 first, that question after them, in the same reply. Per-venue minimums never stand in
 for the set-aside question. When their answer already gives a figure, confirm it in
-place of asking.
+place of asking, and say what § Where the money is finds about it.
 
 ### Why its own wallet
 
 A duty that trades always runs from its own wallet: it deposits on the venue itself; its
-money has its own account and Platforms row, apart from the owner's; and it can be copied. Free USDC already in their main options account stays there: the duty is
-funded from the AI Wallet by one card. When they want a card for every trade, or set
-aside less than $11 (the venue's minimum deposit), trade it in chat instead.
+money has its own account and Platforms row, apart from the owner's; and it can be copied.
+When they want a card for every trade, or set aside less than $11 (the venue's minimum
+deposit), trade it in chat instead.
+
+### Where the money is
+
+The funding card draws only on the AI Wallet; free USDC in their Derive account never
+funds a duty and stays there until withdrawn. For every duty that trades (a rule,
+auto-roll, a worked order), once a figure is named, read both in the same turn:
+`bevo-read assets` `cashUsd` (the AI Wallet) and `account` `freeForNewPutsUsd` (their
+Derive account). When `cashUsd` is under the amount set aside plus the bridge (2%, at most
+$2), say so with both figures before anything is filed: "Your AI Wallet holds $92 and $312
+is free in your Derive account, so the $315 can't be moved to the duty yet." Then offer
+what fits, and file nothing until they choose:
+
+- **Move it first:** withdraw from their Derive account to the AI Wallet
+  (`references/account.md` § A withdrawal: two cards, usually 5-10 minutes), then the duty.
+- **Set aside less:** what the AI Wallet holds.
+- **One order at their price, where the money already is:** a resting order from chat
+  (`references/resting.md`), one card, and it fills without them, with no duty and no
+  move. Only for a single order that waits for its price; anything that reacts to a fill,
+  a price or a time (a second leg after the first fills, exits, re-pricing, a schedule)
+  is a duty.
+
+Neither covers it: say how much is short, and file nothing.
 
 ## Filing it
 
@@ -289,8 +317,7 @@ A put sold every week (every day or month when the owner names it) from its own 
 wallet, the next one as soon as the last settles, until an end date, a loss limit or the owner says stop. ETH or BTC, on Derive. Cash only:
 below the strike the owner PAYS the difference in cash out of the collateral (never "is
 paid" it), and it never buys the coin. Their own wallet is the "AI Wallet" and the duty's is
-its "AI duty wallet"; never say "main wallet". Leave out the quote's `others_line`: a
-strategy runs on one venue. Its rule is built in (`--preset put-income`); write no
+its "AI duty wallet"; never say "main wallet". Its rule is built in (`--preset put-income`); write no
 `rule.py`. The numbers come from the `STRATEGIES` table in `quote.py`, pinned into the duty
 when it is filed. It comes in two versions, **Conservative** and **Aggressive**; never call
 either "safe", "guaranteed" or "low risk". An owner who names their own limits (how far below
@@ -342,7 +369,8 @@ paragraph where a bullet will do.
    The percentages are each version's `min_below_pct`; the floors are each version's own. A
    coin they named: no coin line, and the amount line says it ("set aside your $500 for it
    on ETH?"). No amount named: "how much do you want to set aside for it in total?" Only
-   what is still missing is asked.
+   what is still missing is asked. Once the amount is confirmed, § Where the money is
+   before the quote.
 2. **The first trade, once the version, coin and amount are confirmed.** Quote it with the
    version's own rule; `--risk` sets the tenor, strike distance and delta itself (add
    `--roll <ROLL>` only when they named one):
@@ -367,8 +395,8 @@ paragraph where a bullet will do.
    >
    > Start?
 
-   All from the quote: the put (`strike`, `expiry`); the difference is (strike minus a price
-   about 7% under it) x `size`; **If ETH falls 25%** is `bad_case.loss_usd` at a
+   All from the quote: the put (`strike`, `expiry`); the difference is `below_strike`
+   (`pay_usd` at `price`), never worked out yourself; **If ETH falls 25%** is `bad_case.loss_usd` at a
    `bad_case.fall_pct` of 25%, and when it is zero or negative the line says they would
    still be up about $X; **Worst case** is the collateral less `net_premium_usd`; **You
    earn** is `net_premium_usd` and `apr_pct`, always with its condition; **Fees** as SKILL.md

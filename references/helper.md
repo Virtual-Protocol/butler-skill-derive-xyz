@@ -49,11 +49,6 @@ read the same figure, so the quote's fee is what the card and the fill charge. I
 `fee_usd` and every total, and is `platform_fee_usd`; how to say it is in `buying.md` and
 `selling.md`.
 
-Every open's quote and `minimum` carry `others_line`: one line naming the other venues
-that offer the trade, such as "Paradex and Rysk sell puts too; want me to quote them?".
-End the first reply that offers an open with it, as written, once, and say nothing more
-about them. A close, buy-back or withdrawal has none.
-
 It prints one JSON object (a list for `screen` and `chain`) on stdout. Exit `0`: the
 read succeeded. Exit `1`: it did not, with a one-line `error: …` on stderr - Derive is
 unreachable, does not list that asset, or the option named is not active. Exit `2`: the
@@ -139,6 +134,8 @@ and `margin`; Derive's margin unread, `margin_error` and the N% share itself.
 | `apr_pct` | the net premium over the collateral, annualised - "if you kept doing this" |
 | `breakeven` | strike less the bid for a put, plus it for a call |
 | `bad_case` | put only: `price`, the asset `fall_pct` (25) below spot, and `loss_usd`, what the note is down at expiry there, premium already counted. The bad case is said with these, first |
+| `below_strike` | put only: `price`, about 7% under the strike, `pay_usd`, what the owner pays out of the collateral if it ends there, and `line`, said as written. Never work out a figure under the strike yourself |
+| `limit` | with `--limit-share`: the owner's resting price said against the book (`share` of the bid here), on the tick: `price`, `in_band` (false: Derive's price band refuses it now, `band_price` is the nearest it takes) and `line`, said as written |
 | `edge_vs_fair_vol_pts` | how far the bid sits under Derive's own mark; negative for a seller |
 | `bid_depth` | contracts on the best bid; a note bigger than this warns it may fill part-way |
 | `valid_until` | 60 seconds after the read; quote again past it |
@@ -158,7 +155,7 @@ with the margin unread, only warns (`warnings`): Derive decides on the order. No
 
 `--product call` or `put`. `--budget` is the most the owner will spend, fees
 included; `--size` asks for an exact number of contracts instead (a hedge sized to
-what they hold). `--otm-pct` defaults to 5 for a buy: the strike nearest spot moved 5%
+what they hold), and `--size min` for the smallest Derive lists ("the smallest call"). `--otm-pct` defaults to 5 for a buy: the strike nearest spot moved 5%
 up for a call, down for a put. `--delta 0.30` picks by delta instead. `--strike 2100`
 takes exactly the strike the owner named (sell quotes too); an expiry that does not list
 it is refused with the strikes it does. On a sell, `--otm-pct 8 --max-delta 0.15` is
@@ -191,6 +188,7 @@ weekly.
 | `cost_line` | the price as the owner hears it: today's total with its premium and fee, then that it buys at the ask and never over the ceiling. Said as written |
 | `market` | the `--order market` terms when the book has an ask: `worst_price`, `max_cost_usd` (what `--max-cost` takes) and `line`, said as written; absent when the ceiling is under today's total |
 | `breakeven` | at expiry: strike plus total cost per contract for a call, minus it for a put |
+| `limit` | with `--limit-share`: the owner's resting price said against the ask ("half of what it costs now" is 0.5): `price` on the tick, `in_band` (false: Derive's price band refuses it now; `band_price` is the nearest it takes) and `line`, said as written |
 | `overpay_vs_fair_vol_pts` | how far the ask sits over Derive's own mark; positive for a buyer |
 | `fair_value_usd` | Derive's mark times the size |
 | `fee_drag_pct` | the fee as a share of the premium |

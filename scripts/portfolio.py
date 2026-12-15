@@ -47,12 +47,12 @@ FIGURE = re.compile(r"[0-9$\u20ac\u00a3\u00a5%]")
 
 WORDS = {
     "en": {
-        "heads_up_bought_itm": "{option}: {asset} is at ${spot}, so it is in the money: if it ends here it pays about ${pays} · It cost ${cost} · It settles in about {hours} hours.",
-        "heads_up_bought_otm": "{option}: {asset} is at ${spot}, so it is out of the money: it pays nothing unless {asset} ends past ${strike} · It settles in about {hours} hours.",
-        "heads_up_put_above": "{option}: {asset} is at ${spot}, above your ${strike}: if it ends there you keep the whole premium and your collateral is free again · It settles in about {hours} hours.",
-        "heads_up_put_under": "{option}: {asset} is at ${spot}, under your ${strike}: if it ends there you pay the difference, about ${owe}, out of your collateral · It settles in about {hours} hours.",
-        "heads_up_call_under": "{option}: {asset} is at ${spot}, under your ${strike}: if it ends there you keep the premium and your {asset} · It settles in about {hours} hours.",
-        "heads_up_call_above": "{option}: {asset} is at ${spot}, above your ${strike}: if it ends there your {asset} is sold at ${strike} · It settles in about {hours} hours.",
+        "heads_up_bought_itm": "{option}: {asset} is at ${spot}, so it is in the money: if it ends here it pays about ${pays} · It cost ${cost} · It settles in {when_en}.",
+        "heads_up_bought_otm": "{option}: {asset} is at ${spot}, so it is out of the money: it pays nothing unless {asset} ends past ${strike} · It settles in {when_en}.",
+        "heads_up_put_above": "{option}: {asset} is at ${spot}, above your ${strike}: if it ends there you keep the whole premium and your collateral is free again · It settles in {when_en}.",
+        "heads_up_put_under": "{option}: {asset} is at ${spot}, under your ${strike}: if it ends there you pay the difference, about ${owe}, out of your collateral · It settles in {when_en}.",
+        "heads_up_call_under": "{option}: {asset} is at ${spot}, under your ${strike}: if it ends there you keep the premium and your {asset} · It settles in {when_en}.",
+        "heads_up_call_above": "{option}: {asset} is at ${spot}, above your ${strike}: if it ends there your {asset} is sold at ${strike} · It settles in {when_en}.",
         "settled_bought_paid": "{option}: {asset} settled at ${settled}, past your ${strike}: it paid ${paid} into your Derive account · Against the ${cost} it cost: {net}.",
         "settled_bought_worthless": "{option}: {asset} settled at ${settled}, short of your ${strike}: it expired worthless · You paid ${cost} for it.",
         "settled_put_kept": "{option}: {asset} settled at ${settled}, above your ${strike}. Your ${collateral} of collateral is free cash in your Derive account again · You keep the ${cost} premium.",
@@ -315,7 +315,10 @@ def record(instrument, size, cost):
 def heads_up_of(rec, spot, now):
     strike, call = rec["strike"], rec["kind"] == "C"
     v = values_of(rec)
-    v.update(spot=amount(spot), hours=round(max(0, rec["expiry"] - now) / 3600.0))
+    left = max(0, rec["expiry"] - now) / 3600.0
+    hours = max(1, round(left))
+    v.update(spot=amount(spot), hours=hours,
+             when_en="under an hour" if left < 1 else "about 1 hour" if hours == 1 else "about %d hours" % hours)
     if rec["size"] > 0:
         worth = intrinsic(rec, spot)
         if worth > 0:

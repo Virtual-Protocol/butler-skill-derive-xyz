@@ -226,7 +226,7 @@ class DeriveAccount(Case):
         out = account.read(WALLET)
         self.assertEqual((out["available"], out["action"]), (False, "setup"))
         self.assertNotIn("account", out)
-        self.assertIn("`setup`", out["lines"][0])
+        self.assertIn("a deposit or the first trade sets one up", out["lines"][0])
         self.assertFalse(any("private/" in str(c[0]) for c in self.world.calls))
         self.assertEqual([c[0] for c in self.vault.calls if c[0] == "set"], [])
 

@@ -61,21 +61,6 @@ V = {"id": "derive", "name": "Derive"}
 # PLATFORM_FEE_RATE, by platform_rate().
 PLATFORM = {"rate": 0.0}
 
-# Who else offers an open, for the one line a reply ends with: the owner named Derive, so
-# they hear the others exist and choose, never which is better.
-OPENS = {"put_sale": ("Derive", "Paradex", "Rysk"), "buy": ("Derive", "Paradex")}
-
-
-def others_line(venue, trade):
-    others = [v for v in OPENS[trade] if v.lower() != venue]
-    if not others:
-        return None
-    one = len(others) == 1
-    names = others[0] if one else "%s and %s" % (", ".join(others[:-1]), others[-1])
-    does = ("sells puts" if one else "sell puts") if trade == "put_sale" else ("offers options" if one else "offer options")
-    return "%s %s too; want me to quote %s?" % (names, does, "it" if one else "them")
-
-
 # A sell or a buy warns past the first figure and is held back past the second,
 # a safeguard the owner may waive in chat. The spread is measured as the share
 # of the option's value given away (bid under mark, ask over it), not in vol
@@ -102,6 +87,8 @@ MAX_COST_HEADROOM = 1.05
 # A sold put's bad case is said as a dollar loss at this fall from spot, so the
 # model never has to compute one; 25% sits well past the default 10% OTM strike.
 BAD_CASE_FALL = 0.25
+#: A sold put's "you pay the difference" example: the price this far under the strike at expiry.
+BELOW_STRIKE_FALL = 0.07
 
 
 # What each ticker is, since neither venue's API says (Paradex tags its stocks,
@@ -678,9 +665,31 @@ def offer_rfq(q):
     return q
 
 
+def limit_at_share(side, book, share, inst, t):
+    """The owner's price said against the book ("half of what it costs now", "10% over the bid"):
+    `share` of the ask (a buy) or the bid (a sale), on Derive's tick, and whether Derive's price band
+    takes it now. Worked here so no reply works it out."""
+    tick = num(inst.get("tick_size")) or 0.1
+    places = derive_helper().decimals_of(inst.get("tick_size")) if inst.get("tick_size") else 1
+    raw = book * share
+    price = (math.floor(raw / tick + 1e-9) if side == "buy" else math.ceil(raw / tick - 1e-9)) * tick
+    price = round(max(price, tick), places)
+    minp, maxp = num(t.get("minp")), num(t.get("maxp"))
+    band = minp if side == "buy" and minp > 0 and price < minp else maxp if side == "sell" and 0 < maxp < price else None
+    of = "ask" if side == "buy" else "bid"
+    line = "%s%% of the %s ($%s now) is $%s per contract." % (plain(rnd(share * 100, 2)), of, plain(book), plain(price))
+    out = {"share": share, "of": of, "book": book, "price": price, "in_band": band is None, "line": line}
+    if band is not None:
+        out["band_price"] = round(num(band), places)
+        out["line"] += (" Derive's price band refuses a %s %s $%s now; the nearest it takes is $%s."
+                        % (side, "under" if side == "buy" else "over", plain(out["band_price"]),
+                           plain(out["band_price"])))
+    return out
+
+
 def build_quote(product, underlying, collateral_usd, tenor="monthly",
                 otm_pct=10.0, target_delta=None, on=None, strike=None, waived=(), max_delta=None, roll=None,
-                collateral_pct=FULL_COVER_PCT):
+                collateral_pct=FULL_COVER_PCT, limit_share=None):
     if product not in ("cash_secured_put", "covered_call"):
         raise VenueError("unknown product %r" % product)
     opt_type = "P" if product == "cash_secured_put" else "C"
@@ -793,6 +802,15 @@ def build_quote(product, underlying, collateral_usd, tenor="monthly",
         if part:
             q["bad_case"]["over_collateral_usd"] = rnd(max(q["bad_case"]["loss_usd"] - posted, 0.0), 2)
             part_margin(q, inst["instrument_name"], strike, size, posted, locked_usd, net)
+        under = float(round(strike * (1 - BELOW_STRIKE_FALL)))
+        owe = rnd((strike - under) * size, 2)
+        q["below_strike"] = {"price": under, "pay_usd": owe,
+                             "line": "If %s ends at $%s, about %d%% under the $%s strike, you pay about $%.2f "
+                                     "out of the collateral." % (underlying, "{:,.0f}".format(under),
+                                                                  int(BELOW_STRIKE_FALL * 100),
+                                                                  "{:,.0f}".format(strike), owe)}
+    if limit_share is not None and bid > 0:
+        q["limit"] = limit_at_share("sell", bid, limit_share, inst, t)
 
     if bid_sz < size:
         q["warnings"].append(
@@ -929,7 +947,7 @@ def cost_line(premium, fee, total, ceiling):
 
 def build_buy_quote(product, underlying, budget_usd=None, tenor="monthly",
                     otm_pct=5.0, target_delta=None, want_size=None, on=None, strike=None,
-                    waived=(), own_ceiling=None):
+                    waived=(), own_ceiling=None, limit_share=None):
     """Price buying one call or put. Sized from the budget (premium + fee, with
     room for the price to move), or exactly want_size contracts for a hedge.
     `own_ceiling` is the owner's own `--max-cost`, in place of the suggested one."""
@@ -991,6 +1009,8 @@ def build_buy_quote(product, underlying, budget_usd=None, tenor="monthly",
         num(inst.get("taker_fee_rate")) * spot,
         num(inst.get("mark_price_fee_rate_cap")) * mark)
     size = 0.0
+    if want_size == "min":
+        want_size = min_amt
     if want_size is not None:
         if step > 0:
             size = round(math.floor(want_size / step + 1e-9) * step, 8)
@@ -1038,6 +1058,8 @@ def build_buy_quote(product, underlying, budget_usd=None, tenor="monthly",
         "mark_iv_pct": rnd(mark_iv * 100, 2),
         "valid_until": iso(now + QUOTE_TTL_SEC),
     })
+    if limit_share is not None:
+        q["limit"] = limit_at_share("buy", ask, limit_share, inst, t)
     caps = [c for c in (budget_usd, own_ceiling) if c is not None]
     q.update(buy_market(inst, t, size, ask, venue_fee, total_r, min(caps) if caps else None))
     # Worked, the buy may pay what the ordinary one may: its ceiling, per contract.
@@ -1351,6 +1373,15 @@ def run_quote(p, a):
     return out
 
 
+def size_arg(text):
+    if str(text).strip().lower() == "min":
+        return "min"
+    try:
+        return float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("a size in the asset, or min")
+
+
 def build_asked_quote(p, a):
     def need(*flags):
         missing = [f for f in flags if getattr(a, f) is None]
@@ -1358,6 +1389,10 @@ def build_asked_quote(p, a):
             p.error("quote --side %s needs %s" % (a.side, ", ".join(
                 "--" + f.replace("_", "-") for f in missing)))
 
+    if a.size == "min" and a.side != "buy":
+        p.error("--size min goes with quote --side buy: the smallest size Derive lists")
+    if a.limit_share is not None and (a.side not in ("buy", "sell") or not 0 < a.limit_share <= 10):
+        p.error("--limit-share goes with quote --side buy or sell, a share of the book above 0 (0.5 is half)")
     if a.side == "close":
         need("instrument", "size")
         return build_close_quote(a.instrument, a.size, a.waive)
@@ -1374,7 +1409,7 @@ def build_asked_quote(p, a):
         if a.max_cost is not None and not 0 < a.max_cost <= (a.budget or a.max_cost):
             p.error("--max-cost is above 0 and never over --budget")
         return build_buy_quote(a.product, a.underlying, a.budget, a.tenor or "monthly", otm, a.delta, a.size, a.expiry,
-                               a.strike, a.waive, a.max_cost)
+                               a.strike, a.waive, a.max_cost, a.limit_share)
     need("collateral")
     if a.product not in ("cash_secured_put", "covered_call"):
         p.error("quote --side sell takes --product cash_secured_put or covered_call")
@@ -1382,7 +1417,8 @@ def build_asked_quote(p, a):
     if a.max_delta is not None and (a.delta is not None or a.strike is not None):
         p.error("--max-delta goes with --otm-pct, never with --delta or --strike")
     return build_quote(a.product, a.underlying, a.collateral, a.tenor or "monthly", otm, a.delta, a.expiry,
-                       a.strike, a.waive, a.max_delta, a.roll, collateral_pct=a.collateral_pct)
+                       a.strike, a.waive, a.max_delta, a.roll, collateral_pct=a.collateral_pct,
+                       limit_share=a.limit_share)
 
 
 def main(argv=None):
@@ -1405,8 +1441,12 @@ def main(argv=None):
     q.add_argument("--max-cost", type=float, default=None,
                    help="buy: the owner's own ceiling, fees included, in place of max_cost_usd")
     q.add_argument("--instrument", help="close, buyback: the option held")
-    q.add_argument("--size", type=float,
-                   help="close, buyback: contracts; buy: exact contracts instead of --budget")
+    q.add_argument("--size", type=size_arg,
+                   help="close, buyback: contracts; buy: exact contracts instead of --budget, or `min` for the "
+                        "smallest Derive lists (\"the smallest\")")
+    q.add_argument("--limit-share", type=float, default=None,
+                   help="a resting order's price said against the book: this share of the ask (buy) or bid "
+                        "(sell), on the tick, e.g. 0.5 for \"half of what it costs now\"")
     q.add_argument("--premium-received", type=float,
                    help="buyback: what the note brought in, for the result")
     q.add_argument("--tenor", default=None, choices=sorted(TENOR_DAYS))
@@ -1447,10 +1487,10 @@ def main(argv=None):
     c.add_argument("--type", default="P", choices=["P", "C"])
     for sp in (q, m):
         sp.add_argument("--min-below-pct", type=float, default=None,
-                        help="with --risk: the owner's own least distance below the price, in %% (%g to %g)"
+                        help="with --risk: the owner's own least distance below the price, in %%%% (%g to %g)"
                              % OWN_LIMITS["min_below_pct"][:2])
         sp.add_argument("--min-apr-pct", type=float, default=None,
-                        help="with --risk: the owner's own yearly floor, in %% (%g to %g)"
+                        help="with --risk: the owner's own yearly floor, in %%%% (%g to %g)"
                              % OWN_LIMITS["min_apr_pct"][:2])
         sp.add_argument("--collateral-pct", type=float, default=None,
                         help="sell a put: the USDC posted as a share of strike x size, %g to %g (100, full "
@@ -1481,11 +1521,6 @@ def main(argv=None):
         out = chain_rows(a.underlying, a.tenor, a.type, a.expiry)
     else:
         out = listed()
-    trade = ("put_sale" if a.cmd == "minimum" or (a.cmd == "quote" and a.side == "sell"
-                                                  and a.product == "cash_secured_put")
-             else "buy" if a.cmd == "quote" and a.side == "buy" else None)
-    if trade and isinstance(out, dict):
-        out["others_line"] = others_line("derive", trade)
     print(shown(out))
 
 
