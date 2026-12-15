@@ -298,7 +298,7 @@ class CopyCommand(InDuty):
                                        key="b:" + ask)["status"], status, ask)
 
     def test_a_cheap_option_is_bought_across_its_spread_for_at_most_a_dollar_over_the_mark(self):
-        # As on staging, 11 Dec 2026: the ask 8% over the mark, and the copy held to 5% never filled.
+        # As seen live: the ask 8% over the mark, and the copy held to 5% never filled.
         cheap = {"I": "1459", "M": "7.767", "a": "8.4", "b": "7.9", "A": "3", "B": "2", "maxp": "40", "minp": "0.1"}
         world = DutyWorld(subs=[sub(7, 1, 14.9)], ticker=cheap)
         self.copy(world, copy_action(instrument={"positionKey": CALL}, side="long", leaderFill={"priceUsd": 8.4},
@@ -1102,9 +1102,9 @@ MARGIN_OK = {"post_initial_margin": "500", "post_maintenance_margin": "700", "is
 
 
 class PartCollateralMirror(InDuty):
-    """A part-collateral leader followed end to end: the leader's reading, the server's own arithmetic
-    (bevo-server dutyCopyFillChecks: spendSane, cashShare, withinActionSize at 5%), the copy's order, and
-    the copy's own reading judged against its action as the server judges it."""
+    """A part-collateral leader followed end to end: the leader's reading, the platform's sizing of it (an
+    open's spend at most its cash before it plus $1; its share of cash; a copy's own fill at most 5% over
+    its action's share), the copy's order, and the copy's own reading judged against its action."""
 
     def watch(self, world, cursor=None):
         return self.cli(world, "copy-watch", *(["--cursor", cursor] if cursor else []))
