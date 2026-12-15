@@ -15,7 +15,9 @@ nothing is locked beyond it.
 ## The quote
 
 A buy reads this file only. `--budget` is the most they will spend, fees included; a size
-they named is `--size`.
+they named is `--size`. "The smallest" (or "the least I can buy") is `--size min`, Derive's
+smallest size for that option (0.1 ETH), never `--budget`, which buys as much as the budget
+reaches; their "at most $5" is then `--max-cost 5`.
 
 ```sh
 python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --side buy --product call --underlying ETH --budget 200

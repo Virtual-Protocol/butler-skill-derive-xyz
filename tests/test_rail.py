@@ -57,7 +57,7 @@ class World:
             raise AssertionError(url)
         return io.BytesIO(json.dumps(body).encode())
 
-    def prime(self, wallet):
+    def prime(self, wallet, mode="file"):
         self.prime_wallet = wallet
         if self.needs_setup:
             raise rail.Refused("Derive holds an account for this wallet: run `setup` first; nothing was filed")
