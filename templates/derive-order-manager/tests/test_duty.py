@@ -98,6 +98,7 @@ class Venue:
         self.instrument = instrument
         #: Its PRIME account's id, or None before its first deposit opens it.
         self.subaccount = subaccount
+        self.purpose = False
         #: Each register_deposit_address it asked Derive (keyless), as sent.
         self.registered = []
         self.free = free
