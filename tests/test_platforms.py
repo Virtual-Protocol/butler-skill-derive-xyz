@@ -28,6 +28,8 @@ WALLET = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"
 
 
 REAL_LANDING = transit.landing
+NO_DEPOSITS = mock.patch.object(transit, "deposits_in_transit",
+                                lambda *a, **k: {"usd": 0.0, "items": [], "unreadable": None, "held": []})
 
 
 def setUpModule():
@@ -325,6 +327,7 @@ def view(free, orders=(), positions=()):
     return {"exists": True, "freeForNewPutsUsd": free, "openOrders": list(orders), "positions": list(positions)}
 
 
+@NO_DEPOSITS
 class Teardown(unittest.TestCase):
     def run_withdraw(self, views):
         calls = []
@@ -365,6 +368,7 @@ class Teardown(unittest.TestCase):
         self.assertEqual((out["readable"], out["freeUsd"], out["positions"]), (True, 0, []))
 
 
+@NO_DEPOSITS
 class ExitKey(unittest.TestCase):
     NOW = 1_800_000_000
     KEY = "copyexit:stop_1-a"
@@ -435,7 +439,7 @@ class ExitKey(unittest.TestCase):
         self.assertEqual(close, "%s:close:%s:x:0" % (self.KEY, self.NAME))
         self.assertEqual(derive.order_label(close), "bs-" + derive.hashlib.sha256(close.encode()).hexdigest()[:20])
         self.assertNotEqual(derive.order_label(close), derive.order_label(close.replace(self.KEY, "copyexit:other")))
-        self.assertEqual((out["empty"], out["withdrawalSent"]), (True, 12.34))
+        self.assertEqual((out["empty"], out["withdrawalSent"]), (True, 11.34))
 
     def test_without_a_key_the_keys_are_the_run_s_own_and_sent_is_this_run_s(self):
         self.exit_run([view(12.34), view(12.34)], key=None)
@@ -443,24 +447,24 @@ class ExitKey(unittest.TestCase):
         self.on_way = [{"at": self.NOW, "amountUsd": 12.34}]
         self.NOW += 60
         out = self.exit_run([view(5), view(5)], key=None, outcomes={"withdraw": {"withdrawn_usdc": "5"}})
-        self.assertEqual(out["withdrawalSent"], 5.0)
+        self.assertEqual(out["withdrawalSent"], 4.0)
         self.assertEqual(len(self.sent), 2)
 
     def test_a_re_run_under_the_same_key_sends_nothing_again(self):
         first = self.exit_run([view(12.34), view(12.34)], lost=("withdraw",))
-        self.assertEqual((first["moved"][0]["key"], first["withdrawalSent"], first["empty"]), ("cash", 12.34, True))
+        self.assertEqual((first["moved"][0]["key"], first["withdrawalSent"], first["empty"]), ("cash", 11.34, True))
         self.on_way = [{"at": self.NOW, "amountUsd": 12.34}]
         again = self.exit_run([view(12.34), view(12.34)])
         self.assertEqual(len(self.sent), 1)
         self.assertEqual(again["pending"][0]["title"], venue.SENT_TITLE)
-        self.assertEqual((again["withdrawalSent"], again["empty"]), (12.34, False))
+        self.assertEqual((again["withdrawalSent"], again["empty"]), (11.34, False))
 
     def test_a_withdrawal_sent_before_a_crash_is_counted_and_never_sent_again(self):
         rail.save_approval({"key": self.KEY + ":withdraw:0", "status": "done",
                             "outcome": {"withdrawn_usdc": "12.34"}, "payload": {}})
         out = self.exit_run([view(0), view(0)])
         self.assertEqual(self.sent, [])
-        self.assertEqual((out["empty"], out["withdrawalSent"]), (True, 12.34))
+        self.assertEqual((out["empty"], out["withdrawalSent"]), (True, 11.34))
 
     def test_a_close_that_may_have_been_sent_is_never_placed_again(self):
         used = "%s:close:%s:x:0" % (self.KEY, self.NAME)
@@ -476,9 +480,55 @@ class ExitKey(unittest.TestCase):
         self.on_way = [{"at": self.NOW, "amountUsd": 12.34, "deliveredAt": self.NOW + 600}]
         out = self.exit_run([view(5), view(5)], outcomes={"withdraw": {"withdrawn_usdc": "5"}})
         self.assertEqual([k for _, k in self.sent], [self.KEY + ":withdraw:0", self.KEY + ":withdraw:1"])
-        self.assertEqual(out["withdrawalSent"], 17.34)
+        self.assertEqual(out["withdrawalSent"], 15.34)
         out = self.exit_run([None])
-        self.assertEqual((out["empty"], out["withdrawalSent"]), (True, 17.34))
+        self.assertEqual((out["empty"], out["withdrawalSent"]), (True, 15.34))
+
+    def test_sent_is_net_of_derive_s_fee_and_the_moved_row_says_the_same(self):
+        cases = [({"withdrawn_usdc": "12.34"}, 11.34), ({"withdrawn_usdc": "12.34", "fee_usd": 0.4}, 11.94),
+                 ({"withdrawn_usdc": "12.34", "net_usd": 11.5, "fee_usd": 0.4}, 11.5),
+                 ({"withdrawn_usdc": "0.5"}, 0.0), ({}, 11.34)]
+        for i, (outcome, net) in enumerate(cases):
+            out = self.exit_run([view(12.34), view(12.34)], key="k:net%d" % i, outcomes={"withdraw": outcome})
+            self.assertEqual(out["withdrawalSent"], net, outcome)
+            self.assertEqual(out["moved"][0]["valueUsd"], net, outcome)
+        self.NOW += 60
+        out = self.exit_run([view(12.34), view(12.34)], key=None, outcomes={"withdraw": {"withdrawn_usdc": "12.34"}})
+        self.assertEqual((out["withdrawalSent"], out["moved"][0]["valueUsd"]), (11.34, 11.34))
+
+    def deposits(self, answer):
+        if isinstance(answer, Exception):
+            def read(*a, **k):
+                raise answer
+            return mock.patch.object(venue.transit, "deposits_in_transit", read)
+        return mock.patch.object(venue.transit, "deposits_in_transit", lambda *a, **k: answer)
+
+    def test_a_deposit_on_its_way_into_derive_keeps_the_venue_not_empty(self):
+        on_way = {"usd": 25.0, "unreadable": None, "held": [],
+                  "items": [{"kind": "deposit", "amountUsd": 25.0, "at": self.NOW, "txHash": "0xabc", "actionId": 9}]}
+        with self.deposits(on_way):
+            out = self.exit_run([None], key="k:dep")
+        self.assertFalse(out["empty"])
+        self.assertEqual([(p["key"], p["valueUsd"]) for p in out["pending"]], [("dep:0xabc", 25.0)])
+        with self.deposits(on_way):
+            out = self.exit_run([view(12.34), view(12.34)], key="k:dep2")
+        self.assertEqual((out["empty"], out["moved"][0]["key"]), (False, "cash"))
+
+    def test_deposits_that_cannot_be_read_keep_the_venue_not_empty(self):
+        for answer in ({"usd": 0.0, "items": [], "unreadable": "rate limited", "held": []},
+                       venue.transit.Failed("timeout")):
+            with self.deposits(answer):
+                out = self.exit_run([None], key="k:unread")
+            self.assertFalse(out["empty"])
+            self.assertEqual(out["pending"][0]["key"], "deposit")
+            self.assertIsNone(out["pending"][0]["valueUsd"])
+
+    def test_a_delivered_deposit_changes_nothing(self):
+        done = {"usd": 0.0, "unreadable": None, "held": [],
+                "items": [{"kind": "deposit", "amountUsd": 25.0, "at": self.NOW, "deliveredAt": self.NOW + 60}]}
+        with self.deposits(done):
+            out = self.exit_run([None], key="k:done")
+        self.assertEqual((out["empty"], out["pending"]), (True, []))
 
     def test_a_key_is_one_wallet_s(self):
         self.exit_run([view(12.34), view(12.34)])
@@ -514,6 +564,7 @@ class ExitKey(unittest.TestCase):
         self.assertEqual((out["empty"], out["withdrawalSent"], out["moved"]), (True, 0, []))
 
 
+@NO_DEPOSITS
 class Closing(unittest.TestCase):
     NOW = 1_800_000_000
     NAME = "ETH-20261225-3000-C"
@@ -1462,6 +1513,7 @@ class CloseOutSteps(unittest.TestCase):
         self.assertEqual((got["withdraw"]["state"], got["withdraw"]["reason"]), ("skipped", "below_minimum"))
 
 
+@NO_DEPOSITS
 class CloseOut(unittest.TestCase):
     NOW = 1_800_000_000
     WITHDRAWING = {"usd": 25.0, "items": [{"amountUsd": 25.0, "at": NOW - 600, "operationId": "op", "id": "r"}],

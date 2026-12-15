@@ -58,6 +58,10 @@ OPTION_KEPT = "this run closes no option; it settles to cash at expiry"
 EXPIRED_KEPT = "expired %s; settles to cash, next run withdraws"
 KEY_RE = re.compile(r"[A-Za-z0-9:_-]{1,96}")
 SENT_TITLE = "cash comes out once the withdrawal sent earlier under this key has landed"
+DEPOSIT_TITLE = "deposit on its way into Derive; withdrawn once it is credited"
+DEPOSIT_UNREAD = "deposits into Derive could not be checked (%s)"
+NET_FIELDS = ("net_usd", "received_usd", "net_usdc")
+FEE_FIELDS = ("fee_usd", "withdrawal_fee_usd")
 
 
 def _unreadable(reason):
@@ -500,7 +504,7 @@ class Exit:
             state = rail.load_approval(used) if self.key else None
             outcome = got if got is not None else (state or {}).get("outcome") if (state or {}).get("status") == "done" else None
             if outcome is not None:
-                sent = _usd(outcome.get("withdrawn_usdc"), usd)
+                sent = _net(outcome, usd)
                 self.run_sent += sent
         if not self.key:
             return sent
@@ -527,12 +531,43 @@ class Exit:
         return bool(moving.get("unreadable")) or any(not i.get("deliveredAt") for i in moving.get("items") or [])
 
 
-def _usd(value, fallback):
+def _number(value):
     try:
         n = float(value)
     except (TypeError, ValueError):
-        n = float(fallback or 0)
-    return round(max(n, 0.0), 2)
+        return None
+    return n if n == n and n >= 0 else None
+
+
+def _net(outcome, gross):
+    for name in NET_FIELDS:
+        if _number(outcome.get(name)) is not None:
+            return round(_number(outcome[name]), 2)
+    amount = _number(outcome.get("withdrawn_usdc"))
+    amount = _number(gross) or 0.0 if amount is None else amount
+    fee = next((_number(outcome.get(n)) for n in FEE_FIELDS if _number(outcome.get(n)) is not None), None)
+    if fee is None:
+        fee = _number(outcome.get("max_fee_usd"))
+    if fee is None:
+        fee = float(derive.WITHDRAW_MAX_FEE_USD)
+    return round(max(amount - fee, 0.0), 2)
+
+
+def arriving(address, out, deadline, now=time.time):
+    try:
+        got = transit.deposits_in_transit(address, now, deadline)
+    except Exception as exc:
+        got = {"items": [], "unreadable": str(exc) or type(exc).__name__}
+    if got.get("unreadable"):
+        out["pending"].append({"key": "deposit", "title": (DEPOSIT_UNREAD % got["unreadable"])[:ROW_TITLE_MAX],
+                               "valueUsd": None, "approvalId": None})
+    for i in got.get("items") or []:
+        if i.get("deliveredAt"):
+            continue
+        ref = i.get("txHash") or (i.get("actionId") is not None and "action-%s" % i["actionId"]) or i.get("at")
+        out["pending"].append({"key": _move_id("dep", ref), "title": DEPOSIT_TITLE,
+                               "valueUsd": _number(i.get("amountUsd")), "approvalId": None})
+    return out
 
 
 def result(out, ids, hold=()):
@@ -548,6 +583,7 @@ def withdraw(address, everything, now=time.time, key=None):
         ids = Exit(key, address, int(now()))
         hold = []
         out = _withdraw(address, everything, now, ids, hold)
+        arriving(address, out, min(ids.stamp + HARD_STOP, now() + transit.BUDGET_SEC), now)
         return result(out, ids, hold)
 
 
@@ -628,7 +664,7 @@ def _withdraw(address, everything, now, ids, hold):
     if why and sent is None:
         out["kept"].append({**cash, "title": ("%s: %s" % (CASH_TITLE, why))[:200], "reason": "refused"})
     else:
-        out["moved"].append({**cash, "txHash": None})
+        out["moved"].append({**cash, "valueUsd": sent, "txHash": None})
     return out
 
 

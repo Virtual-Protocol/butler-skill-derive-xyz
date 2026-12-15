@@ -135,9 +135,14 @@ and `CLOSE_MAX_COST`.
 - Every `withdraw` answer carries `empty`, `withdrawalSent` and, for an option kept to expiry,
   `holdUntil` (`SKILL_STANDARD.md` venue contract). `empty` is true only when nothing is left at
   Derive for the wallet: no option, no resting order, no free cash, nothing `pending` and nothing
-  `kept` but a balance under the $1 fee (`below_minimum`); cash already sent counts as gone.
-  `withdrawalSent` is the USD sent toward the wallet: this run's alone without a key, every run's
-  under the same key. `holdUntil` (unix seconds) is the latest expiry of the options `--cash`
+  `kept` but a balance under the $1 fee (`below_minimum`), and no deposit still on its way into
+  Derive; cash already sent counts as gone. Each `withdraw` reads Derive's pending deposits (the source
+  `precheck`'s `inTransitUsd` uses): an undelivered one is a `pending` row with its amount, and a failed
+  read a `pending` row `deposit` with `valueUsd: null`, so either keeps `empty` false.
+  `withdrawalSent` is the USD sent toward the wallet net of Derive's fee (the net figure `derive.py`
+  reports if any, else the amount less the fee charged, Derive's $1 cap when no fee is reported), the
+  same figure as the `moved` cash row's `valueUsd`: this run's alone without a key, every run's under
+  the same key. `holdUntil` (unix seconds) is the latest expiry of the options `--cash`
   keeps to expiry (`position_kept`), never with `empty: true`.
 - `withdraw --idempotency-key <key>` (`^[A-Za-z0-9:_-]{1,96}$`, a copy Stop passes
   `copyexit:<stopId>`; anything else is refused, exit 1) makes the exit replay-safe. Each cancel,
