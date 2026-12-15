@@ -431,28 +431,6 @@ class CopyCommand(InDuty):
         # All of it at 100% is capped at the $600 at Derive; an unread book counts as nothing.
         self.assertEqual(sizes, ["0.1", "0.2", "0.05"])
 
-    def test_a_part_collateral_put_is_copied_at_the_leader_s_share(self):
-        # The leader posted 49.5%: the copy posts 50% (never thinner). 25% of $1,200 is $300 posted, which at
-        # 50% of the 3,000 strike is 0.2 of the put; full cover would have been 0.1.
-        world = DutyWorld(subs=[sub(7, 1, 1200)])
-        world.d_public_get_margin = lambda p: {"post_initial_margin": "500", "post_maintenance_margin": "700",
-                                               "is_valid_trade": True}
-        act = copy_action(instrument={"positionKey": PUT, "collateralPct": 49.5})
-        self.assertEqual(self.copy(world, act)["status"], "executed")
-        [o] = world.calls("private/order")
-        self.assertEqual(o["amount"], "0.2")
-
-    def test_a_part_collateral_copy_is_never_posted_thinner_than_the_leader(self):
-        # $400 at Derive already backs a full-cover 0.1 put ($300): at 50%, $150 of it counts as posted, so
-        # $250 is free for the new put, 0.16 of it at $1,500 a contract.
-        world = DutyWorld(subs=[sub(7, 1, 400, positions=[position(PUT, -0.1, mark=20)])])
-        world.d_public_get_margin = lambda p: {"post_initial_margin": "100", "post_maintenance_margin": "150",
-                                               "is_valid_trade": True}
-        act = copy_action(instrument={"positionKey": PUT, "collateralPct": 50}, size={"basis": "cash", "cashFraction": 1})
-        self.copy(world, act)
-        [o] = world.calls("private/order")
-        self.assertEqual(o["amount"], "0.16")
-
     def test_the_copy_s_share_is_the_leader_s_up_to_the_whole_percent(self):
         for given, want in ((49.5, 50), (50, 50), (0.2, 1), (100, 100), (120, 100), ("50", 100), (None, 100), (True, 100)):
             self.assertEqual(derive.copy_pct({"collateralPct": given}), want, given)
@@ -1115,6 +1093,119 @@ def flow(kind, amount, status="Settled", **more):
     extra = {"d": {"is_fallback": False, "new_subaccount": False}, "w": {"erc20_address": "0x", "recipient": OWNER},
              "t": {"from_subaccount_id": 7, "from_wallet": OWNER, "to_subaccount_id": 8}}[kind]
     return {**base, **extra, **more}
+
+
+MARGIN_OK = {"post_initial_margin": "500", "post_maintenance_margin": "700", "is_valid_trade": True}
+
+
+class PartCollateralMirror(InDuty):
+    """A part-collateral leader followed end to end: the leader's reading, the server's own arithmetic
+    (bevo-server dutyCopyFillChecks: spendSane, cashShare, withinActionSize at 5%), the copy's order, and
+    the copy's own reading judged against its action as the server judges it."""
+
+    def watch(self, world, cursor=None):
+        return self.cli(world, "copy-watch", *(["--cursor", cursor] if cursor else []))
+
+    @staticmethod
+    def share(fill, wallet=0.0):
+        spend, cash = fill["spendUsd"], fill["venueCashBeforeUsd"] + wallet
+        assert spend > 0 and spend <= fill["venueCashBeforeUsd"] + 1, ("the server drops this open", fill)
+        return 1.0 if cash <= 0 or spend >= cash else min(1.0, spend / cash)
+
+    @staticmethod
+    def state(world):
+        usdc = float(world.subs[7]["collaterals"][0]["amount"])
+        held = sum(-float(p["amount"]) for p in world.subs[7]["positions"])
+        return usdc, round(held, 9)
+
+    def leader_sells(self, world, cursor, size, premium=20):
+        usdc = world.subs[7]["collaterals"][0]
+        usdc["amount"] = str(float(usdc["amount"]) + premium * size - 0.6)
+        world.trade_row(7, PUT, "sell", premium, size, order_id="o-%d" % len(world.trades))
+        out = self.watch(world, cursor)
+        [fill] = out["fills"]
+        return fill, out["cursor"]
+
+    def copier_follows(self, world, fill, n, wallet=0.0):
+        """The copy's sale for the leader's `fill`, and its own fill's share as the server reads it."""
+        fraction = self.share(fill, 0.0)
+        cursor = getattr(world, "cursor", None) or self.watch(world)["cursor"]
+        before = len(world.calls("private/order"))
+        act = copy_action(instrument=fill["instrument"], size={"basis": "cash", "cashFraction": fraction},
+                          book={"cashUsd": wallet})
+        out = self.cli(world, "copy", "--action", act, "--idempotency-key", "copy:d1:sig:%s" % n)
+        orders = world.calls("private/order")[before:]
+        if not orders:
+            return 0.0, out, fraction, None
+        read = self.watch(world, cursor)
+        [own], world.cursor = read["fills"], read["cursor"]
+        judged = self.share(own, wallet)
+        # The server stops a copy whose own fill reads past its action's share by more than 5%.
+        self.assertLessEqual(judged, fraction * 1.05 + 1e-9, (n, own, fraction))
+        return float(orders[0]["amount"]), out, fraction, own
+
+    def worlds(self, leader_usdc, copier_usdc, copier_held=0.0):
+        leader = DutyWorld(subs=[sub(7, 1, leader_usdc)])
+        held = [position(PUT, -copier_held, mark=20)] if copier_held else []
+        copier = DutyWorld(subs=[sub(7, 1, copier_usdc, positions=held)])
+        copier.d_public_get_margin = lambda p: MARGIN_OK
+        return leader, copier, self.watch(leader)["cursor"]
+
+    def test_a_copy_that_followed_every_open_holds_the_leader_s_puts_per_dollar(self):
+        # The leader: $1,000, three sales of 0.2 of the 3,000 put (cover $600 each): full cover, then
+        # 83%, then 56%. Without the share the second and third spend more than its cash and are dropped.
+        leader, copier, cursor = self.worlds(1000, 2000)
+        sold = []
+        for n in range(3):
+            fill, cursor = self.leader_sells(leader, cursor, 0.2)
+            size, out, fraction, own = self.copier_follows(copier, fill, n)
+            sold.append(size)
+            self.assertEqual(out["status"], "executed", (n, out))
+        l_usdc, l_held = self.state(leader)
+        c_usdc, c_held = self.state(copier)
+        self.assertEqual(l_held, 0.6)
+        # Twice the money, about twice the puts, and never posted thinner than the leader.
+        self.assertTrue(1.14 <= c_held <= 1.2, (sold, c_held))
+        self.assertGreaterEqual(c_usdc / (3000 * c_held), l_usdc / (3000 * l_held) - 1e-9)
+
+    def test_a_small_open_by_a_leader_deep_in_part_collateral_is_a_small_open_for_a_late_copy(self):
+        # The leader holds 0.5 of the put on $1,000 and sells 0.01 more. A copy that holds nothing sells
+        # about as little, at full cover: never the 1.01 that "all of its cash at 66%" would be.
+        leader = DutyWorld(subs=[sub(7, 1, 1000, positions=[position(PUT, -0.5, mark=20)])])
+        copier = DutyWorld(subs=[sub(7, 1, 2000)])
+        copier.d_public_get_margin = lambda p: MARGIN_OK
+        fill, _ = self.leader_sells(leader, self.watch(leader)["cursor"], 0.01)
+        self.assertLess(self.share(fill), 0.03)
+        size, out, fraction, own = self.copier_follows(copier, fill, 0)
+        self.assertLessEqual(size, 0.02)
+        if own:
+            self.assertNotIn("collateralPct", own["instrument"])  # the copy's own account is at full cover
+        c_usdc, c_held = self.state(copier)
+        self.assertGreaterEqual(c_usdc, 3000 * c_held)
+
+    def test_a_copy_holding_less_than_the_leader_is_never_taken_past_its_action(self):
+        # Copies at every stage of having followed, with and without cash beside Derive: each own fill
+        # reads within its action, and no copy ends posted thinner than the leader's reported share.
+        for held in (0.0, 0.1, 0.3, 0.5, 0.8, 1.0):
+            for wallet in (0.0, 700.0):
+                leader = DutyWorld(subs=[sub(7, 1, 1000, positions=[position(PUT, -0.4, mark=20)])])
+                copier = DutyWorld(subs=[sub(7, 1, 2000, positions=[position(PUT, -held, mark=20)] if held else [])])
+                copier.d_public_get_margin = lambda p: MARGIN_OK
+                fill, _ = self.leader_sells(leader, self.watch(leader)["cursor"], 0.2)
+                pct = fill["instrument"]["collateralPct"]
+                size, out, fraction, own = self.copier_follows(copier, fill, "%s-%s" % (held, wallet), wallet)
+                self.assertEqual(out["status"], "executed", (held, wallet, out))
+                c_usdc, c_held = self.state(copier)
+                if size and c_held > held:
+                    self.assertGreaterEqual(c_usdc / (3000 * c_held) * 100, min(100, pct) - 1e-6, (held, wallet, size))
+
+    def test_a_full_cover_leader_is_copied_exactly_as_before(self):
+        leader, copier, cursor = self.worlds(1000, 2000)
+        fill, cursor = self.leader_sells(leader, cursor, 0.1)
+        self.assertEqual((fill["spendUsd"], "collateralPct" in fill["instrument"]), (300, False))
+        size, out, fraction, own = self.copier_follows(copier, fill, 0)
+        self.assertEqual((size, fraction), (0.2, 0.3))
+        self.assertEqual(copier.calls("public/get_margin"), [])
 
 
 class CopyWatch(InDuty):

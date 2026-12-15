@@ -49,9 +49,11 @@ Copy trading, behind the platform's switch: nothing here runs until the platform
 - **Part-collateral duties are copied at their share.** A leader's sold put posted on part collateral
   was reported as spending its full strike x size, more than its cash, so the server dropped the
   signal. Now the open carries `instrument.collateralPct`, the share its subaccount posts after it
-  (its USDC over its sold puts' full cover, from Derive's own figures), and `spendUsd` is what it
-  posted. The copy opens at that share, up to the whole percent, with its free USDC counted the same
-  way, so it is never posted thinner than the leader; Derive's margin refusal is skipped `margin`.
+  (its USDC over its sold puts' full cover, from Derive's own figures), `spendUsd` is that share of
+  the put's strike x size, and `venueCashBeforeUsd` all the USDC there. The copy sells the size whose
+  own reading comes to the action's fraction (the server holds its fill to that), capped so it is
+  never posted thinner than the leader; a copy that holds less than the leader did sells at full
+  cover. Derive's margin refusal is skipped `margin`.
 - **A position Derive liquidated is a forced close.** `copy-watch` reads Derive's liquidation history
   when a transfer shrinks an option position and reports one inside an auction as a close with
   `forced: true` and `route: "liquidation"`. Unread, the transfer stays no fill, as before.

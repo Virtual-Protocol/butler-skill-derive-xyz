@@ -557,11 +557,15 @@ JSON line with `ok`.
 - **Sold put:** contracts = spend / strike, down to Derive's step. Sold at no less than the
   leader's price less 5%.
 - **A part-collateral put** (the leader's open carries `instrument.collateralPct` under 100): the
-  copy posts the same share, rounded up to the whole percent (never thinner than the leader), and
-  contracts = spend / (strike x that share). Its free USDC is then each subaccount's USDC less
-  resting orders and that share of its sold puts' full cover, so after the open it is never posted
-  thinner than the leader. Derive decides on its margin: a refusal for margin is skipped `margin`,
-  nothing traded.
+  copy sells the size whose own `copy-watch` reading comes to the action's `cashFraction`, since the
+  server holds a copy's fill to its action on that reading (5% over stops the copy). With u the
+  copy's USDC on Derive (less resting orders), C its sold puts' strike x size now and T = u +
+  `book.cashUsd`: strike x contracts = f x T x C / (u - f x T). A copy that followed every open lands
+  on the leader's own share; it is capped so its USDC stays at least the leader's share (rounded up to
+  the whole percent) of its cover, never thinner than the leader. Where that would leave the copy's
+  own account at 98% of full cover or more (it holds less than the leader did: a late copy, say), it
+  sells at full cover as any other open. Derive decides on its margin: a refusal for margin is skipped
+  `margin`, nothing traded.
 - **Bought option:** contracts = what spend buys at the leader's price plus 5%, Derive's fee
   included, down to the step.
 - **An open's price** is held to 5% off the leader's and to 10% off Derive's mark or $1 for the whole
@@ -614,7 +618,8 @@ spot fill has `copyable: false`: it is never a signal. A position Derive liquida
 trade history as a transfer that shrinks it; one inside an auction Derive's liquidation history
 lists for that subaccount and instrument (from its start to an hour after) is reported as a close,
 `forced: true`, `route: "liquidation"`, keyed `derive-xyz:<subaccount>:liq:<trade id>`, at the
-transfer's price, with `positionFraction` and no fee. The history is read only when such a transfer
+transfer's price, with `positionFraction` and no fee. An auction that names no option marks nothing:
+a false close would have every copy buy its put back. The history is read only when such a transfer
 is seen; unread, it is said on stderr and the transfer stays no fill. An option held past its expiry that Derive no longer shows
 settled with no trade row: it is reported once as a close, `settled: true`, `route: "settlement"`,
 keyed `derive-xyz:<subaccount>:settle:<instrument>`, at its settlement value per unit (from
@@ -639,8 +644,9 @@ what it locked (a sold put) or cost (a bought option), and `venueCashBeforeUsd`,
 Derive before it, worked back from the account now through the fills since. A sold put posted on
 part collateral (its subaccount's USDC just after it, worked back the same way, under 99.5% of every
 sold put's strike x size there) carries `instrument.collateralPct`, that share; its `spendUsd` is the
-strike x size x the share it posted, and `venueCashBeforeUsd` the USDC that was free to post it, the
-premium counted. Derive keeps no share per order, so the share is the subaccount's. The server divides
+strike x size x that share, this put's part of the USDC, and `venueCashBeforeUsd` all the USDC there
+after it, the premium counted. Derive keeps no share per order, so the share is the subaccount's. A
+leader's fill and a copy's own are read the same way. The server divides
 the first by the second plus the duty wallet's own USDC, which only it reads, for the share
 copiers follow. A close carries
 `positionFraction` of what was held before it, and `fill.realisedUsd` when Derive gives it (or

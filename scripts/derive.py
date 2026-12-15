@@ -2093,15 +2093,29 @@ def copy_pct(inst_card):
     return int(min(FULL_COVER_PCT, max(low, math.ceil(v - 1e-9))))
 
 
-def part_free(account, pct):
-    """Free USDC for a new put posted at `pct`: each subaccount's USDC less its resting orders and `pct` of
-    its sold puts' full cover, never below 0. The copy's earlier puts are taken at the same share, so after
-    the open it is never posted thinner than the leader."""
-    total = 0.0
+def part_notional(account, fraction, wallet, pct, premium=0.0):
+    """The most strike x size a copy may sell on part collateral for an action of `fraction`, or 0.
+    copy-watch reports a part-collateral open as strike x size x (USDC / every sold put's cover after it)
+    out of the USDC after it, and the server holds a copy's own fill to its action's fraction on that
+    same reading (with `wallet`, the action's `book.cashUsd`, beside the USDC). So this is the size whose
+    own reading comes to `fraction`: f x T x C / (u - f x T), for u the copy's USDC (`premium` added: the
+    sale's own, which the reading counts), C its sold puts' cover now and T = u + wallet. A copy that
+    followed every open lands on the leader's own share. It is capped so the copy's USDC stays at least
+    `pct` of its cover: never thinner than the leader."""
+    u = c = 0.0
     for v in account["accounts"] if account.get("exists") else []:
-        cover = sum(p["strike"] * -p["size"] for p in v["positions"] if p.get("type") == "P" and p["size"] < 0)
-        total += max(0.0, v["usdc"] - (v.get("reserved_for_orders_usd") or 0.0) - cover * pct / 100.0)
-    return down_to_cent(total)
+        u += max(0.0, v["usdc"] - (v.get("reserved_for_orders_usd") or 0.0))
+        c += sum(p["strike"] * -p["size"] for p in v["positions"] if p.get("type") == "P" and p["size"] < 0)
+    cap = u * 100.0 / pct - c
+    paid = u + premium
+    whole = fraction * (paid + wallet)
+    by_share = float("inf") if paid <= whole + 1e-9 else whole * c / (paid - whole)
+    return max(0.0, min(by_share, cap))
+
+
+#: A copy sells on part collateral only when its account then reads under this share of full cover, the
+#: sale's premium counted: PART_COVER_BELOW with room, so its own reading is never taken for full cover.
+COPY_PART_BELOW = 0.98
 
 
 def copy_order(action, trader, key, tries=0):
@@ -2131,8 +2145,6 @@ def copy_order(action, trader, key, tries=0):
     account = read_account(trader)
     free = account["free_usd"] if account["exists"] else 0.0
     pct = copy_pct(inst_card) if verb == "open" and side == "short" else FULL_COVER_PCT
-    if pct != FULL_COVER_PCT:
-        free = part_free(account, pct)
     ns = argparse.Namespace(instrument=name, order="ioc", direct=True,
                             idempotency_key=key + (":trade:%d" % tries if tries else ":trade"),
                             label=order_label(key, "cp-"), min_premium=None,
@@ -2174,14 +2186,30 @@ def copy_order(action, trader, key, tries=0):
         fixed = fee_ceiling_usd(inst, index, mark, 0)
 
         def contracts(cash, price):
-            per_unit = parts["strike"] * pct / 100.0 if sell else \
-                price * (1 + rate) + fee_ceiling_usd(inst, index, mark, 1) - fixed
+            per_unit = parts["strike"] if sell else price * (1 + rate) + fee_ceiling_usd(inst, index, mark, 1) - fixed
             return floor_to_step(max(0.0, cash - (0 if sell else fixed)) / per_unit, step)
 
         # The share is of the copy's whole cash: Derive's free USDC plus `book.cashUsd`, the server's
         # count of the copy wallet and its other skills' free cash. Only what is at Derive can be
         # spent, fees included.
-        spend = fraction * (max(0.0, num(book.get("cashUsd"))) + free)
+        wallet = max(0.0, num(book.get("cashUsd")))
+        spend = fraction * (wallet + free)
+        if pct != FULL_COVER_PCT:
+            # The leader posted part collateral. The copy does too only where that leaves its own account
+            # clearly under full cover; else it sells at full cover, as any other open (it holds less than
+            # the leader did, a late copy for one).
+            usdc = sum(max(0.0, v["usdc"] - (v.get("reserved_for_orders_usd") or 0.0)) for v in account["accounts"]) \
+                if account["exists"] else 0.0
+            dear = max(leader_price, mark) * 1.5 / parts["strike"]  # the premium a sale may bring, per $ of strike
+            most = part_notional(account, fraction, wallet, pct)
+            notional = part_notional(account, fraction, wallet, pct, premium=most * dear)
+            held = sum(p["strike"] * -p["size"] for v in account["accounts"] for p in v["positions"]
+                       if p.get("type") == "P" and p["size"] < 0) if account["exists"] else 0.0
+            if notional > 0 and usdc + notional * dear < COPY_PART_BELOW * (held + notional):
+                spend = free = notional
+            else:
+                pct = FULL_COVER_PCT
+                ns.collateral_pct = None
         # Held to 5% off the leader's price and to the teardown's fair-close edge off Derive's mark,
         # whichever guards the copy more: a leader who crossed a wide spread is still followed, and a
         # cheap option, whose spread is often wider than 5%, still fills. The edge's dollars are for the
@@ -2961,7 +2989,7 @@ LIQUIDATION_WINDOW_MS = 3600 * 1000
 
 def mark_forced(trader, events, start):
     """Mark each option transfer that shrinks a position inside one of Derive's liquidation auctions of
-    that subaccount `forced`: Derive closed it out, and it is reported as a close. Derive's liquidation
+    that subaccount that names the option `forced`: Derive closed it out, and it is reported as a close. Derive's liquidation
     history is read only when there is such a transfer; unread, nothing is marked (a transfer is then no
     fill, as before) and the run says so on stderr."""
     pos, candidates = dict(start), []
@@ -2989,7 +3017,8 @@ def mark_forced(trader, events, start):
                          % str(exc)[:200])
         return
     for e in candidates:
-        e["forced"] = any(at and at <= e["ts"] <= at + LIQUIDATION_WINDOW_MS and (names is None or e["name"] in names)
+        # Only an auction that names the option: a false close would have every copy buy its put back.
+        e["forced"] = any(at and at <= e["ts"] <= at + LIQUIDATION_WINDOW_MS and names and e["name"] in names
                           for at, names in auctions.get(int(e["sid"]), []))
 
 
@@ -3232,13 +3261,13 @@ def watch_fill(trader, ctx, e, part, entries):
         out["venueCashBeforeUsd"] = round(max(0.0, part["cash_before"]), 6)
         share = posted_share(part) if part["side"] == "short" else None
         if share is not None and share < PART_COVER_BELOW:
-            # Part collateral: it spent the share it posted, out of USDC that was all posted after it (the
-            # premium counted). The copy posts the same share (`instrument.collateralPct`), which the
-            # server passes on untouched.
-            spend = parts["strike"] * qty * share
-            out["spendUsd"] = round(spend, 6)
-            out["venueCashBeforeUsd"] = round(max(0.0, part["usdc_after"] - (part["cover_after"] - parts["strike"] * qty)
-                                                  * share), 6)
+            # Part collateral: the subaccount's USDC backs every sold put by `share`, so this put's part of
+            # it is strike x size x share, out of all the USDC there after it (the premium counted). The
+            # copy sizes on the same measure (`part_notional`) and reads back the same way, so the
+            # server's check of a copy's own fill agrees with its action. `instrument.collateralPct`,
+            # which the server passes on untouched, tells the copy the leader's share.
+            out["spendUsd"] = round(parts["strike"] * qty * share, 6)
+            out["venueCashBeforeUsd"] = round(max(0.0, part["usdc_after"]), 6)
             out["instrument"] = {**out["instrument"], "collateralPct": round(share * 100, 2)}
     return out
 
