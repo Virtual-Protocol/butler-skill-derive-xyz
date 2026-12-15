@@ -230,7 +230,8 @@ is worth if everything were closed now, Derive's own subaccount value, and no do
 - When the buy-backs cost more than the USDC held, `freeUsd` is 0 and `held` carries an
   `underwater` row saying so; the shortfall is never hidden by a negative figure.
 - What a withdrawal gathers is the raw USDC left once the options are bought back and the orders
-  cancelled; the `withdraw` step's `usd` and `withdraw --all`'s cash row use that, not `freeUsd`.
+  cancelled; the `withdraw` step's `usd` and `withdraw --all`'s cash row (`pending` once sent, counted in
+  `withdrawalSent`) use that, not `freeUsd`.
   While an option is still open, a `--cash` withdrawal takes only Derive's headroom.
 - The portfolio's own position rows keep a sold option's signed value (negative); with `summary.cash` their
   total is Derive's `subaccount_value`.

@@ -14,16 +14,18 @@ IOC reduce-only order bounded at that limit, never past it. An option outside th
 counterparty, expired, or that Derive refuses is kept with the reason and its expiry day; an
 option left alone settles to cash at expiry, and the Butler runs the teardown again on each sync.
 `--cash` closes nothing. It is safe to run again: each run starts from what Derive holds now. The
-answer adds `empty` (nothing left but cash it sent, or dust under Derive's minimum) and
-`withdrawalSent` (what this run sent).
+answer adds `empty` (nothing left but cash it sent, or dust under Derive's minimum; a deposit still on
+its way in, or deposits that cannot be checked, are `pending` rows and keep it false), `withdrawalSent`
+(what this run sent, net of Derive's fee) and `holdUntil` when an option is kept until it settles.
 
-A copy's Stop passes `--idempotency-key` (`Stop`): the same steps and the same fair-close rule, each
+Under `--idempotency-key` (`Stop`; a copy's Stop passes `copyexit:<stopId>`): the same steps and the same fair-close rule, each
 close labelled with the key, nothing sent twice under it, and `ok`, `empty`, `withdrawalSent` (net of
 Derive's fee, over every run under the key) and `holdUntil` (unix seconds, left out when none) beside
 the answer. Its free cash does not wait behind an option that cannot be closed now: it leaves at once
 and the rest follows in a later run. While a close is only unfinished, or filled in this run, the cash
 waits, so the usual exit pays Derive's fee once. Only the withdrawal is signed by the wallet then (and
 a trading key, when the copy was stopped before it had one): cancels and closes are the key's own.
+Only a copy's Stop (`is_copy`) also waits for the copy's first deposit and forgets its setup when empty.
 
 Derive shows an account only to a key the wallet registered, so both read under the trading key
 derive.py keeps in the vault for the wallet. Cancels, closes and the withdrawal are derive.py's
@@ -76,6 +78,8 @@ STOP_TRIES = 3
 SETTLE_MARGIN_SEC = 2 * 3600
 #: Derive's balance can lag a withdrawal it has taken: the next one under a key waits this long.
 WITHDRAW_GAP_SEC = 120
+DEPOSIT_TITLE = "deposit on its way into Derive; withdrawn once it is credited"
+DEPOSIT_UNREAD = "deposits into Derive could not be checked (%s)"
 ASSET_KEPT = "not withdrawn by this skill; withdraw it at derive.xyz"
 PERP_KEPT = "a perp is not closed by this skill; close it at derive.xyz"
 
@@ -487,16 +491,59 @@ def _position(address, p, stamp, started, now, blocked=(), stop=None):
     return _close(address, p, stamp, started + BUDGET, fair, now, stop)
 
 
+def net_sent(got):
+    """What a withdrawal derive.py sent brings to the wallet: its USDC less Derive's fee (the $1 cap when
+    Derive gave none)."""
+    fee = derive.num((got.get("derive") or {}).get("fee"))
+    return max(0.0, derive.num(got.get("withdrawn_usdc")) - (fee if fee > 0 else DUST_USD))
+
+
+def hold_until(holds, now):
+    """`holdUntil` for options kept until they settle: the latest expiry and the time Derive takes to
+    credit it, at least SETTLE_MARGIN_SEC / 2 from now."""
+    return int(max(max(holds) + SETTLE_MARGIN_SEC, now() + SETTLE_MARGIN_SEC / 2))
+
+
+def arriving(address, out, deadline, now=time.time):
+    """A deposit still on its way into Derive (or deposits that could not be checked) as `pending` rows:
+    its cash shows only once credited, so the venue is not empty until then."""
+    try:
+        got = transit.deposits_in_transit(address, now, deadline)
+    except Exception as exc:  # noqa: BLE001
+        got = {"items": [], "unreadable": str(exc) or type(exc).__name__}
+    if got.get("unreadable"):
+        out["pending"].append({"key": "deposit", "title": (DEPOSIT_UNREAD % got["unreadable"])[:ROW_TITLE_MAX],
+                               "valueUsd": None, "approvalId": None})
+    for i in got.get("items") or []:
+        if i.get("deliveredAt"):
+            continue
+        ref = i.get("txHash") or (i.get("actionId") is not None and "action-%s" % i["actionId"]) or i.get("at")
+        out["pending"].append({"key": _move_id("dep", ref), "title": DEPOSIT_TITLE,
+                               "valueUsd": derive.num(i.get("amountUsd")) or None, "approvalId": None})
+    return out
+
+
 def withdraw(address, everything, now=time.time, stop=None):
-    """`stop` is a copy's Stop under its key (`Stop`), which signs, sends and counts in its own way; with
-    none this is a duty's teardown, and the answer adds this run's `empty` and `withdrawalSent`."""
+    """`stop` is a keyed exit (`Stop`), which signs, sends and counts in its own way; with none this is a
+    duty's teardown, and the answer adds this run's `empty`, `withdrawalSent` and `holdUntil`."""
     out = _withdraw(address, everything, now, stop)
     if stop is None:
-        sent = out.pop("_sent", None)
+        sent, holds = out.pop("_sent", None), out.pop("_holds", [])
+        before = len(out["pending"])
+        arriving(address, out, now() + transit.BUDGET_SEC, now)
         out["withdrawalSent"] = round(sent["valueUsd"], 2) if sent else 0
         out["empty"] = all(k.get("reason") == "below_minimum" for k in out["kept"]) \
-            and all(row is sent for row in out["pending"])
+            and all(row is sent for row in out["pending"][:before]) and len(out["pending"]) == before
+        if holds and not out["empty"]:
+            out["holdUntil"] = hold_until(holds, now)
     return out
+
+
+def _hold(out, p, rows, stop):
+    """A duty teardown's note of an option kept until it settles, for `holdUntil` (a Stop keeps its own)."""
+    if stop is None and p.get("expirySec") and any(
+            bucket == "kept" and row.get("reason") in UNCLOSABLE for bucket, row in rows):
+        out.setdefault("_holds", []).append(p["expirySec"])
 
 
 def _withdraw(address, everything, now, stop):
@@ -535,12 +582,14 @@ def _withdraw(address, everything, now, stop):
                 out[bucket].append(row)
             unfinished = stop.waits_for(p, rows) if stop else any(bucket != "moved" for bucket, _ in rows)
             left = left or unfinished
+            _hold(out, p, rows, stop)
     else:
         for p in positions:
             bucket, row = _kept(p, "position_kept", OPTION_KEPT)
             out[bucket].append(row)
             if stop:
                 stop.waits_for(p, [(bucket, row)])
+            _hold(out, p, [(bucket, row)], stop)
 
     if now() - started > BUDGET:
         out["pending"].append({"key": "cash", "title": CASH_TITLE, "valueUsd": 0, "approvalId": None})
@@ -579,6 +628,8 @@ def _withdraw(address, everything, now, stop):
         # Derive pays out on Ethereum about 20 minutes later; the next precheck no longer counts it.
         out["pending"].append({**cash, "approvalId": None})
         if not stop and got is not None:
+            if got.get("withdrawn_usdc") is not None:
+                out["pending"][-1]["valueUsd"] = round(net_sent(got), 2)
             out["_sent"] = out["pending"][-1]
     return out
 
@@ -710,8 +761,7 @@ class Stop:
         if (got or {}).get("waiting_for"):
             return None, None
         self.s.pop("card", None)
-        fee = derive.num((got.get("derive") or {}).get("fee"))
-        net = max(0.0, derive.num(got.get("withdrawn_usdc")) - (fee if fee > 0 else DUST_USD))
+        net = net_sent(got)
         self.s["withdrawn"] = round(self.s["withdrawn"] + net, 6)
         self.sent_now = round(net, 2)
         self.state.save()
@@ -746,9 +796,16 @@ def equity(view):
                                                for p in view.get("positions") or []), 2)
 
 
+def is_copy(address, key):
+    """Whether a keyed exit is a copy's Stop: the platform's copy Stop key (`copyexit:<stopId>`), or a wallet
+    a copy-setup ran for. Only then does it look for the copy's first deposit and forget its setup."""
+    return key.startswith("copyexit:") or bool(derive.setup_of(address))
+
+
 def stop_copy(address, key, everything, now=time.time):
-    """`withdraw` under a copy Stop's key: see `Stop`, and the top of this file for what it answers. The
-    caller holds the key's lock."""
+    """`withdraw` under any key: see `Stop`, and the top of this file for what it answers. The caller holds
+    the key's lock."""
+    copy = is_copy(address, key)
     derive.COPYING = True
     rail.WALLET["override"] = address
     rail.AUTO_EXECUTE = rail.IN_DUTY = True
@@ -773,15 +830,19 @@ def stop_copy(address, key, everything, now=time.time):
                 out["pending"] += rows
             if stop.sent_now is not None:
                 rows[0]["valueUsd"] = stop.sent_now
-    else:
+    elif copy:
         # A copy stopped before its first deposit landed: there is nothing to close or withdraw.
         empty = not derive.first_deposit_moving(address, stop.s, stop.listed, now())
         stop.state.save()
-    if empty:
+    else:
+        empty = stop.listed is False
+    if stop.listed is not False:
+        arriving(address, out, stop.started + transit.BUDGET_SEC, now)
+    if empty and copy:
         derive.forget_setup(address)
     out.update(empty=empty, withdrawalSent=round(stop.s["withdrawn"], 2))
     if stop.holds:
-        out["holdUntil"] = int(max(max(stop.holds) + SETTLE_MARGIN_SEC, now() + SETTLE_MARGIN_SEC / 2))
+        out["holdUntil"] = hold_until(stop.holds, now)
     return out
 
 

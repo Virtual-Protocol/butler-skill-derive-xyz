@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.2
+
+- **A duty teardown answers the venue contract in full** (`SKILL_STANDARD.md`). `empty` stays false
+  while a deposit is on its way into Derive: each undelivered one is a `pending` row with its amount, and
+  deposits that cannot be checked a `pending` row `deposit` with `valueUsd: null`. `withdrawalSent` and
+  the cash row are what reaches the wallet, less the fee Derive reports (its $1 cap when it gives none),
+  as a copy's Stop already counted. `holdUntil` comes with an option kept that cannot be closed now: its
+  expiry plus two hours, as for a copy's Stop.
+- **Any `--idempotency-key` gets the keyed exit, not only a copy's Stop.** Only a copy's Stop (key
+  `copyexit:<stopId>`, or a wallet a copy-setup ran for) waits for the copy's first deposit and forgets
+  its setup once empty; under any other key a wallet with no Derive account is empty unless Derive lists
+  a deposit on its way, and its own USDC is not read as one.
+- **A deposit's card says where the money goes** on a Butler that sets `BUTLER_TRADE_PURPOSE=1`: the
+  trade to Derive's deposit address carries `--purpose deposit --venue Derive` (the name from `SKILL.md`'s
+  `portfolio.name`), so the card reads "Deposit … to Derive". A duty's bridge to its own wallet is a move
+  and carries neither flag. An older Butler gets the plain command.
+
 ## 0.3.1
 
 Copy trading, behind the platform's switch: nothing here runs until the platform turns copying on.

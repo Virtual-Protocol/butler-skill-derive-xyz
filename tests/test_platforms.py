@@ -28,6 +28,9 @@ WALLET = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"
 
 
 REAL_LANDING = transit.landing
+#: A teardown also asks Derive for deposits on their way in; these tests are about the rest.
+NO_DEPOSITS = mock.patch.object(transit, "deposits_in_transit",
+                                lambda *a, **k: {"usd": 0.0, "items": [], "unreadable": None, "held": []})
 
 
 def setUpModule():
@@ -325,6 +328,7 @@ def view(free, orders=(), positions=()):
     return {"exists": True, "freeForNewPutsUsd": free, "openOrders": list(orders), "positions": list(positions)}
 
 
+@NO_DEPOSITS
 class Teardown(unittest.TestCase):
     def run_withdraw(self, views):
         calls = []
@@ -371,6 +375,110 @@ class Teardown(unittest.TestCase):
         self.assertEqual((out["readable"], out["freeUsd"], out["positions"]), (True, 0, []))
 
 
+@NO_DEPOSITS
+class TeardownAnswer(unittest.TestCase):
+    """What a duty teardown (no key) answers beside its rows: the standard's `empty`, `withdrawalSent` and
+    `holdUntil`."""
+    NOW = 1_800_000_000
+    NAME = "ETH-20261225-3000-C"
+    INST = {**td.Pricing.INST, "instrument_name": NAME, "amount_step": "0.01"}
+
+    def position(self, size, expiry=None, name=NAME):
+        return {"instrument": name, "size": size, "valueUsd": 3.76,
+                "expirySec": self.NOW + 864000 if expiry is None else expiry}
+
+    def teardown(self, views, everything=True, withdrawn=None, deposits=None, ticker=None):
+        reads = iter(views)
+        book = (self.INST, ticker or {"M": "19.8", "a": "21.1", "A": "39", "b": "18.0", "B": "39"}, 2800.0, 0.5)
+        answers = {"withdraw": {} if withdrawn is None else withdrawn,
+                   "close": {"filled_size": 0.19, "total_cost_usd": 4.1}}
+        with contextlib.ExitStack() as patches:
+            patches.enter_context(mock.patch.object(venue, "_read", lambda address, before=None: next(reads)))
+            patches.enter_context(mock.patch.object(venue, "_helper",
+                                                    lambda address, *argv, **kw: (answers.get(argv[0], {}), None)))
+            patches.enter_context(mock.patch.object(venue, "_book", lambda n, size: (book, None)))
+            if deposits is not None:
+                read = deposits if callable(deposits) else (lambda *a, **k: deposits)
+                patches.enter_context(mock.patch.object(transit, "deposits_in_transit", read))
+            return venue.withdraw(WALLET, everything, now=lambda: self.NOW)
+
+    def test_what_it_sent_is_net_of_derive_s_fee_and_the_cash_row_says_the_same(self):
+        for answer, net in (({"withdrawn_usdc": "12.34", "derive": {"fee": "0.4"}}, 11.94),
+                            ({"withdrawn_usdc": "12.34", "derive": {}}, 11.34),
+                            ({"withdrawn_usdc": "0.5", "derive": {"fee": "0.4"}}, 0.1),
+                            ({}, 11.34)):
+            out = self.teardown([view(12.34), view(12.34)], withdrawn=answer)
+            self.assertEqual((out["withdrawalSent"], out["pending"][0]["valueUsd"], out["empty"]), (net, net, True),
+                             answer)
+
+    def test_a_deposit_on_its_way_into_derive_keeps_it_not_empty(self):
+        on_way = {"usd": 25.0, "unreadable": None, "held": [],
+                  "items": [{"kind": "deposit", "amountUsd": 25.0, "at": self.NOW, "txHash": "0xabc", "actionId": 9}]}
+        out = self.teardown([None], deposits=on_way)
+        self.assertEqual((out["empty"], out["withdrawalSent"]), (False, 0))
+        self.assertEqual([(p["key"], p["valueUsd"]) for p in out["pending"]], [(venue._move_id("dep", "0xabc"), 25.0)])
+        out = self.teardown([view(12.34), view(12.34)], deposits=on_way)
+        self.assertEqual(([p["key"] for p in out["pending"]], out["empty"]),
+                         (["cash", venue._move_id("dep", "0xabc")], False))
+
+    def test_deposits_that_cannot_be_checked_keep_it_not_empty(self):
+        def down(*a, **k):
+            raise transit.Failed("timeout")
+        for answer in ({"usd": 0.0, "items": [], "unreadable": "rate limited", "held": []}, down):
+            out = self.teardown([None], deposits=answer)
+            self.assertEqual((out["empty"], out["pending"][0]["key"], out["pending"][0]["valueUsd"]),
+                             (False, "deposit", None))
+
+    def test_a_credited_deposit_changes_nothing(self):
+        done = {"usd": 0.0, "unreadable": None, "held": [],
+                "items": [{"kind": "deposit", "amountUsd": 25.0, "at": self.NOW, "deliveredAt": self.NOW + 60}]}
+        out = self.teardown([None], deposits=done)
+        self.assertEqual((out["empty"], out["pending"]), (True, []))
+
+    def test_hold_until_follows_the_latest_option_kept_until_it_settles(self):
+        later = self.position(0.5, expiry=self.NOW + 2_000_000, name="ETH-20270101-3000-P")
+        out = self.teardown([view(12.34, positions=[self.position(-0.19), later]), view(3)], everything=False)
+        self.assertEqual([k["reason"] for k in out["kept"]], ["position_kept", "position_kept"])
+        self.assertEqual((out["holdUntil"], out["empty"]), (self.NOW + 2_000_000 + venue.SETTLE_MARGIN_SEC, False))
+        far = self.teardown([view(12.34, positions=[self.position(-1.9)]), view(12.34)],
+                            ticker={"M": "19.8", "a": "23.0", "A": "39", "b": "18.0", "B": "39"})
+        self.assertEqual((far["kept"][0]["reason"], far["holdUntil"]),
+                         ("price_too_far", self.NOW + 864000 + venue.SETTLE_MARGIN_SEC))
+        expired = self.teardown([view(12.34, positions=[self.position(-0.19, expiry=self.NOW - 60)]), view(3)])
+        self.assertEqual(expired["holdUntil"], self.NOW - 60 + venue.SETTLE_MARGIN_SEC)
+
+    def test_a_key_is_accepted_only_on_withdraw_and_only_in_its_shape(self):
+        key = "copyexit:stop_1-a"
+        base = ["withdraw", "--address", WALLET, "--all", "--json"]
+        with mock.patch.dict(os.environ, {"BEVO_SIGNER_ADDRESS": WALLET}):
+            self.assertEqual(venue._args(base + ["--idempotency-key", key])[3], key)
+            self.assertEqual(venue._args(base + ["--idempotency-key", "a" * 96])[3], "a" * 96)
+            self.assertIsNone(venue._args(base)[3])
+            for bad in ("", "a" * 97, "copy exit", "copyexit/1", "k.1", "k\n"):
+                with self.assertRaises(rail.Refused, msg=bad):
+                    venue._args(base + ["--idempotency-key", bad])
+            with self.assertRaises(rail.Refused):
+                venue._args(["precheck", "--address", WALLET, "--idempotency-key", key])
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(venue.main(base + ["--idempotency-key", "bad key"]), 1)
+
+    def test_a_solana_wallet_under_a_key_answers_empty_with_nothing_sent(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = venue.main(["withdraw", "--address", "4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T", "--all",
+                               "--json", "--idempotency-key", "copyexit:stop_1-a"])
+        self.assertEqual(code, 0)
+        out = json.loads(buf.getvalue())
+        self.assertEqual((out["empty"], out["withdrawalSent"], out["moved"]), (True, 0, []))
+
+    def test_no_hold_until_when_nothing_waits_for_a_date(self):
+        self.assertNotIn("holdUntil", self.teardown([view(12.34), view(12.34)]))
+        closed = self.teardown([view(12.34, positions=[self.position(-0.19)]), view(12.34)])
+        self.assertEqual((closed["moved"][0]["key"], closed["empty"]), (self.NAME, True))
+        self.assertNotIn("holdUntil", closed)
+
+
+@NO_DEPOSITS
 class Closing(unittest.TestCase):
     NOW = 1_800_000_000
     NAME = "ETH-20261225-3000-C"
@@ -1367,6 +1475,7 @@ class CloseOutSteps(unittest.TestCase):
         self.assertEqual((got["withdraw"]["state"], got["withdraw"]["reason"]), ("skipped", "below_minimum"))
 
 
+@NO_DEPOSITS
 class CloseOut(unittest.TestCase):
     NOW = 1_800_000_000
     WITHDRAWING = {"usd": 25.0, "items": [{"amountUsd": 25.0, "at": NOW - 600, "operationId": "op", "id": "r"}],

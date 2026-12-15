@@ -1942,6 +1942,29 @@ class VenueExit(InDuty):
         self.assertEqual([a[:2] for a in ran], [("withdraw", "--all")])
         self.assertEqual((out["empty"], out["withdrawalSent"]), (True, out["pending"][0]["valueUsd"]))
 
+    def test_a_key_that_is_no_copy_s_closes_out_a_plain_duty_wallet_and_leaves_copy_state_alone(self):
+        world = DutyWorld(subs=[sub(7, 1, 300)])
+        with mock.patch.object(derive, "forget_setup", side_effect=AssertionError("not a copy")):
+            first = self.withdraw(world, "--idempotency-key", "dutydelete:d1")
+            again = self.withdraw(world, "--idempotency-key", "dutydelete:d1")
+        self.assertEqual(len(world.calls("private/withdraw")), 1)
+        self.assertEqual((first["ok"], first["withdrawalSent"], again["withdrawalSent"]), (True, 299.0, 299.0))
+        self.assertTrue(again["empty"])
+
+    def test_a_plain_duty_wallet_with_no_derive_account_waits_only_for_a_deposit_derive_lists(self):
+        self.vault.items.clear()
+        world = DutyWorld(subs=[], wallet_usdc={8453: 40.0})
+        out = self.withdraw(world, "--idempotency-key", "dutydelete:d2")
+        self.assertEqual((out["empty"], out["pending"], out["withdrawalSent"]), (True, [], 0))
+        # A copy's Stop reads the same USDC as a first deposit that may still be on its way.
+        self.assertFalse(self.withdraw(world, "--idempotency-key", "copyexit:d2")["empty"])
+        world.pending_deposits = [pending(40)]
+        out = self.withdraw(world, "--idempotency-key", "dutydelete:d3")
+        self.assertEqual((out["empty"], [p["title"] for p in out["pending"]]), (False, [venue.DEPOSIT_TITLE]))
+        world.pending_deposits = urllib.error.URLError("down")
+        out = self.withdraw(world, "--idempotency-key", "dutydelete:d4")
+        self.assertEqual((out["empty"], [p["key"] for p in out["pending"]]), (False, ["deposit"]))
+
     def test_under_a_key_with_cash_nothing_is_closed(self):
         world = DutyWorld(subs=[sub(7, 1, 1000, positions=[position(PUT, -0.1)])])
         out = self.withdraw(world, "--idempotency-key", "copyexit:s8", mode="--cash")
