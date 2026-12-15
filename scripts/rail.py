@@ -385,6 +385,7 @@ def duty_deposit(amount, text, key):
         state = {"key": key, "status": "filed", "expires_sec": int(time.time()) + BRIDGE_WAIT_SEC,
                  "payload": {"amount": text, "wallet": wallet, "address": address, "subaccount_id": sub,
                              "usdc_before": (account or {}).get("usdc"), "eth_before": on_eth,
+                             "eth_seen": on_eth, "eth_seen_at": int(time.time()),
                              "started": int(time.time()), "stage": "send"}}
         if on_eth + 1e-6 < amount:
             bridge = ("%.2f" % (math.ceil((amount - on_eth) * 100 - 1e-6) / 100)).rstrip("0").rstrip(".")
@@ -442,7 +443,8 @@ def follow_duty_bridge(state, key, amount):
             end_approval(key, why)
             raise Refused(why)
         return {"venue": "derive", "filed": True, "stage": "bridging", "amount_usd": amount, "wallet": p["wallet"]}
-    p.update(stage="send", sending="%.6f" % (math.floor(min(amount, on_eth) * 1e6 + 1e-6) / 1e6))
+    p.update(stage="send", sending="%.6f" % (math.floor(min(amount, on_eth) * 1e6 + 1e-6) / 1e6),
+             eth_seen=on_eth, eth_seen_at=int(time.time()))
     save_approval(state)
     return send_duty_deposit(state, key)
 
@@ -510,9 +512,16 @@ def send_duty_deposit(state, key):
 
 def sent_duty_deposit(state, out):
     import transit
-    # The last leg is a send from its own wallet on Ethereum, no `acp trade`: noted without a tradeId.
-    transit.note_deposit(out["wallet"], send={"key": state["key"], "usd": out["amount_usd"], "chainId": ETHEREUM,
-                                              "address": state["payload"]["address"]})
+    p = state["payload"]
+    # The last leg is a send from its own wallet on Ethereum, no `acp trade`: it is listed as on its way from
+    # the send, against the wallet's USDC there read before it, until Derive lists the deposit itself.
+    send = {"key": state["key"], "usd": out["amount_usd"], "chainId": ETHEREUM, "address": p["address"]}
+    tx = (out.get("send") or {}).get("transactionHash")
+    if isinstance(tx, str) and tx:
+        send["txHash"] = tx
+    if isinstance(p.get("eth_seen"), (int, float)) and isinstance(p.get("eth_seen_at"), int):
+        send["wallet"] = {"balance": p["eth_seen"], "at": p["eth_seen_at"]}
+    transit.note_deposit(out["wallet"], send=send)
     mark_approval(state, "done", outcome=out)
     watch_balance(out["wallet"], deposit=True, usdc=state["payload"].get("usdc_before"))
     return out

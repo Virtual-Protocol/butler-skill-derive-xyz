@@ -13,7 +13,9 @@ no more than $1 over it (under it, for a bought option) for the whole position. 
 IOC reduce-only order bounded at that limit, never past it. An option outside the rule, with no
 counterparty, expired, or that Derive refuses is kept with the reason and its expiry day; an
 option left alone settles to cash at expiry, and the Butler runs the teardown again on each sync.
-`--cash` closes nothing. It is safe to run again: each run starts from what Derive holds now.
+`--cash` closes nothing. It is safe to run again: each run starts from what Derive holds now. The
+answer adds `empty` (nothing left but cash it sent, or dust under Derive's minimum) and
+`withdrawalSent` (what this run sent).
 
 A copy's Stop passes `--idempotency-key` (`Stop`): the same steps and the same fair-close rule, each
 close labelled with the key, nothing sent twice under it, and `ok`, `empty`, `withdrawalSent` (net of
@@ -230,6 +232,9 @@ def moves_of(moving, wallet=None):
                 move["tradeId"] = i["tradeId"]
             if i.get("deliveredAt"):
                 move["deliveredAt"] = _iso(i["deliveredAt"])
+            kept = i.get("wallet") if isinstance(i.get("wallet"), dict) else None
+            if kept and isinstance(kept.get("balance"), (int, float)) and isinstance(kept.get("at"), (int, float)):
+                move["wallet"] = _baseline(None, kept["balance"], kept["at"])
         else:
             ref = i.get("id") or "op-%s" % (i.get("operationId") or "%s-%s" % (i.get("at"), usd))
             move = {"id": _move_id("wd", ref), "dir": "out", "usd": usd, "startedAt": _iso(i["at"]),
@@ -484,7 +489,17 @@ def _position(address, p, stamp, started, now, blocked=(), stop=None):
 
 def withdraw(address, everything, now=time.time, stop=None):
     """`stop` is a copy's Stop under its key (`Stop`), which signs, sends and counts in its own way; with
-    none this is a duty's teardown."""
+    none this is a duty's teardown, and the answer adds this run's `empty` and `withdrawalSent`."""
+    out = _withdraw(address, everything, now, stop)
+    if stop is None:
+        sent = out.pop("_sent", None)
+        out["withdrawalSent"] = round(sent["valueUsd"], 2) if sent else 0
+        out["empty"] = all(k.get("reason") == "below_minimum" for k in out["kept"]) \
+            and all(row is sent for row in out["pending"])
+    return out
+
+
+def _withdraw(address, everything, now, stop):
     mode = "all" if everything else "cash"
     out = {"venue": VENUE, "mode": mode, "moved": [], "pending": [], "kept": []}
     started = stop.started if stop else now()
@@ -563,6 +578,8 @@ def withdraw(address, everything, now=time.time, stop=None):
     else:
         # Derive pays out on Ethereum about 20 minutes later; the next precheck no longer counts it.
         out["pending"].append({**cash, "approvalId": None})
+        if not stop and got is not None:
+            out["_sent"] = out["pending"][-1]
     return out
 
 
@@ -839,7 +856,8 @@ def main(argv):
             out = {"ok": True, **_keyed(argv)}
         elif address is None:
             out = (_empty() if cmd == "precheck" else
-                   {"venue": VENUE, "mode": "all" if everything else "cash", "moved": [], "pending": [], "kept": []})
+                   {"venue": VENUE, "mode": "all" if everything else "cash", "moved": [], "pending": [], "kept": [],
+                    "empty": True, "withdrawalSent": 0})
         else:
             out = precheck(address) if cmd == "precheck" else withdraw(address, everything)
     except Exception as e:  # noqa: BLE001

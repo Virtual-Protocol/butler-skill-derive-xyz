@@ -128,8 +128,10 @@ class InADuty(unittest.TestCase):
             world.balances = {8453: 0.0, 1: 29.87}
             self.assertEqual(go()[1]["stage"], "sent")
         # The send is noted with Derive's deposit address, for `depositTo`; a plain send has no tradeId.
-        self.assertEqual(noted[1], (DUTY_WALLET, {"key": "ot:eth:1:deposit", "usd": 29.87, "chainId": 1,
-                                                  "address": DERIVE_DEPOSIT}))
+        wallet, send = noted[1]
+        self.assertEqual((wallet, send["key"], send["usd"], send["chainId"], send["address"], send["wallet"]["balance"]),
+                         (DUTY_WALLET, "ot:eth:1:deposit", 29.87, 1, DERIVE_DEPOSIT, 29.87))
+        self.assertIn("txHash", send)
 
     def test_cash_on_ethereum_is_sent_without_a_bridge(self):
         world, _, [(code, out, _)] = self.two_step(40, {1: 40.0})

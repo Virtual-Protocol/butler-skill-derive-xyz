@@ -38,6 +38,14 @@ Copy trading, behind the platform's switch: nothing here runs until the platform
   240 s. A duty's own deposit goes on through its bridge the same way, for up to 90 s.
 - **A duty low on cash can close what it holds.** The free cash its next trade needs was asked of a close too.
 - An early buy-back is reported like any other fill, so copies of the duty follow it at once.
+- **A duty's own deposit counts as on its way from the send.** Its last leg is a plain send from its
+  wallet on Ethereum, not an `acp trade`, so `moves` lists it as an `in` move from the send with
+  `wallet` (its USDC on Ethereum read before the send) until Derive lists the deposit, or for at most
+  30 minutes. A copy's setup deposits the same way.
+- **A credited deposit no longer holds a copy's Stop.** Derive's credited deposit stays listed,
+  delivered, for 30 minutes (0.3.0); the Stop and setup now wait only for one still on its way.
+- **The teardown's answer says `empty` and `withdrawalSent`** without a key too (this run's send), as
+  the venue contract asks.
 - **A duty built here is accepted as built.** Its program called the SDK's `ready` and `copy_report`
   through `getattr(bevo, ...)`, which the Butler's duty lint refuses, so the Butler patched the
   installed skill to file the duty, and the Platforms sync then stopped reading Derive (the skill no

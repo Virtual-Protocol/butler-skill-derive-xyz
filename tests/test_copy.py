@@ -1746,8 +1746,9 @@ class VenueExit(InDuty):
         ran = []
         with mock.patch.object(venue, "_helper", lambda address, *argv, **kw: ran.append(argv) or ({}, None)):
             out = self.withdraw(DutyWorld(subs=[sub(7, 1, 300)]))
-        self.assertEqual(set(out), {"venue", "mode", "moved", "pending", "kept"})
+        self.assertEqual(set(out), {"venue", "mode", "moved", "pending", "kept", "empty", "withdrawalSent"})
         self.assertEqual([a[:2] for a in ran], [("withdraw", "--all")])
+        self.assertEqual((out["empty"], out["withdrawalSent"]), (True, out["pending"][0]["valueUsd"]))
 
     def test_under_a_key_with_cash_nothing_is_closed(self):
         world = DutyWorld(subs=[sub(7, 1, 1000, positions=[position(PUT, -0.1)])])

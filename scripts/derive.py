@@ -1843,7 +1843,8 @@ def deposit_listed(wallet, deadline=None):
     """Whether Derive lists a deposit of this wallet's that it has not credited yet; None when that cannot
     be told."""
     got = transit.deposits_in_transit(wallet, deadline=deadline)
-    return True if got["items"] else None if got["unreadable"] else False
+    # A credited deposit stays listed, delivered, for 30 minutes: it is no longer on its way.
+    return True if any(not i.get("deliveredAt") for i in got["items"]) else None if got["unreadable"] else False
 
 
 def deposit_landing(s, equity, listed, now):

@@ -60,6 +60,8 @@ DELIVERED_KEEP_SEC = 1800
 SEND_KEEP_SEC = 86400
 SEND_EARLY_SEC = 120
 SEND_SHARE = 0.9
+#: How long a send of this wallet's own is listed before Derive shows it; Derive lists one within minutes.
+OWN_SEND_LIST_SEC = 1800
 UNDER_MINIMUM_TITLE = "Deposit under Derive's minimum, waiting for a later deposit to top it up"
 FORFEITED_TITLE = "Deposit under Derive's minimum, kept by Derive's security module"
 
@@ -471,6 +473,37 @@ def _trade_ids(address, items):
                 break
 
 
+def _own_sends(address, rows, items, now):
+    """A send from this wallet straight to Derive's deposit address (no `acp trade`, so no transfer record
+    of the server's covers it), on its way from the send until Derive lists the deposit, for at most
+    OWN_SEND_LIST_SEC. Derive's own row, pending or credited, then stands for it, and its item in `items`
+    gets the send's wallet baseline."""
+    listed = {str(r.get("tx_hash")).lower() for r in rows if r.get("tx_hash")}
+    by_tx = {str(i["txHash"]).lower(): i for i in items if i.get("txHash")}
+    out = []
+    for x in (_read().get("sends") or {}).get(address.lower(), []):
+        w, usd, at = x.get("wallet"), x.get("usd"), x.get("at")
+        if not isinstance(w, dict) or not isinstance(usd, (int, float)) or not isinstance(at, (int, float)):
+            continue
+        tx = str(x.get("txHash") or "").lower()
+        if tx and tx in by_tx:
+            by_tx[tx]["wallet"] = {"balance": w.get("balance"), "at": w.get("at")}
+        if now() - at > OWN_SEND_LIST_SEC:
+            continue
+        if tx:
+            if tx in listed:
+                continue
+        elif any(SEND_SHARE * usd <= (_amount_usd(r) or 0) <= usd + 0.01
+                 and int(r.get("timestamp") or 0) / 1000 >= at - SEND_EARLY_SEC for r in rows):
+            continue
+        item = {"kind": "deposit", "amountUsd": round(usd, 2), "at": int(at), "status": "sent",
+                "wallet": {"balance": w.get("balance"), "at": w.get("at")}, "sendKey": x.get("key")}
+        if x.get("txHash"):
+            item["txHash"] = x["txHash"]
+        out.append(item)
+    return out
+
+
 def deposit_recent(address, now=time.time):
     at = (_read().get("deposits") or {}).get(address.lower())
     return isinstance(at, (int, float)) and now() - at < DEPOSIT_RECENT_SEC
@@ -584,6 +617,9 @@ def deposits_in_transit(address, now=time.time, deadline=None):
         out["usd"] += usd
         out["items"].append({"kind": "deposit", "amountUsd": round(usd, 2), "at": int(int(r.get("timestamp") or 0) / 1000),
                              "status": status, "txHash": r.get("tx_hash"), "actionId": r.get("action_id")})
+    for item in _own_sends(address, rows, out["items"], now):
+        out["usd"] += item["amountUsd"]
+        out["items"].append(item)
     out["usd"] = round(out["usd"], 6)
     if out["items"]:
         _trade_ids(address, out["items"])
