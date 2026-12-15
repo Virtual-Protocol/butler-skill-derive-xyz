@@ -141,7 +141,7 @@ class AWithdrawal(td.Harness):
         world = self.first_sent()
         world.history = [{"operation_id": "7576740", "status": "Requested", "amount": "5",
                           "timestamp": int(time.time() * 1000)}]
-        with mock.patch.object(derive.transit, "_scan", lambda *a: (set(), set(), {}, None)):
+        with mock.patch.object(derive.transit, "_scan", lambda *a: ({}, set(), {}, None)):
             code, _, err = self.run_cli(world, *self.args("k:w2"))
         self.assertEqual(code, 2)
         self.assertIn("has not landed on Ethereum yet", err)
@@ -151,7 +151,7 @@ class AWithdrawal(td.Harness):
         world = self.first_sent()
         world.history = [{"operation_id": "7576740", "status": "Settled", "amount": "5",
                           "timestamp": int(time.time() * 1000)}]
-        with mock.patch.object(derive.transit, "_scan", lambda *a: (set(), set(), {}, None)):
+        with mock.patch.object(derive.transit, "_scan", lambda *a: ({}, set(), {}, None)):
             code, _, err = self.send(world, "k:w2")
         self.assertEqual(code, 0, err)
         self.assertEqual(len(world.calls("private/withdraw")), 2)
@@ -159,11 +159,11 @@ class AWithdrawal(td.Harness):
     def test_unreadable_proof_blocks_and_the_owner_can_still_ask_again(self):
         world = self.first_sent()
         world.d_private_get_withdrawal_history = lambda p: td.urllib.error.URLError("down")
-        with mock.patch.object(derive.transit, "_scan", lambda *a: (set(), set(), {}, "Ethereum unreachable")):
+        with mock.patch.object(derive.transit, "_scan", lambda *a: ({}, set(), {}, "Ethereum unreachable")):
             code, _, err = self.run_cli(world, *self.args("k:w2"))
         self.assertEqual(code, 2)
         self.assertIn("could not be checked", err)
-        with mock.patch.object(derive.transit, "_scan", lambda *a: (set(), set(), {}, "Ethereum unreachable")):
+        with mock.patch.object(derive.transit, "_scan", lambda *a: ({}, set(), {}, "Ethereum unreachable")):
             code, _, err = self.send(world, "k:w3", "--another")
         self.assertEqual(code, 0, err)
         self.assertEqual(len(world.calls("private/withdraw")), 2)
@@ -171,7 +171,7 @@ class AWithdrawal(td.Harness):
     def test_the_account_shows_it_on_its_way_until_it_lands(self):
         world = td.World(subs=[td.sub(7, 1, "12.34")])
         world.d_private_withdraw = lambda p: {"status": "requested", "operation_id": 7576740}
-        with mock.patch.object(derive.transit, "_scan", lambda *a: (set(), set(), {}, None)):
+        with mock.patch.object(derive.transit, "_scan", lambda *a: ({}, set(), {}, None)):
             self.send(world, "k:w1")
         on_the_way = account.withdrawals_on_the_way(td.OWNER)
         [item] = on_the_way["items"]

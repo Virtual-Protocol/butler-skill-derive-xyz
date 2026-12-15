@@ -145,7 +145,8 @@ STEP_LABELS = {"cancel_orders": "Cancel open orders", "close_positions": "Close 
 HELD_REASONS = ("price_too_far", "no_counterparty", "position_kept")
 
 
-def steps(out, moving, reasons):
+def steps(out, moving, reasons, cash=None):
+    cash = out["freeUsd"] if cash is None else cash
     orders, positions = out["orders"], out["positions"]
     rows = []
 
@@ -163,14 +164,14 @@ def steps(out, moving, reasons):
     else:
         add("close_positions", "skipped", count=0)
     items = moving.get("items") or []
-    leaving = [i for i in items if i.get("kind") != "deposit"]
-    arriving = sum(i.get("amountUsd") or 0 for i in items if i.get("kind") == "deposit")
+    leaving = [i for i in items if i.get("kind") != "deposit" and not i.get("deliveredAt")]
+    arriving = sum(i.get("amountUsd") or 0 for i in items if i.get("kind") == "deposit" and not i.get("deliveredAt"))
     if leaving:
-        add("withdraw", "current", usd=round(sum(i.get("amountUsd") or 0 for i in leaving) + out["freeUsd"], 2),
+        add("withdraw", "current", usd=round(sum(i.get("amountUsd") or 0 for i in leaving) + cash, 2),
             since=_iso(min(i["at"] for i in leaving)))
-    elif out["freeUsd"] > 0 or arriving > 0:
+    elif cash > 0 or arriving > 0:
         add("withdraw", "pending" if orders or positions or arriving > 0 else "current",
-            usd=round(out["freeUsd"] + arriving, 2))
+            usd=round(cash + arriving, 2))
     elif any(h["key"] == "dust" for h in out["held"]):
         add("withdraw", "skipped", usd=0, reason="below_minimum")
     else:
@@ -178,18 +179,55 @@ def steps(out, moving, reasons):
     return rows
 
 
+MOVE_ID = re.compile(r"[^A-Za-z0-9:_.-]")
+
+
+def _move_id(*parts):
+    return MOVE_ID.sub("-", ":".join(str(p) for p in parts))[:80]
+
+
+def _tx(value):
+    return value if isinstance(value, str) and 0 < len(value) <= 120 else None
+
+
+def _baseline(seen, balance, at):
+    return {"chainId": seen.get("chainId", 1) if seen else 1, "token": seen.get("token", transit.USDC) if seen
+            else transit.USDC, "balance": balance, "at": _iso(at)}
+
+
+def moves_of(moving, wallet=None):
+    out = []
+    for i in moving.get("items") or []:
+        usd = round(float(i.get("amountUsd") or 0), 2)
+        if i.get("kind") == "deposit":
+            ref = i.get("txHash") or (i.get("actionId") is not None and "action-%s" % i["actionId"]) \
+                or "%s-%s" % (i.get("at"), usd)
+            move = {"id": _move_id("dep", ref), "dir": "in", "usd": usd, "startedAt": _iso(i["at"])}
+            if _tx(i.get("txHash")):
+                move["txHash"] = i["txHash"]
+            if i.get("tradeId"):
+                move["tradeId"] = i["tradeId"]
+            if i.get("deliveredAt"):
+                move["deliveredAt"] = _iso(i["deliveredAt"])
+        else:
+            ref = i.get("id") or "op-%s" % (i.get("operationId") or "%s-%s" % (i.get("at"), usd))
+            move = {"id": _move_id("wd", ref), "dir": "out", "usd": usd, "startedAt": _iso(i["at"]),
+                    "maxFeeUsd": float(derive.WITHDRAW_MAX_FEE_USD)}
+            if _tx(i.get("txHash")):
+                move["txHash"] = i["txHash"]
+            if i.get("deliveredAt"):
+                move["deliveredAt"] = _iso(i["deliveredAt"])
+            kept = i.get("wallet") if isinstance(i.get("wallet"), dict) else None
+            if kept and isinstance(kept.get("balance"), (int, float)) and isinstance(kept.get("at"), (int, float)):
+                move["wallet"] = _baseline(wallet, kept["balance"], kept["at"])
+            elif wallet and wallet["readAt"] <= i["at"]:
+                move["wallet"] = _baseline(wallet, wallet["balance"], wallet["readAt"])
+        out.append(move)
+    return out
+
+
 def moving_now(address, has_account, now=time.time, deadline=None):
     return transit.in_transit(address, now, account=has_account, deadline=deadline)
-
-
-def _closed_value(p):
-    value = p["valueUsd"]
-    if value is None:
-        return None
-    parts = account.derive_parts(p["instrument"]) or {}
-    if parts.get("type") == "P" and p["size"] < 0:
-        return round(max(float(parts["strike"]) * -p["size"] + value, 0.0), 2)
-    return abs(value)
 
 
 def close_out(address, view, now=time.time, deadline=None, moving=None):
@@ -200,25 +238,53 @@ def close_out(address, view, now=time.time, deadline=None, moving=None):
         moving = moving_now(address, view is not None, now, deadline)
     if moving["unreadable"]:
         raise rail.Unreadable(moving["unreadable"])
-    out = {"freeUsd": 0, "inTransitUsd": round(moving["usd"], 2), "positions": [], "orders": [], "held": [],
-           "holdUntil": None}
+    moves = moves_of(moving)
+    out = {"freeUsd": 0, "inTransitUsd": round(sum(m["usd"] for m in moves if not m.get("deliveredAt")), 2),
+           "positions": [], "orders": [], "held": [], "holdUntil": None}
     out["held"].extend(moving.get("held") or [])
+    unset = [i for i in moving.get("items") or [] if i.get("kind") != "deposit" and not i.get("wallet")]
+    if out["inTransitUsd"] > 0 or unset:
+        read_at = int(now())
+        seen = transit.landing(address, deadline or now() + transit.BUDGET_SEC, now)
+        if seen and out["inTransitUsd"] > 0:
+            out["landing"] = seen
+        if seen:
+            for i in unset:
+                if i.get("id"):
+                    transit.note_baseline(address, i["id"], seen["balance"], read_at)
+            moves = moves_of(moving, {**seen, "readAt": read_at})
+    out["moves"] = moves
+    sent_to = transit.deposit_to(address)
+    if sent_to:
+        out["depositTo"] = sent_to
     if view is None:
         out["steps"] = steps(out, moving, set())
         return out
     positions, orders = view.get("positions") or [], view.get("openOrders") or []
     if len(positions) > ROWS_MAX or len(orders) > ROWS_MAX:
         raise rail.Unreadable("too many positions or orders to list")
-    free = float(view.get("freeForNewPutsUsd") or 0)
-    out["freeUsd"] = free if free > DUST_USD else 0
+    reserves = [account.resting_reserve([o], account.derive_parts) for o in orders]
+    reserved = sum(held for held, calls in reserves if held > 0 and not calls)
+    buyback = sum(abs(p["valueUsd"]) for p in positions if p["size"] < 0 and p["valueUsd"] is not None)
+    usdc = view.get("usdc")
+    if usdc is None:
+        cash = max(float(view.get("freeForNewPutsUsd") or 0), 0.0)
+        spare = cash
+    else:
+        cash = max(float(usdc) - buyback, 0.0)
+        spare = max(cash - reserved, 0.0)
+    out["freeUsd"] = round(spare, 2) if cash > DUST_USD else 0
     seconds = PRICE_SECONDS if deadline is None else min(PRICE_SECONDS, deadline - now())
     later, reasons = [], set()
     for p, row in zip(positions, _prices(positions, now, seconds)):
         if not row["closable"]:
             reasons.add(row.get("reason") or "no_counterparty")
         expiry = p.get("expirySec") or 0
+        sold = p["size"] < 0
+        title = _title(p)
         out["positions"].append({
-            "key": str(p["instrument"])[:120], "title": _title(p)[:ROW_TITLE_MAX], "valueUsd": _closed_value(p),
+            "key": str(p["instrument"])[:120], "title": title[:ROW_TITLE_MAX],
+            "valueUsd": None if p["valueUsd"] is None else (0.0 if sold else abs(p["valueUsd"])),
             "size": p["size"], "fairPrice": row["fairPrice"], "fairSource": "mark" if row["fairPrice"] else None,
             "closePrice": row["closePrice"], "entryPrice": p.get("entryPricePerUnitUsd"),
             "expiresAt": _iso(expiry) if expiry else None, "closable": row["closable"]})
@@ -230,9 +296,13 @@ def close_out(address, view, now=time.time, deadline=None, moving=None):
         out["orders"].append({"key": str(o["orderId"])[:120], "title": ("%s %s %s at $%s" % (
             o["side"], account.js_str(o["size"] - o["filledSize"]), o["instrument"],
             account.usd2(o["limitPricePerUnitUsd"])))[:ROW_TITLE_MAX], "reservedUsd": round(held, 2) if held > 0 and not calls else None})
-    if 0.01 <= free <= DUST_USD:
-        out["held"].append({"key": "dust", "title": DUST_TITLE, "valueUsd": round(free, 2)})
-    out["steps"] = steps(out, moving, reasons)
+    if 0.01 <= cash <= DUST_USD:
+        out["held"].append({"key": "dust", "title": DUST_TITLE, "valueUsd": round(cash, 2)})
+    if usdc is not None and buyback > float(usdc) + 0.005:
+        out["held"].append({"key": "underwater", "valueUsd": 0, "title": (
+            "Buying back the sold options costs $%s, more than the $%s USDC held: cash counts as $0" % (
+                account.usd2(buyback), account.usd2(float(usdc))))[:ROW_TITLE_MAX]})
+    out["steps"] = steps(out, moving, reasons, cash if cash > DUST_USD else 0)
     return out
 
 
@@ -255,11 +325,20 @@ def precheck(address, now=time.time):
         return _unreadable(exc)
     out = {"venue": VENUE, "readable": True, "reason": None, "freeUsd": got["freeUsd"],
            "inTransitUsd": got["inTransitUsd"],
-           "positions": [{k: p[k] for k in ("key", "title", "valueUsd", "closable")} for p in got["positions"]],
+           "positions": [{k: p[k] for k in POSITION_FIELDS if p.get(k) is not None} for p in got["positions"]],
            "orders": got["orders"], "steps": got["steps"]}
     if got["held"]:
         out["held"] = got["held"]
+    if got.get("landing"):
+        out["landing"] = got["landing"]
+    out["moves"] = got["moves"]
+    if got.get("depositTo"):
+        out["depositTo"] = got["depositTo"]
     return out
+
+
+POSITION_FIELDS = ("key", "title", "valueUsd", "closable", "size", "fairPrice", "fairSource",
+                   "closePrice", "entryPrice", "expiresAt")
 
 
 def _helper(address, *argv, timeout=40, deadline=None, now=time.time):
@@ -420,7 +499,9 @@ def withdraw(address, everything, now=time.time):
             raise
         out["pending"].append({"key": "cash", "title": CASH_TITLE, "valueUsd": 0, "approvalId": None})
         return out
-    free = float(view.get("freeForNewPutsUsd") or 0)
+    usdc = view.get("usdc")
+    free = float(usdc) if usdc is not None and not (view.get("positions") or []) else float(
+        view.get("freeForNewPutsUsd") or 0)
     if free < 0.01:
         return out
     if free <= DUST_USD:

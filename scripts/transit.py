@@ -9,7 +9,10 @@ is over, surest proof first, when the `tx_hash` Derive's history gives for its o
 Ethereum transaction paying the wallet from Derive's payout address for the amount asked (less the fee
 Derive may take); when such a transfer lands at or after the block the record was made in; or when
 Derive's own withdrawal history shows its operation settled. A failed withdrawal, one not seen after an hour, or a
-read that cannot tell is `unreadable`, never zero. `clear` removes a record only with that proof.
+read that cannot tell is `unreadable`, never zero. A record proven over stays listed as delivered for 30
+minutes, then is dropped. `clear` removes a record only with that proof. A deposit `derive.py deposit`
+plans or files is noted with its key, amount and Derive's deposit address, and with the `acp trade` id once
+known (`derive.py deposit-sent`), so a deposit Derive lists as pending is reported with that id.
 
 The ledger lives under $BEVO_SKILL_DATA_DIR/derive-xyz, which a chat command, a duty run and the
 portfolio sync share whatever their HOME is; without that variable it is in the skill's state directory.
@@ -53,6 +56,10 @@ DEPOSIT_APPLIED = ("applied", "applied_with_fallback")
 ACTION_PAGE = 1000
 ACTION_PAGES = 5
 ACTION_MARGIN_MS = 10 * 60 * 1000
+DELIVERED_KEEP_SEC = 1800
+SEND_KEEP_SEC = 86400
+SEND_EARLY_SEC = 120
+SEND_SHARE = 0.9
 UNDER_MINIMUM_TITLE = "Deposit under Derive's minimum, waiting for a later deposit to top it up"
 FORFEITED_TITLE = "Deposit under Derive's minimum, kept by Derive's security module"
 
@@ -79,7 +86,9 @@ def _read():
     data = data if isinstance(data, dict) else {}
     return {"records": data.get("records") if isinstance(data.get("records"), dict) else {},
             "consumed": data.get("consumed") if isinstance(data.get("consumed"), dict) else {},
-            "deposits": data.get("deposits") if isinstance(data.get("deposits"), dict) else {}}
+            "deposits": data.get("deposits") if isinstance(data.get("deposits"), dict) else {},
+            "sends": data.get("sends") if isinstance(data.get("sends"), dict) else {},
+            "depositTo": data.get("depositTo") if isinstance(data.get("depositTo"), dict) else {}}
 
 
 def _write(data):
@@ -131,13 +140,35 @@ def _latest(deadline, now):
     return int(_chain("eth_blockNumber", [], deadline, now), 16)
 
 
+def wallet_usdc(address, deadline, now=time.time):
+    data = "0x70a08231" + address[2:].lower().rjust(64, "0")
+    return int(_chain("eth_call", [{"to": USDC, "data": data}, "latest"], deadline, now), 16) / 1e6
+
+
+def landing(address, deadline, now=time.time):
+    try:
+        return {"chainId": 1, "token": USDC, "balance": round(wallet_usdc(address, deadline, now), 6)}
+    except (Failed, rail.Refused, rail.Unreadable, ValueError, TypeError):
+        return None
+
+
 def begin(wallet, amount_usd, max_fee_usd, now=time.time):
     try:
         block = _latest(now() + RECORD_BLOCK_SEC, now)
     except (Failed, rail.Unreadable, ValueError, TypeError):
         block = None
+    read_at = int(now())
+    try:
+        balance = round(wallet_usdc(wallet, now() + RECORD_BLOCK_SEC, now), 6)
+    except (Failed, rail.Refused, rail.Unreadable, ValueError, TypeError):
+        balance = None
+    if balance is None:
+        # Without its baseline the landed money would count twice; the same key tries again.
+        raise rail.Unreadable("the wallet's USDC on Ethereum could not be read before the withdrawal, so nothing "
+                              "was withdrawn; run the same command again")
     rec = {"id": uuid.uuid4().hex, "amountUsd": float(amount_usd), "maxFeeUsd": float(max_fee_usd),
            "at": int(now()), "operationId": None, "block": block, "scanned": None}
+    rec["wallet"] = {"balance": balance, "at": min(read_at, rec["at"])}
     try:
         _update(lambda d: d["records"].setdefault(wallet.lower(), []).append(rec))
     except OSError as exc:
@@ -248,7 +279,7 @@ def _transfer_log(log):
 
 
 def _scan(address, records, consumed, now, deadline):
-    confirmed, used, progress, error = set(), set(consumed), {}, None
+    confirmed, used, progress, error = {}, set(consumed), {}, None
     try:
         latest = _latest(deadline, now)
         starts = {}
@@ -278,7 +309,7 @@ def _scan(address, records, consumed, now, deadline):
                     if r.get("block") is None and _block_time(t["block"], now, deadline) < r["at"]:
                         continue
                     used.add(t["id"])
-                    confirmed.add(r["id"])
+                    confirmed[r["id"]] = {"block": t["block"], "tx": t["id"].split(":")[0]}
                     break
             for r in todo():
                 if starts[r["id"]] <= hi:
@@ -313,21 +344,28 @@ def _tx_proof(address, record, tx, used, deadline, now):
         except (KeyError, TypeError, ValueError):
             continue
         if lid not in used and low <= usd <= record["amountUsd"] + 1e-6:
-            return lid
+            return lid, _block_number(receipt)
     return None
+
+
+def _block_number(receipt):
+    try:
+        return int(receipt["blockNumber"], 16)
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def _prove_by_tx(address, records, rows, used, deadline, now):
     txs = {row["op"]: row["tx"] for row in rows if row["op"] and row.get("tx")}
-    confirmed, taken = set(), set()
+    confirmed, taken = {}, set()
     for r in sorted(records, key=lambda r: r["at"]):
         tx = txs.get(r.get("operationId") or "")
         if not tx or deadline - now() < 1:
             continue
-        lid = _tx_proof(address, r, tx, used | taken, deadline, now)
-        if lid:
-            confirmed.add(r["id"])
-            taken.add(lid)
+        proof = _tx_proof(address, r, tx, used | taken, deadline, now)
+        if proof:
+            confirmed[r["id"]] = {"block": proof[1], "tx": tx}
+            taken.add(proof[0])
     return confirmed, taken
 
 
@@ -347,11 +385,15 @@ def _prune(data, now):
             del data["consumed"][wallet]
 
 
-def _apply(key, confirmed, used, progress, settled_ids, now):
+def _apply(key, confirmed, used, progress, settled_ids, now, landed=None):
     def change(d):
         kept = []
         for r in d["records"].get(key, []):
-            if r["id"] in confirmed or r["id"] in settled_ids:
+            if landed is not None and r["id"] in landed and not r.get("deliveredAt"):
+                r.update(landed[r["id"]])
+            elif r["id"] in confirmed or r["id"] in settled_ids:
+                continue
+            if r.get("deliveredAt") and now() - r["deliveredAt"] >= DELIVERED_KEEP_SEC:
                 continue
             if r["id"] in progress:
                 r["scanned"] = max(r.get("scanned") or 0, progress[r["id"]])
@@ -368,16 +410,65 @@ def _apply(key, confirmed, used, progress, settled_ids, now):
         sys.stderr.write("transit: could not update the withdrawal ledger: %s\n" % exc)
 
 
-def note_deposit(wallet, now=time.time):
+def _prune_sends(d, now):
+    for w in list(d["sends"]):
+        d["sends"][w] = [x for x in d["sends"][w] if isinstance(x, dict) and now() - (x.get("at") or 0) < SEND_KEEP_SEC]
+        if not d["sends"][w]:
+            del d["sends"][w]
+
+
+def note_deposit(wallet, now=time.time, send=None):
     def change(d):
         d["deposits"] = {w: at for w, at in d["deposits"].items() if now() - at < DEPOSIT_RECENT_SEC}
         d["deposits"][wallet.lower()] = int(now())
+        _prune_sends(d, now)
+        if send:
+            kept = [x for x in d["sends"].get(wallet.lower(), []) if x.get("key") != send.get("key")]
+            d["sends"][wallet.lower()] = kept + [dict(send, at=int(now()))]
+            if send.get("address") and send.get("chainId"):
+                to = {"chainId": int(send["chainId"]), "address": send["address"]}
+                d["depositTo"][wallet.lower()] = [x for x in d["depositTo"].get(wallet.lower(), []) if x != to] + [to]
     try:
         _update(change)
     except OSError as exc:
         sys.stderr.write("transit: could not note a deposit: %s\n" % exc)
         return False
     return True
+
+
+def note_trade(wallet, key, trade_id, now=time.time):
+    found = []
+
+    def change(d):
+        _prune_sends(d, now)
+        for x in d["sends"].get(wallet.lower(), []):
+            if x.get("key") == key:
+                x["tradeId"] = str(trade_id)
+                found.append(x)
+    try:
+        _update(change)
+    except OSError as exc:
+        sys.stderr.write("transit: could not note a deposit's trade: %s\n" % exc)
+        return False
+    return bool(found)
+
+
+def deposit_to(address):
+    return list((_read().get("depositTo") or {}).get(address.lower()) or [])
+
+
+def _trade_ids(address, items):
+    sends = sorted((x for x in (_read().get("sends") or {}).get(address.lower(), [])
+                    if x.get("tradeId") and isinstance(x.get("usd"), (int, float))), key=lambda x: x["at"])
+    used = set()
+    for item in sorted(items, key=lambda i: i["at"]):
+        for x in sends:
+            if x["key"] in used or item["at"] < x["at"] - SEND_EARLY_SEC:
+                continue
+            if SEND_SHARE * x["usd"] <= item["amountUsd"] <= x["usd"] + 0.01:
+                item["tradeId"] = x["tradeId"]
+                used.add(x["key"])
+                break
 
 
 def deposit_recent(address, now=time.time):
@@ -415,11 +506,24 @@ def _applied_actions(since_ms, deadline, now):
             raise Failed("Derive's action history came without a list")
         for a in actions:
             if isinstance(a, dict) and a.get("action_id") is not None:
-                statuses[int(a["action_id"])] = str(a.get("status") or "")
+                statuses[int(a["action_id"])] = {"status": str(a.get("status") or ""), "at": _ms(a.get("updated_at"))}
         pages = int((got.get("pagination") or {}).get("num_pages") or 0)
         if page >= pages:
             return statuses
     raise Failed("Derive's action history is too long to check")
+
+
+def _ms(value):
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return None
+    return n / 1000 if n > 1e11 else (n or None)
+
+
+def _action(applied, row):
+    got = applied.get(_action_id(row)) if _action_id(row) is not None else None
+    return (got.get("status"), got.get("at")) if isinstance(got, dict) else (got, None)
 
 
 def _amount_usd(row):
@@ -465,15 +569,24 @@ def deposits_in_transit(address, now=time.time, deadline=None):
         if status not in DEPOSIT_WAITING:
             out["unreadable"] = out["unreadable"] or "a Derive deposit has a status this skill does not know (%s)" % status
             continue
-        if status == "confirmed" and _action_id(r) is not None and applied.get(_action_id(r)) in DEPOSIT_APPLIED:
+        state, credited = _action(applied, r) if status == "confirmed" else (None, None)
+        if state in DEPOSIT_APPLIED:
+            if usd is not None and credited and now() - credited < DELIVERED_KEEP_SEC:
+                seen = int(int(r.get("timestamp") or 0) / 1000)
+                out["items"].append({"kind": "deposit", "amountUsd": round(usd, 2),
+                                     "at": min(seen, int(credited)) if seen else int(credited), "status": status,
+                                     "txHash": r.get("tx_hash"), "actionId": r.get("action_id"),
+                                     "deliveredAt": int(credited)})
             continue
         if usd is None:
             out["unreadable"] = out["unreadable"] or "a Derive deposit of an asset this skill cannot price is on its way"
             continue
         out["usd"] += usd
         out["items"].append({"kind": "deposit", "amountUsd": round(usd, 2), "at": int(int(r.get("timestamp") or 0) / 1000),
-                             "status": status, "txHash": r.get("tx_hash")})
+                             "status": status, "txHash": r.get("tx_hash"), "actionId": r.get("action_id")})
     out["usd"] = round(out["usd"], 6)
+    if out["items"]:
+        _trade_ids(address, out["items"])
     if under >= 0.01:
         out["held"].append({"key": "deposit_below_minimum", "title": UNDER_MINIMUM_TITLE, "valueUsd": round(under, 2)})
     if forfeited >= 0.01:
@@ -492,9 +605,46 @@ def in_transit(address, now=time.time, account=True, deadline=None):
     out["unreadable"] = out["unreadable"] or got["unreadable"]
     if got["held"]:
         out["held"] = got["held"]
-    if got["items"] and not account:
+    if any(not i.get("deliveredAt") for i in got["items"]) and not account:
         note_deposit(address, now)
     return out
+
+
+def _landed_at(proof, deadline, now):
+    if proof.get("block") is not None and deadline - now() >= 1:
+        try:
+            return _block_time(proof["block"], now, deadline)
+        except (Failed, rail.Refused, rail.Unreadable, KeyError, ValueError, TypeError):
+            pass
+    return int(now())
+
+
+def _landed(at, tx):
+    return {"deliveredAt": at, **({"txHash": tx} if tx else {})}
+
+
+def _item(r, tx=None):
+    item = {"amountUsd": r["amountUsd"], "at": r["at"], "operationId": r.get("operationId"), "id": r["id"]}
+    if r.get("txHash") or tx:
+        item["txHash"] = r.get("txHash") or tx
+    if r.get("deliveredAt"):
+        item["deliveredAt"] = r["deliveredAt"]
+    if isinstance(r.get("wallet"), dict):
+        item["wallet"] = dict(r["wallet"])
+    return item
+
+
+def note_baseline(address, rid, balance, at):
+    def change(d):
+        for r in d["records"].get(address.lower(), []):
+            if r["id"] == rid and not isinstance(r.get("wallet"), dict) and int(at) <= r["at"]:
+                r["wallet"] = {"balance": balance, "at": int(at)}
+    try:
+        _update(change)
+    except OSError as exc:
+        sys.stderr.write("transit: could not note a withdrawal's wallet balance: %s\n" % exc)
+        return False
+    return True
 
 
 def withdrawals_in_transit(address, now=time.time, account=True, deadline=None):
@@ -502,25 +652,41 @@ def withdrawals_in_transit(address, now=time.time, account=True, deadline=None):
     out = {"usd": 0.0, "items": [], "unreadable": None}
     key = address.lower()
     data = _read()
-    records = list(data["records"].get(key) or [])
+    every = list(data["records"].get(key) or [])
+    delivered = [r for r in every if r.get("deliveredAt") and now() - r["deliveredAt"] < DELIVERED_KEEP_SEC]
+    records = [r for r in every if not r.get("deliveredAt")]
     consumed = [c["id"] for c in data["consumed"].get(key, [])]
 
+    def finish(landed=None):
+        for r in sorted(delivered + [dict(r, **landed[r["id"]]) for r in records if r["id"] in (landed or {})],
+                        key=lambda r: r["at"]):
+            out["usd"] += r["amountUsd"]
+            out["items"].append(_item(r))
+        out["items"].sort(key=lambda i: i["at"])
+        return out
+
     if not records:
+        if len(delivered) < len(every):
+            _apply(key, set(), set(), {}, set(), now, {})
         if not account:
-            return out
+            return finish()
         try:
             rows = _history(address)
         except (Failed, rail.Refused, rail.Unreadable) as exc:
             out["unreadable"] = "can't check Derive withdrawals (%s)" % exc
             return out
+        known = {r.get("operationId") for r in delivered if r.get("operationId")}
         for row in rows:
             if row["status"] and row["status"] != "Settled" and not _is_error(row["status"]) \
-                    and now() - row["at"] <= FALLBACK_SEC:
+                    and now() - row["at"] <= FALLBACK_SEC and row["op"] not in known:
                 out["usd"] += row["amount"]
-                out["items"].append({"amountUsd": row["amount"], "at": int(row["at"]), "operationId": row["op"] or None})
-        return out
+                item = {"amountUsd": row["amount"], "at": int(row["at"]), "operationId": row["op"] or None}
+                if row.get("tx"):
+                    item["txHash"] = row["tx"]
+                out["items"].append(item)
+        return finish()
 
-    rows, history_why, by_tx, tx_used = None, None, set(), set()
+    rows, history_why, by_tx, tx_used = None, None, {}, set()
     if len(records) > 1:
         try:
             rows = _history(address)
@@ -530,8 +696,8 @@ def withdrawals_in_transit(address, now=time.time, account=True, deadline=None):
             by_tx, tx_used = _prove_by_tx(address, records, rows, set(consumed), deadline, now)
     rest = [r for r in records if r["id"] not in by_tx]
     confirmed, used, progress, chain_why = _scan(address, rest, list(consumed) + list(tx_used), now, deadline) \
-        if rest else (set(), set(), {}, None)
-    confirmed |= by_tx
+        if rest else ({}, set(), {}, None)
+    confirmed.update(by_tx)
     used |= tx_used
     if (chain_why or len(confirmed) < len(records)) and rows is None and history_why is None:
         try:
@@ -541,18 +707,23 @@ def withdrawals_in_transit(address, now=time.time, account=True, deadline=None):
     if rows is not None:
         left = [r for r in records if r["id"] not in confirmed]
         more, more_used = _prove_by_tx(address, left, rows, set(consumed) | used, deadline, now)
-        confirmed |= more
+        confirmed.update(more)
         used |= more_used
     history = {row["op"]: row["status"] for row in rows or [] if row["op"]}
+    txs = {row["op"]: row["tx"] for row in rows or [] if row["op"] and row.get("tx")}
+    landed = {rid: _landed(_landed_at(proof, deadline, now), proof.get("tx")) for rid, proof in confirmed.items()}
     if chain_why and history_why and len(confirmed) < len(records):
         out["unreadable"] = "Derive withdrawals are on their way and could not be checked (%s; %s)" % (chain_why, history_why)
         out["usd"] = sum(r["amountUsd"] for r in records)
-        _apply(key, confirmed, used, progress, set(), now)
+        _apply(key, confirmed, used, progress, set(), now, landed)
         return out
 
     settled = {r["id"] for r in records if r["id"] not in confirmed and history.get(r.get("operationId") or "") == "Settled"}
+    for rid in settled:
+        rec = next(r for r in records if r["id"] == rid)
+        landed[rid] = _landed(int(now()), txs.get(rec.get("operationId") or ""))
     for r in sorted(records, key=lambda r: r["at"]):
-        if r["id"] in confirmed or r["id"] in settled:
+        if r["id"] in landed:
             continue
         status = history.get(r.get("operationId") or "", "")
         if _is_error(status):
@@ -562,9 +733,9 @@ def withdrawals_in_transit(address, now=time.time, account=True, deadline=None):
             out["unreadable"] = out["unreadable"] or "Derive withdrawal of $%.2f sent at %s UTC not seen on Ethereum after 1 h" % (
                 r["amountUsd"], _clock(r["at"]))
         out["usd"] += r["amountUsd"]
-        out["items"].append({"amountUsd": r["amountUsd"], "at": r["at"], "operationId": r.get("operationId"), "id": r["id"]})
-    _apply(key, confirmed, used, progress, settled, now)
-    return out
+        out["items"].append(_item(r, txs.get(r.get("operationId") or "")))
+    _apply(key, confirmed, used, progress, settled, now, landed)
+    return finish(landed)
 
 
 def clear(address, rid, now=time.time):

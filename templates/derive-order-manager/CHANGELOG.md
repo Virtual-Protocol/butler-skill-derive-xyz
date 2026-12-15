@@ -2,6 +2,11 @@
 
 A template takes its skill's version (`derive-order-manager@<derive-xyz version>`).
 
+## derive-xyz 0.3.0
+
+- Unchanged: it works full cover only. The skill's part collateral (`--collateral-pct`) is not
+  passed to it.
+
 ## derive-xyz 0.1.0
 
 - **From options-trading's `options-order-manager@3`, unchanged in how it works the order.**
