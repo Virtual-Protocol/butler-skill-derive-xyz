@@ -14,7 +14,7 @@ price ("sell it at $41 or better", "leave a limit order", "only if it gets to $8
 | `gtc` | Waits at their price; if the book already pays that, it fills at once | The default for "at my price" |
 | `post-only` | The same, but refused if it would fill at once | Only when they asked never to take the book |
 
-No other kind: a market order has no price they agreed to.
+No other kind rests; a market order fills at once or not at all (`buying.md` § Market order).
 
 ## The command
 
@@ -37,6 +37,10 @@ close now at a floor or ceiling they name (SKILL.md step 3).
 - **Per contract, before fees.** `--min-price` sells (an open, a sell-back),
   `--max-price` buys (a buy, a buy-back). It is their number: say it back with the
   side, "you sell at $41 or more for each ETH of the put", and get a yes.
+- **Said against today's price** ("half of what it costs now", "10% under the ask"):
+  never work it out yourself. Add `--limit-share <SHARE>` to the quote (0.5 for half, 0.9
+  for 10% under) and use its `limit.price`, saying its `limit.line` as written. `in_band`
+  false: Derive refuses that price now; say so with `band_price` and ask, filing nothing.
 - Quote first, as for any trade, and still say the bad case: a resting sale is the same
   promise to buy the asset at the strike once it fills. The quote's `premium_usd` (the bid
   now, for the size) says how far their price is from filling. Never move their price toward them unasked.
@@ -65,11 +69,12 @@ the option can expire. Never say where an order or position stands from earlier 
 conversation. Read `account` first and say what it shows; an order no longer in
 `openOrders` has ended.
 
-## The lifecycle duty
+## Notices
 
-Nothing is filed for a resting order. SKILL.md step 7's lifecycle duty watches what the
-account holds, so it picks the option up from its first fill, at what it cost, and an
-order that ends with nothing filled leaves it nothing to watch.
+Nothing is filed for a resting order, and its fill, cancel or expiry sends no notice. The
+portfolio sync reads what the account holds, so it picks the option up from its first fill and
+gives that option's expiry and settlement notices; an order that ends with nothing filled
+leaves it nothing to tell.
 
 ## When the market passes their price
 

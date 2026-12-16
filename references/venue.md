@@ -29,7 +29,7 @@ bridge's cost below; a spread or a depth moves by the hour.
   account its own deposit address there (`public/register_deposit_address`), and a
   keeper sweeps what lands in it.
 - A withdrawal pays to the owner's wallet on Ethereum once Derive's batch is proven,
-  about 15 to 30 minutes, less Derive's fee: capped at $1 and about $1 whatever the size
+  usually 5 to 10 minutes, less Derive's fee: capped at $1 and about $1 whatever the size
   (live 2026-11-24: $2 withdrawn, $0.99986 arrived). Bringing it to
   Base (the `:home` leg) is an ordinary `acp trade`, whose quote gives its own minimum
   and fee. Whether a small amount routes is the quote's call, never yours: quote it,
@@ -52,6 +52,10 @@ deposit as step 4 says; then:
      Its outcome is a trade's: `bevo-read request <KEY>:deposit --route trade`.
    - Exit 2: give the reason as written; nothing was filed. Exit 1: a read failed;
      say so, nothing was filed.
+   - Asked for less than $11: run it anyway; it refuses with Derive's $11 minimum (Derive
+     keeps a deposit under $10): say so, ask whether to deposit $11, file nothing till yes.
+     Refused for a route that lands too little: file the `at least $N` it names, once.
+     Wallet short: file nothing; ask once (below).
 2. **Re-read `account`** until free USDC covers the trade, then step 5. A
    deposit still crediting has not failed: wait, never deposit again to find out.
 
@@ -62,9 +66,10 @@ deposit as step 4 says; then:
   gathers them from every chain (USDC, USDT or USDG, each moved as USDC; also Solana's
   and Hyperliquid's free USDC), Base first. The bridge fee comes out of the amount, and
   Derive credits it a few minutes after it lands.
-- **It files only what cannot arrive short.** A trade that gathers is cut to what the
-  chains fund, so the wallet's stablecoins must cover the amount plus $0.50, or it files
-  nothing. Derive gives a deposit that arrives under $10 to its security module, so the
+- **It files only what cannot arrive short.** The trade's dry run says whether the
+  wallet's stablecoins cover the amount; when they do not, it files nothing and says
+  how much the wallet holds. Gathering from other chains costs a few cents, which the
+  bot takes out of the amount. Derive gives a deposit that arrives under $10 to its security module, so the
   preview's guaranteed arrival (or, for a route through several chains, its estimate
   less the slippage) must clear $10; under it, the reason ends `deposit at least $N`:
   file that amount once, and never a figure of your own first.
@@ -124,36 +129,81 @@ memory.
 
 ## Execution
 
-`derive.py` places a **limit** order, never a market order. By default it is
-immediate-or-cancel: a no-fill trades nothing, spends nothing and locks nothing. `--order
+`derive.py` prices every book order from the current book: a sale just under the best bid,
+a buy just over the best ask. The owner's bound (the least received, the most paid) is a
+check and a clamp only. By default the order is an immediate-or-cancel limit: a no-fill
+trades nothing, spends nothing and locks nothing. `--order
 gtc` or `post-only` leaves an open or a buy resting at the owner's price
 (`references/resting.md`); a close cannot rest on Derive. An RFQ to the market makers
 (`references/rfq.md`) is used only when the owner asks; it often prices better for size,
 so a quote here is the worst case.
 
-- **open** (sell): refused before any card unless free USDC covers every open put plus
-  this one; priced from the owner's minimum net premium plus the fee ceiling, rounded up
-  to the tick.
-- **buy**: refused before any card unless free USDC across the owner's Derive accounts
-  covers `--max-cost`; priced at (max cost - fee ceiling) / size per contract, rounded
-  down to the tick. After the fill, premium plus fee must be within the max cost.
+- **No cash or collateral check of ours.** The skill never refuses an order on its own
+  free-USDC or collateral arithmetic: Derive decides, and a Derive rejection is reported with
+  Derive's reason. Where a trade leaves a subaccount under full cover (or posts part
+  collateral), the card's run answers `margin` (§ Margin): a warning to say, never a stop.
+- **open** (sell): priced from the best bid. A bid that cannot meet the minimum net premium
+  at the fee ceiling is refused before any card, saying what the book pays against it. The
+  USDC a put posts (`--max-collateral` caps it) is moved in first from the owner's other
+  accounts, as much as they hold free.
+- **buy**: priced from the best ask, never above (max cost - fee ceiling) / size per
+  contract. An ask past that is refused. `--max-cost` is moved in first, as much as the
+  other accounts hold free. After the fill, premium plus fee must be within the max cost.
+- **market order** (`--order market`, the owner's choice in chat, never in a duty): Derive's
+  `order_type: "market"`, reaching further past the book than an IOC limit; `limit_price`
+  is its worst price. A price band that refuses the book's own price refuses the order.
 - **close**: never more than the account holds, always `reduce_only`, so the venue
   itself refuses to turn a close into a new position. With `--min-proceeds` it sells
-  back a **bought** option, priced from the minimum net proceeds plus the fee, rounded
-  up. With `--max-cost` it buys back a **sold** note, priced as a buy; it may be paid
-  from free USDC plus, for a put, the USDC that put itself locks, never another note's
-  collateral. The bound must match the position, or nothing is done.
+  back a **bought** option, priced as a sale (no floor with `--order market`). With
+  `--max-cost` it buys back a **sold** note, priced as a buy, with no check of ours beyond
+  that ceiling: closing a short reduces risk, and Derive decides. The bound must match the
+  position, or nothing is done.
 - A price outside Derive's own band for the option is refused before any card.
-- Run 2 checks again before sending: a position or free USDC that changed since the card
-  trades nothing, and says so (exit 2). A fill outside the approved bound, or an order
+- Run 2 checks again before sending: a position that changed since the card trades nothing,
+  and says so (exit 2); a funding move that would pass the approved "Moves first" does too. A fill outside the approved bound, or an order
   whose outcome is unknown, is exit 3: never re-run; read the account.
 
 ## Margin
 
-Derive is a **margin venue**: it would carry a put on a fraction of its strike.
-Full collateralisation is Butler's rule - the helper sizes to what the collateral
-fully covers, and `derive.py` refuses an open that free USDC does not cover for every
-open put plus the new one.
+Derive is a **margin venue**: it would carry a put on a fraction of its strike. Full
+collateral is the default - the helper sizes to what the collateral fully covers. **Part
+collateral** (`--collateral-pct N`, 1 to 99) is the owner's choice after the warning
+(`selling.md` § Part collateral). Derive decides on every order; nothing below refuses one:
+
+- Before the card (and again before the order goes, in run 2), when the subaccount the trade
+  lands in would be under full cover after it, or the put posts part collateral, `derive.py`
+  asks Derive (`public/get_margin`) for that whole subaccount after the trade - its USDC once
+  funded (plus a sale's premium, less a buy-back's `--max-cost`, less a withdrawal), every
+  position it holds, and the change - and answers `margin`: `initial_margin_usd`,
+  `maintenance_margin_usd`, `usdc`, `usage_pct` (initial margin over that USDC),
+  `closes_below_usd` (about where Derive could start closing positions: the price at which its
+  sold puts, at least strike less price each, would use up the maintenance headroom),
+  `warnings` and `text`. Say `text` as written. Unread, `margin` is `{unknown: true, text}`:
+  the order still goes.
+- `warnings` name: over Derive's maintenance margin (it may close positions out at a loss);
+  over its initial margin (it may reject the order); headroom under our suggested cushion
+  (0.5 x the initial margin); a part-collateral put posting under our suggested buffer
+  (`MARGIN_BUFFER`, 1.5 x Derive's initial margin for the put alone). Suggestions, not stops.
+- Free USDC (`free_usd`, `freeForNewPutsUsd`) under full cover is Derive's own initial-margin
+  headroom when `private/get_subaccount` gives it, never strike x size of puts that posted
+  less; it only sizes what funding moves out of an account.
+- Part collateral is an immediate order or an RFQ only, a put only: no resting or market
+  order (its margin is checked against the book now), no call.
+- How `public/get_margin` answers (live 2026-12-11, keyless, `margin_type: "SM"`): each
+  `*_initial_margin` / `*_maintenance_margin` is **headroom**, the collateral's value less
+  the requirement, under 0 when short. $1,000 alone reads 1000; with a 0.1 ETH $1,500 put
+  short (`simulated_position_changes`), `post_initial_margin` 970.03 and
+  `post_maintenance_margin` 978.77 (requirement about $30 and $21, ETH at $1,456); $20 under
+  that put reads -9.97 and `is_valid_trade: false`. `pre_*` is the state before the changes.
+
+Not verified live (no key was used): that `private/get_subaccount`'s `initial_margin`,
+`maintenance_margin` and `is_under_liquidation` use the same headroom meaning (`account
+--collateral-pct` reads them; missing, they are `null`); when Derive starts a liquidation
+against that headroom; whether the margin engine credits a sale's premium the way the
+preflight assumes; positions other than options (a perp) are left out of the preflight; and
+the shape of `public/get_liquidation_history` (Derive serves no private one: checked live
+2026-12-15; `account --liquidations-since <unix s>` reads it per subaccount, no key needed, `start_timestamp` / `end_timestamp` in ms, each auction's options from its bids'
+`amounts_liquidated`; an auction naming none counts for every put the duty is checking).
 
 ## Settlement
 
@@ -162,3 +212,34 @@ it does not deliver the asset. "You now own ETH at the strike" is true only afte
 separate spot buy has filled. A bought option that ends in the money pays USDC into
 the Derive account automatically: (settle - strike) x size for a call, (strike -
 settle) x size for a put.
+
+## What the venue entry is worth (`closeOut`, `precheck`)
+
+The Butler's server adds the entry up: `freeUsd` + every position's `valueUsd` + every order's
+`reservedUsd`, and every amount is at least 0. So the entry is built so that sum is what the account
+is worth if everything were closed now, Derive's own subaccount value, and no dollar is counted twice:
+
+- A **bought** option's `valueUsd` is its mark x size.
+- A **sold** option's `valueUsd` is 0; its buy-back cost (mark x size) is taken out of cash instead. The
+  row carries `size` (negative for a sold option), `closePrice` (per unit, to close now), `fairPrice`,
+  `entryPrice` and `expiresAt`, so the buy-back is `closePrice` x `size`; the title is just
+  `Sold 0.1 ETH-20261218-1350-P`.
+- `freeUsd` is the subaccount's USDC, less the buy-back cost of every sold option, less what resting
+  orders reserve (their own `reservedUsd` rows carry it), never below 0. It is not Derive's margin
+  headroom (`freeForNewPutsUsd`) and not a put's share of the collateral pool.
+- When the buy-backs cost more than the USDC held, `freeUsd` is 0 and `held` carries an
+  `underwater` row saying so; the shortfall is never hidden by a negative figure.
+- What a withdrawal gathers is the raw USDC left once the options are bought back and the orders
+  cancelled; the `withdraw` step's `usd` and `withdraw --all`'s cash row (`pending` once sent, counted in
+  `withdrawalSent`) use that, not `freeUsd`.
+  While an option is still open, a `--cash` withdrawal takes only Derive's headroom.
+- The portfolio's own position rows keep a sold option's signed value (negative); with `summary.cash` their
+  total is Derive's `subaccount_value`.
+- The portfolio's display lines (`portfolio.py`; the venue entry carries none): `summary` is `cash` (the
+  subaccount's USDC), `maintenance_margin` (Derive's subaccount value less the maintenance margin it reports
+  left), `margin_used` (maintenance margin / subaccount value x 100, clamped 0 to 100, one decimal, a percentage
+  point figure) and `available` (`cash` less `maintenance_margin`, never below 0); all `show: card`, cents, each
+  null when Derive did not send it, and the whole summary absent when the wallet has no Derive account. There
+  is no `initial_margin` line. A sold option's `lines` are `buyback_now` (mark x size), `premium_received` and
+  `expires` (ISO 8601, UTC); a bought one's `paid` and `expires`; none is a collateral line. `details` stays one
+  release.

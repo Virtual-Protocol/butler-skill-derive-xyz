@@ -2,6 +2,8 @@
 import contextlib
 import io
 import os
+import time
+import json
 import pathlib
 import sys
 import tempfile
@@ -35,6 +37,9 @@ class Base(unittest.TestCase):
         self.addCleanup(stack.close)
         self.addCleanup(self.tmp.cleanup)
         stack.enter_context(mock.patch.object(venue, "STATE_DIR", self.tmp.name))
+        # The run that filed the card read the owner, as every real run does first.
+        with open(os.path.join(self.tmp.name, "owner.json"), "w") as fh:
+            json.dump({"wallet": "0x" + "1" * 40, "locale": "en", "at": time.time()}, fh)
         stack.enter_context(mock.patch.object(venue, "AUTO_EXECUTE", False))
         stack.enter_context(mock.patch.object(venue, "notify", self.notes.append))
         stack.enter_context(mock.patch("time.sleep", lambda s: None))
@@ -141,7 +146,7 @@ class Notes(unittest.TestCase):
              "Placed on Derive: your order for 0.1 X is on the book at your price."),
             ({"venue": "derive", "cancelled": "1", "instrument": "X"}, "Done: your X order on Derive is cancelled."),
             ({"venue": "derive", "withdrawn_usdc": "2", "arrives": "about 20 minutes, on Ethereum"},
-             "Done: $2.00 left Derive; it arrives in your wallet in about 20 minutes, on Ethereum."),
+             "Done: $2.00 left Derive; it arrives in your wallet on Ethereum, usually in 5-10 minutes."),
         ]
         for out, line in cases:
             self.assertEqual(venue.outcome_line(out), line)

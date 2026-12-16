@@ -1,3 +1,6 @@
+# Local agent and worktree state - never committed.
+.claude/
+
 # Hub tooling, downloaded for local checks - never committed.
 validate.py
 replay.py

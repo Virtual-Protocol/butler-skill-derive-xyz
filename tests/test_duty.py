@@ -8,6 +8,7 @@ import datetime
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,18 @@ def order():
     return ["open", "--instrument", q["instrument"], "--size", str(q["size"]), "--min-premium",
             str(q["min_premium_usd"]), "--max-collateral", str(q["collateral"]["amount"])], "sell a put"
 '''
+
+
+class Silencing(unittest.TestCase):
+    TEMPLATES = os.path.join(SCRIPTS, "..", "templates")
+
+    def test_two_templates_ship_and_put_delivery_takes_reports_positions(self):
+        self.assertEqual(sorted(os.listdir(self.TEMPLATES)), ["derive-order-manager", "derive-put-delivery"])
+        with open(os.path.join(self.TEMPLATES, "derive-put-delivery", "recipe.json")) as f:
+            props = json.load(f)["params"]["properties"]
+        self.assertEqual(props["REPORTS_POSITIONS"]["type"], "array")
+        self.assertNotIn("maxItems", props["REPORTS_POSITIONS"])
+        self.assertIn("At most 5", props["REPORTS_POSITIONS"]["description"])
 
 
 class Build(unittest.TestCase):
@@ -85,6 +98,7 @@ class Build(unittest.TestCase):
         saved = make_duty.read(answer["saved"])
         template = make_duty.read(make_duty.PROGRAM)
         before, after = make_duty.RULE.split(template)
+        before = re.sub(r"ROLLS = int\(P\.get\(\"ROLLS\"\) or 0\)[^\n]*", "ROLLS = 0", before)
         self.assertTrue(saved.startswith(before))
         self.assertTrue(saved.endswith(after))
         self.assertIn('STRIKE = float(P["STRIKE"])', saved)
@@ -164,7 +178,7 @@ def later(days):
                                                    tzinfo=datetime.timezone.utc).timestamp())
 
 
-class AutoRollPreset(unittest.TestCase):
+class PutIncomePreset(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.TemporaryDirectory()
         self.addCleanup(self.home.cleanup)
@@ -173,59 +187,200 @@ class AutoRollPreset(unittest.TestCase):
         self.addCleanup(patch.stop)
 
     def run_it(self, *args):
-        base = ["--name", "Weekly ETH puts", "--spec", "put $5,000 on auto-roll", "--preset", "auto-roll",
-                "--set-aside", "5000", "--need", "150", "--times", "14"]
+        base = ["--name", "Derive ETH put income", "--spec", "put $5,000 to work weekly", "--preset", "put-income",
+                "--set-aside", "5000", "--need", "150"]
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = make_duty.main(base + list(args))
         return code, (json.loads(out.getvalue()) if code == 0 else None), err.getvalue()
 
-    def test_its_payload_trades_from_its_own_wallet_and_sends_everything_home(self):
+    def limits(self):
         day, epoch = later(90)
-        code, answer, err = self.run_it("--wallet", "own", "--wallet-label", "weekly-eth-puts",
-                                        "--end-at", day, "--max-loss", "500", "--param", "UNDERLYING=ETH")
+        return ("--wallet", "own", "--wallet-label", "eth-put-income", "--end-at", day, "--max-loss", "500",
+                "--param", "UNDERLYING=ETH"), epoch
+
+    def test_no_module_number_can_match_a_figure_in_the_offer(self):
+        import ast
+        args, _ = self.limits()
+        for own in (("--risk", "conservative"), ("--risk", "aggressive"),
+                    ("--risk", "conservative", "--roll", "daily"), ("--risk", "aggressive", "--roll", "monthly"),
+                    ("--risk", "aggressive", "--min-below-pct", "7", "--max-delta", "0.2", "--min-apr-pct", "12")):
+            code, answer, err = self.run_it(*own, *args)
+            self.assertEqual(code, 0, err)
+            risk = own
+            tree = ast.parse(make_duty.read(answer["saved"]))
+            numbers = [(n.targets[0].id, n.value.value) for n in tree.body
+                       if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)
+                       and n.targets[0].id.isupper() and isinstance(n.value, ast.Constant)
+                       and isinstance(n.value.value, (int, float)) and not isinstance(n.value.value, bool)
+                       and n.value.value not in (0, 1)]
+            self.assertEqual(numbers, [], risk)
+
+    def test_its_payload_pins_the_versions_numbers_and_sends_everything_home(self):
+        import quote
+        args, epoch = self.limits()
+        for risk in ("conservative", "aggressive"):
+            code, answer, err = self.run_it("--risk", risk, *args)
+            self.assertEqual(code, 0, err)
+            duty = answer["duty_create"]
+            self.assertEqual((duty["fundUsdc"], duty["walletId"]), (5002, "eth-put-income"))
+            table = quote.STRATEGIES[risk]
+            params = json.loads(duty["params"])
+            self.assertEqual({k: params[k] for k in ("STRATEGY", "RISK", "MIN_BELOW_PCT", "MAX_DELTA", "MIN_APR_PCT",
+                                                     "REPORTS_OWN_POSITIONS", "WITHDRAW_ON_FINISH", "UNDERLYING",
+                                                     "END_AT", "MAX_LOSS_USD", "WALLET_LABEL", "ROLL", "ROLLS")},
+                             {"STRATEGY": "put-income", "RISK": risk, "MIN_BELOW_PCT": table["min_below_pct"],
+                              "MAX_DELTA": table["max_delta"], "MIN_APR_PCT": table["min_apr_pct"],
+                              "REPORTS_OWN_POSITIONS": True, "WITHDRAW_ON_FINISH": True, "UNDERLYING": "ETH",
+                              "END_AT": epoch, "MAX_LOSS_USD": 500.0, "WALLET_LABEL": "eth-put-income",
+                              "ROLL": "weekly", "ROLLS": 13})
+            self.assertNotIn("TIMES", params)
+            self.assertNotIn("WEEKS", params)
+            self.assertEqual(duty["spendBasis"], {"perTrade": "NEED_USD", "times": "ROLLS"})
+            self.assertEqual(duty["triggers"], [{"kind": "timer", "intervalSeconds": 300}])
+            with open(os.path.join(SCRIPTS, "..", "SKILL.md"), encoding="utf-8") as f:
+                version = re.search(r"^version:\s*(\S+)", f.read(), re.M).group(1)
+            self.assertEqual(params["SKILL_VERSION"], version)
+            self.assertEqual(json.loads(duty["statusTemplate"]), make_duty.STATUS)
+            saved = make_duty.read(answer["saved"])
+            self.assertIn("def observe():", saved)
+            self.assertIn('ROLLS = int(P["ROLLS"])', saved)
+            self.assertIn('ROLL = str(P["ROLL"])', saved)
+            self.assertIn('"--roll", ROLL', saved)
+            self.assertNotIn('"--tenor"', saved)
+            self.assertIn("TIMES = 0\n", saved)
+            self.assertIn('"--otm-pct", "%g" % BELOW, "--max-delta", "%g" % ODDS', saved)
+            self.assertNotIn("NotImplementedError", saved)
+
+    def test_own_limits_are_pinned_as_custom_with_the_rest_from_the_version(self):
+        args, _ = self.limits()
+        code, answer, err = self.run_it("--risk", "aggressive", "--min-below-pct", "7", "--min-apr-pct", "12", *args)
         self.assertEqual(code, 0, err)
-        duty = answer["duty_create"]
-        self.assertEqual(duty["fundUsdc"], 5002)
-        self.assertEqual(duty["walletId"], "weekly-eth-puts")
-        params = json.loads(duty["params"])
-        self.assertEqual({k: params[k] for k in ("UNDERLYING", "END_AT", "MAX_LOSS_USD",
-                                                 "WITHDRAW_ON_FINISH", "WALLET_LABEL", "TIMES")},
-                         {"UNDERLYING": "ETH", "END_AT": epoch, "MAX_LOSS_USD": 500.0,
-                          "WITHDRAW_ON_FINISH": True, "WALLET_LABEL": "weekly-eth-puts", "TIMES": 14})
-        saved = make_duty.read(answer["saved"])
-        self.assertIn("def put_line(name):", saved)
-        self.assertIn('"--otm-pct", "%g" % BELOW, "--max-delta", "%g" % ODDS', saved)
-        self.assertEqual(json.loads(duty["statusTemplate"]), make_duty.STATUS)
+        params = json.loads(answer["duty_create"]["params"])
+        self.assertEqual({k: params[k] for k in ("RISK", "MIN_BELOW_PCT", "MAX_DELTA", "MIN_APR_PCT")},
+                         {"RISK": "custom", "MIN_BELOW_PCT": 7, "MAX_DELTA": 0.30, "MIN_APR_PCT": 12})
+        self.assertIn('replace("Custom", "your own limits")', make_duty.read(answer["saved"]))
+        code, answer, err = self.run_it("--risk", "conservative", "--max-delta", "0.1", *args)
+        self.assertEqual(json.loads(answer["duty_create"]["params"])["RISK"], "conservative")
 
-    def test_refusals(self):
-        own = ("--wallet", "own", "--wallet-label", "w")
-        day, _ = later(90)
-        limits = ("--end-at", day, "--max-loss", "500")
-        for args, why in (
-            (own + ("--param", "UNDERLYING=ETH"), "needs --end-at and --max-loss"),
-            (own + ("--param", "UNDERLYING=ETH", "--end-at", day), "needs --end-at and --max-loss"),
-            (own + limits, "UNDERLYING"),
-            (own + ("--param", "UNDERLYING=ETH", "--end-at", day, "--max-loss", "6000"), "--max-loss"),
-            (own + ("--param", "UNDERLYING=ETH", "--end-at", "2020-01-01", "--max-loss", "500"), "already passed"),
-            (own + ("--param", "UNDERLYING=ETH", "--end-at", "23 Feb", "--max-loss", "500"), "YYYY-MM-DD"),
-            (own + limits + ("--param", "UNDERLYING=ETH", "--every", "60"), "runs every 300 seconds"),
-        ):
-            code, _, err = self.run_it(*args)
-            self.assertEqual((code, why in err), (2, True), (args, err))
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            self.run_it(*own, *limits, "--param", "UNDERLYING=ETH", "--rule", "x.py")
+    def test_own_limits_outside_their_bounds_file_nothing(self):
+        args, _ = self.limits()
+        for flag, why in ((("--min-below-pct", "40"), "1% to 25%"), (("--max-delta", "0.6"), "0.05 to 0.45"),
+                          (("--max-delta", "0.01"), "0.05 to 0.45"), (("--min-apr-pct", "0"), "1% to 100%"),
+                          (("--min-apr-pct", "inf"), "1% to 100%")):
+            code, _, err = self.run_it("--risk", "aggressive", *flag, *args)
+            self.assertEqual((code, why in err), (2, True), (flag, err))
+        code, _, err = self.run_it("--min-below-pct", "7", *args)
+        self.assertEqual((code, "needs --risk" in err), (2, True), err)
 
-    def test_its_trades_run_to_the_end_date_when_times_is_left_out(self):
-        day, _ = later(90)
+    def test_its_rolls_run_to_the_end_date_and_times_is_ignored(self):
+        args, _ = self.limits()
+        _, answer, _ = self.run_it("--risk", "aggressive", *args)
+        self.assertEqual(json.loads(answer["duty_create"]["params"])["ROLLS"], 13)
+        _, answer, _ = self.run_it("--risk", "aggressive", "--times", "3", *args)
+        params = json.loads(answer["duty_create"]["params"])
+        self.assertEqual(params["ROLLS"], 13)
+        self.assertNotIn("TIMES", params)
+        self.assertNotIn("untilDone", answer["duty_create"]["triggers"][0])
+
+    def test_the_roll_sets_the_rolls_to_the_end_date_and_is_pinned(self):
+        args, _ = self.limits()
+        for roll, rolls in (("daily", 90), ("weekly", 13), ("monthly", 4)):
+            code, answer, err = self.run_it("--risk", "conservative", "--roll", roll, *args)
+            self.assertEqual(code, 0, err)
+            params = json.loads(answer["duty_create"]["params"])
+            self.assertEqual((params["ROLL"], params["ROLLS"], params["RISK"]), (roll, rolls, "conservative"))
+            self.assertEqual(answer["duty_create"]["spendBasis"], {"perTrade": "NEED_USD", "times": "ROLLS"})
+            saved = make_duty.read(answer["saved"])
+            self.assertIn('ROLLS = int(P["ROLLS"])', saved)
+            self.assertIn('"--roll", ROLL', saved)
+        code, answer, _ = self.run_it("--risk", "aggressive", *args)
+        self.assertEqual(json.loads(answer["duty_create"]["params"])["ROLL"], "weekly")
+
+    def test_a_roll_never_makes_the_version_custom(self):
+        args, _ = self.limits()
+        code, answer, err = self.run_it("--risk", "aggressive", "--roll", "daily", *args)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(answer["duty_create"]["params"])["RISK"], "aggressive")
+
+    def test_roll_refusals(self):
+        args, _ = self.limits()
+        code, _, err = self.run_it("--roll", "daily", *args)
+        self.assertEqual((code, "needs --risk" in err), (2, True), err)
+        for roll in ("quarterly", "hourly"):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stop:
+                self.run_it("--risk", "aggressive", "--roll", roll, *args)
+            self.assertEqual(stop.exception.code, 2)
+        for reserved in ("ROLL=daily", "ROLLS=5"):
+            code, _, err = self.run_it("--risk", "aggressive", *args, "--param", reserved)
+            self.assertEqual((code, "set by this script" in err), (2, True), reserved)
+        rule = os.path.join(self.home.name, "rule.py")
+        with open(rule, "w", encoding="utf-8") as f:
+            f.write(RULE)
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = make_duty.main(["--name", "Weekly ETH puts", "--spec", "x", "--preset", "auto-roll",
-                                   "--wallet", "own", "--wallet-label", "w", "--set-aside", "5000",
-                                   "--need", "150", "--end-at", day, "--max-loss", "500",
-                                   "--param", "UNDERLYING=ETH"])
-        self.assertEqual(code, 0, err.getvalue())
-        self.assertEqual(json.loads(json.loads(out.getvalue())["duty_create"]["params"])["TIMES"], 14)
+            code = make_duty.main(["--name", "ETH puts", "--spec", "x", "--set-aside", "1000", "--need", "750",
+                                   "--rule", rule, "--wallet-label", "w", "--param", "STRIKE=1500", "--roll", "daily"])
+        self.assertEqual((code, "--preset put-income only" in err.getvalue()), (2, True))
+
+    def test_refusals(self):
+        args, _ = self.limits()
+        own = ("--wallet", "own", "--wallet-label", "w")
+        day, _ = later(90)
+        param = ("--param", "UNDERLYING=ETH")
+        for extra, why in (
+            (args, "needs --risk conservative or aggressive"),
+            (own + param + ("--risk", "aggressive", "--max-loss", "500"), "needs --end-at and --max-loss"),
+            (own + param + ("--risk", "aggressive", "--end-at", day), "needs --end-at and --max-loss"),
+            (own + ("--risk", "aggressive", "--end-at", day, "--max-loss", "500"), "UNDERLYING"),
+            (own + ("--risk", "aggressive", "--end-at", day, "--max-loss", "500", "--param", "UNDERLYING=SOL"),
+             "UNDERLYING"),
+            (own + param + ("--risk", "aggressive", "--end-at", day, "--max-loss", "5001"), "--max-loss"),
+            (own + param + ("--risk", "aggressive", "--end-at", day, "--max-loss", "0"), "--max-loss"),
+            (own + param + ("--risk", "aggressive", "--end-at", "2020-01-01", "--max-loss", "500"), "already passed"),
+            (own + param + ("--risk", "aggressive", "--end-at", "23 Feb", "--max-loss", "500"), "YYYY-MM-DD"),
+            (own + param + ("--risk", "aggressive", "--end-at", day, "--max-loss", "500", "--every", "60"),
+             "runs every 300 seconds"),
+        ):
+            code, _, err = self.run_it(*extra)
+            self.assertEqual((code, why in err), (2, True), (extra, err))
+        for reserved in ("RISK=aggressive", "STRATEGY=x", "MIN_APR_PCT=1", "MIN_BELOW_PCT=1", "MAX_DELTA=1",
+                         "REPORTS_OWN_POSITIONS=false", "SKILL_VERSION=9", "CLOSE_INSTRUMENT=x", "CLOSE_MAX_COST=1"):
+            code, _, err = self.run_it("--risk", "aggressive", *args, "--param", reserved)
+            self.assertEqual((code, "set by this script" in err), (2, True), reserved)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stop:
+            self.run_it("--risk", "reckless", *args)
+        self.assertEqual(stop.exception.code, 2)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.run_it(*args, "--risk", "aggressive", "--rule", "x.py")
+
+    def test_a_custom_rule_takes_no_risk_and_carries_none_of_the_put_income_settings(self):
+        rule = os.path.join(self.home.name, "rule.py")
+        with open(rule, "w", encoding="utf-8") as f:
+            f.write(RULE)
+        base = ["--name", "ETH puts", "--spec", "x", "--set-aside", "1000", "--need", "750", "--rule", rule,
+                "--wallet-label", "w", "--param", "STRIKE=1500"]
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(make_duty.main(base + ["--risk", "aggressive"]), 2)
+            self.assertIn("--preset put-income only", err.getvalue())
+            out.seek(0)
+            out.truncate(0)
+            self.assertEqual(make_duty.main(base), 0)
+        params = json.loads(json.loads(out.getvalue())["duty_create"]["params"])
+        for key in ("STRATEGY", "RISK", "REPORTS_OWN_POSITIONS", "SKILL_VERSION", "MIN_APR_PCT"):
+            self.assertNotIn(key, params)
+
+    def test_its_rule_passes_the_builders_checks(self):
+        make_duty.check_rule(make_duty.PUT_INCOME)
+        make_duty.try_trigger(make_duty.PUT_INCOME, {"UNDERLYING": "ETH", "MIN_BELOW_PCT": 10})
+
+    def test_a_custom_rule_still_passes_and_a_rule_may_not_redefine_the_programs_parts(self):
+        make_duty.check_rule(RULE)
+        for part in ("owner_close", "run_hook", "observe_notes", "holding_status", "clock"):
+            with self.assertRaises(make_duty.Refused):
+                make_duty.check_rule(RULE + "\ndef %s():\n    pass\n" % part)
+        make_duty.check_rule(RULE + "\ndef observe():\n    return []\n\ndef receipt(argv, answer):\n    return None\n")
 
     def test_a_custom_rule_carries_its_loss_limit_and_its_way_home(self):
         rule = os.path.join(self.home.name, "rule.py")
@@ -241,7 +396,7 @@ class AutoRollPreset(unittest.TestCase):
         self.assertEqual((params["MAX_LOSS_USD"], params["WITHDRAW_ON_FINISH"]), (200.0, True))
 
 
-class AutoRollStrike(unittest.TestCase):
+class PutIncomeStrike(unittest.TestCase):
     """quote.py's --otm-pct with --max-delta: the strike nearest spot at least that far out of
     the money, with a small enough delta and a bid."""
 
@@ -292,7 +447,7 @@ OWN_ADDRESS = "0x00000000000000000000000000000000000000e7"
 #: The venue's deposit address for its own wallet, as derive.py deposit --plan answers it.
 DEPOSIT_TO = "0x00000000000000000000000000000000000000d1"
 SETTINGS = {"NAME": "ETH puts", "ALLOCATION_USD": 1000,
-            "NEED_USD": 750, "TIMES": 1, "DERIVE_PY": "/x/derive.py"}
+            "NEED_USD": 750, "TIMES": 1, "DERIVE_PY": os.path.join(SCRIPTS, "derive.py")}
 TICK = 300
 
 
@@ -320,14 +475,18 @@ def run(world, ticks, rule=None, keep=False, **settings):
         {"label": "other", "chainType": "ethereum", "status": "active", "address": "0x" + "1" * 40,
          "boundDutyId": None},
         {"label": "eth-puts", "chainType": "ethereum", "status": "active", "address": OWN_ADDRESS,
-         "boundDutyId": "svc"}]}
+         "boundDutyId": None if world.get("unbound") else "svc"}]}
     bevo.balance = lambda: types.SimpleNamespace(cash_usd=world["cash"])
     bevo.notify = lambda text, quiet=False, push=None: notes.append(text)
     bevo.log = lambda text: None
+    if world.get("sdk"):  # an SDK with copy trading's two calls; an older one has neither
+        bevo.copy_report = lambda report: world.setdefault("reports", []).append(report)
+        bevo.ready = lambda: world.__setitem__("ready_calls", world.get("ready_calls", 0) + 1)
 
     def status(state, **values):
         statuses.append(state)
         world["seen"].append(values.get("seen"))
+        world.setdefault("values", []).append(values)
     bevo.status = status
 
     def done(text):
@@ -345,7 +504,8 @@ def run(world, ticks, rule=None, keep=False, **settings):
             if arriving and i >= arriving[0]:
                 world["cash"], world["arriving"] = world["cash"] + arriving[1], None
             world.update(world.get("script", {}).get(i, {}))
-            yield i
+            yield types.SimpleNamespace(
+                at=i, reached=lambda due: time.time() + TICK / 2 >= due)
 
     bevo.done, bevo.ticks = done, ticker
 
@@ -362,11 +522,14 @@ def run(world, ticks, rule=None, keep=False, **settings):
     def account_py(args):
         """derive.py account: its account, as the venue answers it."""
         world.setdefault("reads", []).append(args)
+        if world.get("on_read"):
+            world["on_read"](world)
         if world.get("login_needed"):
             return {"venue": "derive", "action": "setup"}
         return {"venue": "derive", "available": True, "account": {
             "exists": world["free"] is not None, "freeForNewPutsUsd": world["free"] or 0,
-            "lockedForPutsUsd": world.get("locked", 0), "positions": list(world["positions"])}}
+            "lockedForPutsUsd": world.get("locked", 0), "positions": list(world["positions"]),
+            **world.get("margin", {})}}
 
     def trading(argv):
         """derive.py's orders, always as its own wallet: run 1 of a key files its approval
@@ -374,9 +537,8 @@ def run(world, ticks, rule=None, keep=False, **settings):
         "unknown", "unread" (a read failed; nothing done) or "refused:<why>". A key that ran
         answers the same again; no fate left, it waits."""
         script, args = os.path.basename(argv[1]), list(argv[2:])
-        assert args[args.index("--wallet") + 1] == OWN_ADDRESS
-        del args[args.index("--wallet"):args.index("--wallet") + 2]
-        args.remove("--auto-execute")
+        # Its code never names a wallet: derive.py finds the one bound to the duty itself.
+        assert "--wallet" not in args and "--auto-execute" not in args, args
         if args == ["setup"]:
             world.setdefault("logins", []).append(True)
             world["login_needed"] = False
@@ -407,8 +569,10 @@ def run(world, ticks, rule=None, keep=False, **settings):
             world["ledger"][key] = fate
         fate = world["ledger"][key]
         if fate == "executed":
-            return types.SimpleNamespace(stdout=json.dumps({"venue": script[:-3], "filled_size": 0.5}),
-                                         stderr="", returncode=0)
+            body = {"venue": script[:-3], "filled_size": 0.5, **world.get("answers", {}).get(args[0], {})}
+            if world.get("copy"):
+                body["copy"] = world["copy"]
+            return types.SimpleNamespace(stdout=json.dumps(body), stderr="", returncode=0)
         if fate == "unknown":
             return types.SimpleNamespace(stdout="", stderr="anomaly: its outcome is unknown", returncode=3)
         why = fate.split(":", 1)[1] if fate.startswith("refused:") else \
@@ -417,57 +581,116 @@ def run(world, ticks, rule=None, keep=False, **settings):
 
     def fake_run(argv, **kwargs):
         sub = argv[2] if argv[0] == sys.executable and len(argv) > 2 else None
-        if sub == "deposit":  # where its deposit lands
-            assert "--plan" in argv
+        if sub == "deposit":  # derive.py works out the venue's address and files the move itself
+            assert "--plan" not in argv and "--wallet" not in argv, argv
             world.setdefault("plans", []).append(argv[2:])
             if world.get("plan_error"):
                 return types.SimpleNamespace(stdout="", stderr="refused: " + world["plan_error"], returncode=2)
-            amount = argv[argv.index("--amount") + 1]
-            plan = {"amount_in": amount, "chain_out": 1, "recipient": DEPOSIT_TO, "slippage": "0.5"}
-            return types.SimpleNamespace(stdout=json.dumps({"filed": False, "plan": plan}), stderr="", returncode=0)
+            amount, key = argv[argv.index("--amount") + 1], argv[argv.index("--idempotency-key") + 1]
+            world.setdefault("deposit_keys", []).append(key)
+            # `deposit_codes`: the next runs end with these exit codes (1 unread, 3 unclear, 2 refused).
+            if world.get("deposit_codes"):
+                code = world["deposit_codes"].pop(0)
+                said = {1: "error: Derive did not answer", 2: "refused: the route lands short",
+                        3: "anomaly: the send's outcome was not recorded"}[code]
+                return types.SimpleNamespace(stdout="", stderr=said, returncode=code)
+            # Its own wallet's deposit is a bridge to itself, then a send: `bridge_runs` runs of the
+            # same key answer that the bridge is still landing before the send goes.
+            runs = world.setdefault("deposit_runs", {})
+            runs[key] = runs.get(key, 0) + 1
+            if runs[key] <= world.get("bridge_runs", 0):
+                return types.SimpleNamespace(stdout=json.dumps({"filed": True, "stage": "bridging"}), stderr="",
+                                             returncode=0)
+            if key in world.setdefault("deposited", []):
+                return types.SimpleNamespace(stdout=json.dumps({"filed": True, "stage": "sent", "already_done": True}),
+                                             stderr="", returncode=0)
+            world["deposited"].append(key)
+            commands.append("acp trade --token-in usdc --chain-in 8453 --amount-in %s --token-out usdc "
+                            "--chain-out 1 --recipient %s --slippage 0.5 --idempotency-key %s --json"
+                            % (amount, DEPOSIT_TO, key))
+            world["cmd_ticks"].append(world["tick"])
+            world["cash"] -= float(amount)
+            world["landing"] = (world["tick"] + 2, float(amount) * 0.99)
+            return types.SimpleNamespace(stdout=json.dumps({"filed": True, "stage": "sent"}), stderr="", returncode=0)
+        if sub == "home":  # derive.py home: one bevo-wallet withdraw per chain, inside the skill
+            assert "--wallet" not in argv, argv
+            if world.get("wallet_unread"):
+                return types.SimpleNamespace(stdout="", stderr="error: its wallet's balances could not be read",
+                                             returncode=1)
+            key = argv[argv.index("--idempotency-key") + 1]
+            total, status = 0.0, "sent"
+            for chain, held in sorted(usdc().items()):
+                amount = int(held * 100) / 100
+                if amount < 1:
+                    continue
+                commands.append("bevo-wallet withdraw --wallet eth-puts --amount %.2f --token usdc --chain-id %d "
+                                "--idempotency-key %s:%d" % (amount, chain, key, chain))
+                world["cmd_ticks"].append(world["tick"])
+                if world.get("home_fails", 0) > 0:
+                    world["home_fails"] -= 1
+                    if world.get("sent_anyway"):  # it went through, but answered with an error
+                        send_home(chain, amount)
+                    status = "failed"
+                    break
+                if world.get("home_card"):
+                    total, status = total + amount, "asked"
+                    continue
+                send_home(chain, amount)
+                total += amount
+            empty = all(v < 1 for v in usdc().values())
+            answer = {"venue": "derive", "status": status, "usd": round(total, 2), "empty": empty}
+            return types.SimpleNamespace(stdout=json.dumps(answer), stderr="", returncode=0)
+        if sub == "deposit-sent":
+            world.setdefault("noted", []).append(argv[2:])
+            return types.SimpleNamespace(stdout=json.dumps({"ok": True, "noted": True}), stderr="", returncode=0)
+        if sub == "account" and "--liquidations-since" in argv:
+            world.setdefault("liquidation_reads", []).append(float(argv[argv.index("--liquidations-since") + 1]))
+            found = world.get("liquidations")
+            if found is None:
+                return types.SimpleNamespace(stdout="", stderr="error: Derive did not answer", returncode=1)
+            return types.SimpleNamespace(stdout=json.dumps({"venue": "derive", "liquidations": found}),
+                                         stderr="", returncode=0)
         if sub == "account":
             return types.SimpleNamespace(stdout=json.dumps(account_py(argv[3:])), stderr="", returncode=0)
         if sub in ("setup", "open", "buy", "close", "cancel", "withdraw"):
             return trading(argv)
+        if sub == "settlement":
+            price = world.get("settle", {}).get(argv[argv.index("--instrument") + 1])
+            return types.SimpleNamespace(stdout=json.dumps({"price": price}), stderr="", returncode=0)
+        if sub == "ticker":
+            return types.SimpleNamespace(stdout=json.dumps({"index": world.get("spot")}), stderr="", returncode=0)
         if argv[0] == sys.executable:  # quote(): the helper
             world["quotes"].append(" ".join(argv[2:]))
             return types.SimpleNamespace(stdout=json.dumps(world["quote"]), stderr="", returncode=0)
-        if argv[:2] == ["bevo-wallet", "list"]:  # a read: not one of the commands it files
-            assert kwargs["env"]["BUTLER_OUTPUT"] == "json"
-            rows = [{"chainId": c, "symbol": "USDC", "amount": "%.6f" % v} for c, v in usdc().items()]
-            rows.append({"chainId": 1, "symbol": "ETH", "amount": "0.01"})
-            answer = {"wallets": [{"label": "other", "balances": []},
-                                  {"label": "eth-puts", "status": "active",
-                                   "balances": None if world.get("wallet_unread") else rows}]}
-            return types.SimpleNamespace(stdout=json.dumps(answer), stderr="", returncode=0)
-        commands.append(" ".join(argv))
-        world["cmd_ticks"].append(world["tick"])
-        if argv[0] == "bevo-wallet":
-            assert kwargs["env"]["BUTLER_OUTPUT"] == "json"
-            chain, amount = int(argv[argv.index("--chain-id") + 1]), float(argv[argv.index("--amount") + 1])
-            if world.get("home_fails", 0) > 0:
-                world["home_fails"] -= 1
-                if world.get("sent_anyway"):  # it went through, but answered with an error
-                    send_home(chain, amount)
-                answer = {"status": "unknown_outcome", "ok": False, "error": "unreachable"}
-                return types.SimpleNamespace(stdout=json.dumps(answer), stderr="", returncode=1)
-            if world.get("home_card"):
-                answer = {"status": "manual_signing_required", "ok": True, "asked": True}
-                return types.SimpleNamespace(stdout=json.dumps(answer), stderr="", returncode=0)
-            send_home(chain, amount)
-            answer = {"status": "executed", "ok": True, "asked": False, "executed": True}
-            return types.SimpleNamespace(stdout=json.dumps(answer), stderr="", returncode=0)
-        assert argv[:2] == ["acp", "trade"], argv  # its deposit, to the venue's address for its wallet
-        amount = float(argv[argv.index("--amount-in") + 1])
-        world["cash"] -= amount
-        world["landing"] = (world["tick"] + 2, amount * 0.99)
-        return types.SimpleNamespace(stdout="{}", stderr="", returncode=0)
+        # Its own code files no money move: deposits and sends home go through derive.py.
+        raise AssertionError("the duty ran %s itself" % " ".join(argv))
+
+    def answered(argv, timeout=300):
+        """bevo.run over fake_run: the Result the Butler's runtime builds from the same process."""
+        run_ = fake_run(list(argv), env={"BUTLER_OUTPUT": "json"})
+        raw = None
+        try:
+            raw = json.loads(run_.stdout) if run_.stdout.strip() else None
+        except ValueError:
+            pass
+        data = {k: v for k, v in raw.items() if k not in ("ok", "success", "error")} if isinstance(raw, dict) else {}
+        ok = None
+        if raw is None:
+            code = "NO_JSON"
+        else:
+            flag = raw.get("ok", raw.get("success")) if isinstance(raw, dict) else None
+            ok = flag if isinstance(flag, bool) else run_.returncode == 0
+            code = None if ok else str(raw.get("error") or raw.get("status") or "")
+        return types.SimpleNamespace(
+            ok=ok, code=code, message=(run_.stderr or "").strip() or None, data=data, raw=raw,
+            stderr=run_.stderr, exit_code=run_.returncode, get=lambda path, default=None: data.get(path, default))
+    bevo.run = answered
 
     program = make_duty.read(make_duty.PROGRAM)
     code = make_duty.RULE.sub(lambda _: rule or PROGRAM_RULE, program)
     env = {"PARAMS": json.dumps({**SETTINGS, **settings})}
     with mock.patch.dict(sys.modules, {"bevo": bevo}), mock.patch.dict(os.environ, env), \
-            mock.patch.object(subprocess, "run", fake_run), mock.patch.object(time, "sleep", lambda _s: None), \
+            mock.patch.object(time, "sleep", lambda _s: None), \
             mock.patch.object(time, "time", lambda: world.get("t0", 1e9) + world.get("tick", 0) * TICK):
         try:
             exec(compile(code, "duty.py", "exec"), {"WORLD": world, "__name__": "duty"})
@@ -480,18 +703,148 @@ def count(notes, words):
     return sum(1 for n in notes if words in n)
 
 
+REPORT = {"schema": 1, "idempotencyKey": "derive-xyz:7:o-1", "venue": "derive-xyz", "verb": "open"}
+
+
+class CopyTrading(unittest.TestCase):
+    """A fill's `copy` report goes on to the Butler, and it says once a run that it can trade; an
+    older SDK without either call runs as before."""
+
+    def world(self, **more):
+        return {"free": 1000, "cash": 0, "px": 1480, "met": lambda w: True, "fates": ["executed"],
+                "copy": REPORT, **more}
+
+    def test_the_report_is_passed_on_and_ready_is_said_once(self):
+        world = self.world(sdk=True)
+        notes, _, _ = run(world, 4)
+        self.assertEqual(world["reports"], [REPORT])
+        self.assertEqual(world["ready_calls"], 1)
+        self.assertEqual(notes[-1], "DONE")
+
+    def test_ready_is_said_again_by_a_restarted_run(self):
+        world = self.world(sdk=True, met=lambda w: False)
+        run(world, 3)
+        run(world, 2, keep=True)
+        self.assertEqual(world["ready_calls"], 2)
+
+    def test_not_ready_says_nothing(self):
+        world = self.world(sdk=True, free=None, met=lambda w: False)
+        run(world, 3)
+        self.assertNotIn("ready_calls", world)
+
+    def test_an_older_sdk_trades_the_same(self):
+        world = self.world()
+        notes, _, commands = run(world, 4)
+        self.assertEqual(kinds(commands), ["open"])
+        self.assertEqual(notes[-1], "DONE")
+        self.assertNotIn("reports", world)
+
+    def test_a_fill_without_a_report_reports_nothing(self):
+        world = self.world(sdk=True, copy=None)
+        run(world, 4)
+        self.assertNotIn("reports", world)
+
+
+class NoDynamicSdkLookups(unittest.TestCase):
+    """The Butler's duty lint refuses `getattr(bevo, ...)`, since it can reach any SDK call past the
+    lint's own checks. A shipped duty program that uses it is refused at filing, and the Butler then
+    patches the installed skill to get it through, which stops the Platforms sync reading Derive
+    (its files no longer match the release). Every duty program the skill ships calls the SDK by name."""
+
+    def test_no_shipped_duty_program_looks_up_the_sdk_by_name(self):
+        import ast
+        root = os.path.join(SCRIPTS, "..")
+        programs = [os.path.join(SCRIPTS, "duty_program.py")]
+        for dirpath, _, files in os.walk(os.path.join(root, "templates")):
+            programs += [os.path.join(dirpath, f) for f in files if f == "duty.py"]
+        self.assertGreater(len(programs), 1)
+        for path in programs:
+            with open(path) as f:
+                tree = ast.parse(f.read())
+            found = [
+                n.lineno for n in ast.walk(tree)
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "getattr"
+                and n.args and isinstance(n.args[0], ast.Name) and n.args[0].id == "bevo"
+            ]
+            self.assertEqual(found, [], "%s: getattr(bevo, ...) at lines %s" % (os.path.relpath(path, root), found))
+
+
+class TwoStepDeposit(unittest.TestCase):
+    #: Runs of `deposit` one check makes while its bridge is landing.
+    ONE_CHECK = 10
+
+    def test_one_check_takes_a_deposit_through_its_bridge_and_a_slow_one_goes_on_at_the_next(self):
+        for bridge_runs, checks in ((3, 1), (self.ONE_CHECK, 2)):
+            world = {"free": None, "cash": 1020, "px": 1480, "met": lambda w: False, "bridge_runs": bridge_runs}
+            run(world, 1)
+            self.assertEqual("deposit_pending" in world["state"], checks == 2)
+            if checks == 2:
+                run(world, 1, keep=True)
+            self.assertEqual(world["deposit_keys"], ["deposit:svc:0"] * (bridge_runs + 1))
+            self.assertNotIn("deposit_pending", world["state"])
+            self.assertEqual(len(world["deposited"]), 1)
+
+    def test_the_same_key_is_run_until_the_bridge_has_landed_then_trades(self):
+        world = {"free": None, "cash": 0, "px": 1480, "fates": ["executed"], "met": lambda w: True,
+                 "bridge_runs": 2, "script": {1: {"cash": 1020}}}
+        notes, statuses, commands = run(world, 10)
+        self.assertEqual(kinds(commands), ["deposit", "open"])
+        keys = [p[p.index("--idempotency-key") + 1] for p in world["plans"]]
+        self.assertEqual(keys, ["deposit:svc:0"] * 3)
+        self.assertEqual(world["state"].get("deposits"), 1)
+        self.assertNotIn("deposit_pending", world["state"])
+        self.assertIn("moving", statuses)
+        self.assertEqual(notes[-1], "DONE")
+
+    def test_its_trading_key_is_set_up_in_the_run_that_sends_not_the_one_that_bridges(self):
+        def opens(w):
+            if w.get("deposited") and w["free"] is None:
+                w["sent_reads"] = w.get("sent_reads", 0) + 1
+                if w["sent_reads"] >= 3:
+                    w["free"], w["login_needed"] = 0.0, True
+        world = {"free": None, "cash": 1020, "px": 1800, "met": lambda w: False, "on_read": opens,
+                 "bridge_runs": self.ONE_CHECK}
+        run(world, 1)
+        self.assertEqual((world.get("logins"), world["state"]["deposit_pending"]["key"]), (None, "deposit:svc:0"))
+        run(world, 1, keep=True)
+        self.assertEqual(world.get("logins"), [True])
+
+    def test_an_unclear_run_keeps_the_same_key_until_it_is_sent(self):
+        for code in (1, 3):
+            world = {"free": None, "cash": 0, "px": 1480, "fates": ["executed"], "met": lambda w: True,
+                     "bridge_runs": self.ONE_CHECK, "deposit_codes": [], "script": {1: {"cash": 1020}, 2: {"deposit_codes": [code]}}}
+            notes, _, commands = run(world, 10)
+            self.assertEqual(world["deposit_keys"], ["deposit:svc:0"] * (self.ONE_CHECK + 2), code)
+            self.assertEqual(kinds(commands), ["deposit", "open"], code)
+            self.assertEqual(world["state"]["deposited"], 1020, code)
+
+    def test_a_refused_step_drops_it_and_takes_it_off_what_was_deposited(self):
+        world = {"free": None, "cash": 0, "px": 1480, "fates": [], "met": lambda w: False,
+                 "bridge_runs": self.ONE_CHECK, "deposit_codes": [], "script": {1: {"cash": 1020}, 2: {"deposit_codes": [2]}}}
+        notes, _, _ = run(world, 3)
+        self.assertEqual(world["deposit_keys"], ["deposit:svc:0"] * (self.ONE_CHECK + 1))
+        self.assertNotIn("deposit_pending", world["state"])
+        self.assertEqual(world["state"]["deposited"], 0)
+        self.assertEqual(count(notes, "did not go to Derive yet: the route lands short"), 1)
+
+
 class OwnWallet(unittest.TestCase):
+    def test_a_wallet_found_by_its_label_is_the_one_derive_py_acts_as(self):
+        world = {"free": 1000, "cash": 0, "px": 1480, "met": lambda w: True, "fates": ["executed"],
+                 "unbound": True}
+        notes, _, commands = run(world, 4, WALLET_LABEL="eth-puts")
+        self.assertEqual(kinds(commands), ["open"])
+        self.assertEqual(world["state"]["wallet"], OWN_ADDRESS)
+
     def test_deposits_then_ready_then_trades_once(self):
         world = {"free": None, "cash": 0, "px": 1800, "fates": ["executed"],
                  "met": lambda w: w["px"] < 1500, "script": {1: {"cash": 1020}, 6: {"px": 1480}}}
         notes, statuses, commands = run(world, 12)
         self.assertEqual(kinds(commands), ["deposit", "open"])
-        self.assertEqual(commands[0], "acp trade --token-in usdc --chain-in 8453 --amount-in 1019 --token-out usdc "
+        self.assertEqual(commands[0], "acp trade --token-in usdc --chain-in 8453 --amount-in 1020 --token-out usdc "
                          "--chain-out 1 --recipient %s --slippage 0.5 --idempotency-key deposit:svc:0 --json" % DEPOSIT_TO)
-        self.assertEqual(world["plans"][0], ["deposit", "--amount", "1019", "--idempotency-key",
-                                             "deposit:svc:0", "--plan", "--wallet", OWN_ADDRESS, "--auto-execute"])
+        self.assertEqual(world["plans"][0], ["deposit", "--amount", "1020", "--idempotency-key", "deposit:svc:0"])
         self.assertTrue(commands[1].endswith("--idempotency-key trade:svc:0:0"))
-        self.assertEqual(world["plans"][0][-3:], ["--wallet", OWN_ADDRESS, "--auto-execute"])
         order = [next(i for i, n in enumerate(notes) if w in n) for w in ("ready on Derive", "Placing", "done,")]
         self.assertEqual(order, sorted(order))
         self.assertEqual(notes[-1], "DONE")
@@ -506,19 +859,30 @@ class OwnWallet(unittest.TestCase):
         self.assertGreater(filled["state"]["traded_at"], 0)
 
 
+    def test_its_trading_key_is_set_up_in_the_run_that_deposits(self):
+        def opens(w):
+            if w["cash"] == 0 and w["free"] is None and len(w["reads"]) >= 3:
+                w["free"], w["login_needed"] = 0.0, True
+        world = {"free": None, "cash": 1020, "px": 1800, "met": lambda w: False, "on_read": opens}
+        _, statuses, commands = run(world, 1)
+        self.assertEqual(kinds(commands), ["deposit"])
+        self.assertEqual(world.get("logins"), [True])
+        self.assertIn("moving", statuses)
+
     def test_never_deposits_in_the_run_that_trades(self):
         world = {"free": None, "cash": 1020, "px": 1480, "fates": ["executed"], "met": lambda w: True}
         _, _, commands = run(world, 8)
         self.assertEqual(kinds(commands), ["deposit", "open"])
 
-    def test_short_is_said_once_and_asks_at_least_the_minimum_deposit(self):
-        # $11 deposits only from $11.50: it keeps $0.50 so gathering its cash is never cut short.
+    def test_short_is_said_once_asks_at_least_the_minimum_deposit_and_still_tries(self):
+        # It deposits all of its cash, to the cent, and nothing under Derive's $11 minimum.
         world = {"free": None, "cash": 11.5, "px": 1480, "fates": ["executed", "executed"],
-                 "met": lambda w: w["tick"] in (4, 9, 12, 16), "script": {7: {"cash": 11.2}, 11: {"cash": 15}}}
+                 "met": lambda w: w["tick"] in (4, 9, 12, 16), "script": {7: {"cash": 10.9}, 11: {"cash": 15}}}
         notes, _, commands = run(world, 20, ALLOCATION_USD=11, NEED_USD=9.79, TIMES=2)
-        self.assertEqual(count(notes, "Top it up by $12 and it carries on"), 1)
-        self.assertEqual(count(notes, "so nothing traded. Top it up"), 1)
-        self.assertEqual([c.split()[7] for c in commands if c.startswith("acp trade ")], ["11", "14"])
+        self.assertEqual(count(notes, "may refuse it. It still sends the order"), 1)
+        self.assertEqual(count(notes, "Top it up"), 0)
+        self.assertEqual(count(notes, "It tries anyway"), 1)
+        self.assertEqual([c.split()[7] for c in commands if c.startswith("acp trade ")], ["11.5"])
         self.assertEqual(count(notes, "done,"), 2)
 
     def test_its_trading_key_is_set_up_hands_free_when_its_account_first_needs_one(self):
@@ -539,13 +903,41 @@ class OwnWallet(unittest.TestCase):
 
 
 class Orders(unittest.TestCase):
-    def test_warns_once_when_short_and_its_wallet_is_empty(self):
+    def test_short_warns_once_then_tries_and_derive_decides(self):
         world = {"free": 300, "cash": 0, "px": 1800, "met": lambda w: w["tick"] == 3, "state0": FUNDED}
         notes, statuses, commands = run(world, 5)
-        self.assertEqual(commands, [])
-        self.assertEqual(count(notes, "Top it up by $450"), 1)
-        self.assertEqual(count(notes, "so nothing traded"), 1)
-        self.assertEqual(statuses[-1], "short")
+        self.assertEqual(kinds(commands), ["open"])
+        self.assertEqual(count(notes, "$300 free on"), 1)
+        self.assertEqual(count(notes, "Top it up"), 0)
+        self.assertEqual(count(notes, "It tries anyway"), 1)
+        self.assertEqual(count(notes, "nothing traded"), 0)
+
+    def test_a_balance_that_rounds_to_nothing_reads_as_zero_dollars(self):
+        world = {"free": -0.2, "cash": 0, "px": 1800, "met": lambda w: w["tick"] == 3, "state0": FUNDED}
+        notes, _, _ = run(world, 5)
+        self.assertEqual(count(notes, "$0 free on"), 1)
+        self.assertEqual(count(notes, "$-0"), 0)
+
+    def test_a_refusal_for_funds_offers_the_top_up_as_an_option(self):
+        no = "refused:insufficient margin for this order"
+        world = {"free": 300, "cash": 0, "px": 1800, "met": lambda w: True, "state0": FUNDED, "fates": [no]}
+        notes, _, _ = run(world, 3)
+        self.assertEqual(count(notes, "If it is for funds, you can top it up by $450."), 1)
+
+    SELL = PROGRAM_RULE.replace('''["open", "--instrument", "ETH-P", "--size", "0.5", "--min-premium", "40",
+            "--max-collateral", "750"], "sell a 0.5 ETH $1,500 put"''', '''["close", "--instrument", "ETH-C", "--size",
+            "0.15", "--min-proceeds", "0.39"], "sell 0.15 of ETH-C"''')
+
+    def test_low_on_cash_it_closes_what_it_holds_without_a_short_note_and_still_tries_an_open(self):
+        held = {"cash": 0, "px": 1480, "met": lambda w: True, "positions": [PUT], "state0": FUNDED}
+        world = {**held, "free": 300, "fates": ["dropped", "executed"]}
+        notes, _, commands = run(world, 12, self.SELL)
+        self.assertEqual(kinds(commands), ["close", "close"])
+        self.assertEqual((count(notes, "short"), count(notes, "done,")), (0, 1))
+        world = {**held, "free": 300, "fates": ["executed"]}
+        notes, statuses, commands = run(world, 4)
+        self.assertEqual(kinds(commands), ["open"])  # Derive decides, the duty only warns
+        self.assertEqual(count(notes, "may refuse it"), 1)
 
     def test_a_card_still_waiting_is_never_counted_as_done(self):
         world = {"free": 1000, "cash": 0, "px": 1480, "met": lambda w: True, "fates": []}
@@ -637,7 +1029,7 @@ class Finishing(unittest.TestCase):
         self.assertIn("withdraw --amount 249.99 --idempotency-key withdraw:svc:0", commands[1])
         self.assertEqual(commands[2], send("247.49", 0))
         self.assertEqual(count(notes, "it reached its end date, so it makes no new trades"), 1)
-        self.assertIn("$247.49 went back to your main wallet. 1 trade(s) made.", notes[-2])
+        self.assertIn("$247.49 went back to your AI Wallet. 1 trade(s) made.", notes[-2])
         self.assertEqual(notes[-1], "DONE")
         self.assertIn("home", statuses)
 
@@ -676,7 +1068,7 @@ class Finishing(unittest.TestCase):
         world = {"free": None, "cash": 1020, "px": 1480, "met": lambda w: False, "fates": ["executed"]}
         notes, statuses, commands = run(world, 8, END_AT=1e9 + 1 * TICK, **HOME)
         self.assertEqual(kinds(commands), ["deposit", "withdraw", "bevo-wallet"])
-        self.assertEqual(amounts(world), [1008.8])
+        self.assertEqual(amounts(world), [1009.79])
         self.assertIn("finishing", statuses)
         self.assertEqual(notes[-1], "DONE")
 
@@ -716,12 +1108,12 @@ class Finishing(unittest.TestCase):
         self.assertEqual(count(notes, "losses reached"), 0)
 
     def test_a_loss_counts_from_what_it_deposited(self):
-        # $1,019 deposited for $1,000 set aside: back to $1,000 is a $19 loss, past a $15 limit.
+        # $1,020 deposited for $1,000 set aside: back to $1,000 is a $20 loss, past a $15 limit.
         world = {"free": None, "cash": 1020, "px": 1480, "met": lambda w: False, "fates": ["executed"],
                  "script": {6: {"free": 1000.0}}}
         notes, statuses, commands = run(world, 90, ALLOCATION_USD=1000, NEED_USD=100,
                                         MAX_LOSS_USD=15, **HOME)
-        self.assertEqual(world["state"]["deposited"], 1019)
+        self.assertEqual(world["state"]["deposited"], 1020)
         self.assertEqual(count(notes, "its losses reached $15, so it makes no new trades"), 1)
         self.assertEqual(kinds(commands), ["deposit", "withdraw", "bevo-wallet"])
 
@@ -782,7 +1174,7 @@ class Finishing(unittest.TestCase):
         world = {"free": 300, "cash": 50, "px": 1480, "met": lambda w: False, "fates": ["executed"]}
         notes, _, commands = run(world, 8, STOP=True, **HOME)
         self.assertEqual(world["cmd_ticks"][1], 2)  # sent once the withdrawal landed, not at once
-        self.assertIn("$346.99 went back to your main wallet", notes[-2])
+        self.assertIn("$346.99 went back to your AI Wallet", notes[-2])
 
     def test_a_send_that_went_through_with_an_error_is_not_resent(self):
         # Review 5.
@@ -820,7 +1212,7 @@ class Finishing(unittest.TestCase):
         self.assertEqual([c for c in commands if c.startswith("bevo-wallet")],
                          [send("296.99", 0), send("40.00", 0, 8453)])
         self.assertEqual(world["sent"], [(1, 296.99), (8453, 40.0)])
-        self.assertIn("$336.99 went back to your main wallet", notes[-2])
+        self.assertIn("$336.99 went back to your AI Wallet", notes[-2])
         self.assertEqual(notes[-1], "DONE")
 
     def test_a_card_instead_of_a_send_is_left_for_the_owner(self):
@@ -831,7 +1223,7 @@ class Finishing(unittest.TestCase):
         self.assertEqual([c for c in commands if c.startswith("bevo-wallet")], [send("296.99", 0)])
         self.assertEqual(count(notes, "Approve the card to send it"), 1)
         self.assertEqual(count(notes, "did not go through"), 0)
-        self.assertIn("$296.99 went back to your main wallet", notes[-2])
+        self.assertIn("$296.99 went back to your AI Wallet", notes[-2])
         self.assertEqual(notes[-1], "DONE")
 
     def test_an_unread_wallet_sends_nothing(self):
@@ -849,45 +1241,654 @@ class Finishing(unittest.TestCase):
         self.assertIn("Nothing was left to send home", notes[-2])
 
 
-class AutoRoll(unittest.TestCase):
-    QUOTE = {"instrument": "ETH-20261204-1500-P", "size": 3.33, "min_premium_usd": 48.88,
-             "collateral": {"amount": 4995}, "apr_pct": 34.0, "tradeable": True, "waivable": False}
-    SETTINGS = {"UNDERLYING": "ETH", "ALLOCATION_USD": 5000, "NEED_USD": 150, "TIMES": 3,
-                "WITHDRAW_ON_FINISH": True, "WALLET_LABEL": "weekly-eth-puts"}
-    EXPIRY = 1796371200  # 4 Dec 2026, 08:00 UTC
+FRIDAY = 1796371200
+WEEK = 7 * 86400
 
-    def test_sells_holds_waits_for_settlement_then_sells_the_next(self):
-        # Runs every five minutes from 04:40 UTC on 4 Dec: funded at once, on Derive two runs later,
-        # the put shows from run 4, expires at 08:00 (run 40) and settles at 08:10 (run 42).
-        world = {"t0": self.EXPIRY - 40 * TICK, "free": None, "cash": 5100, "quote": self.QUOTE,
-                 "fates": ["executed", "executed"],
-                 "script": {4: {"positions": [PUT], "free": 54, "locked": 4995},
-                            42: {"positions": [], "free": 5040, "locked": 0}}}
-        notes, statuses, commands = run(world, 46, rule=make_duty.AUTO_ROLL, **self.SETTINGS)
+
+def friday(n):
+    return FRIDAY + n * WEEK
+
+
+def option(n, strike=1100):
+    day = datetime.datetime.fromtimestamp(friday(n), datetime.timezone.utc).strftime("%Y%m%d")
+    return "ETH-%s-%d-P" % (day, strike)
+
+
+def short(n, strike=1100, size=4.54, cost=41.77, pnl=0.0):
+    return {"instrument": option(n, strike), "size": -size, "strike": strike, "expirySec": friday(n),
+            "costUsd": cost, "pnlUsd": pnl}
+
+
+def offer(n, strike=1100, size=4.54, apr=22.0):
+    return {"instrument": option(n, strike), "size": size, "min_premium_usd": 37.0,
+            "collateral": {"amount": round(size * strike, 2)}, "apr_pct": apr, "tradeable": True,
+            "waivable": False, "reasons": [], "safeguards": []}
+
+
+FILL = {"filled_size": 4.54, "net_usd": 39.21, "premium_usd": 41.77, "fee_usd": 2.56, "platform_fee_usd": 0.0,
+        "venue_fee_usd": 2.56}
+PI = {"UNDERLYING": "ETH", "ALLOCATION_USD": 5000, "NEED_USD": 150, "ROLL": "weekly", "ROLLS": 13,
+      "WITHDRAW_ON_FINISH": True,
+      "WALLET_LABEL": "eth-puts", "MAX_LOSS_USD": 500, "STRATEGY": "put-income", "RISK": "conservative",
+      "MIN_BELOW_PCT": 10, "MAX_DELTA": 0.1, "MIN_APR_PCT": 8, "REPORTS_OWN_POSITIONS": True,
+      "SKILL_VERSION": "0.1.0"}
+
+
+def seeded(n=0, strike=1100, size=4.54, net=39.21, fee=2.56):
+    gross = round(net + fee, 2)
+    return {**FUNDED, "ready": True, "done": 1,
+            "pi": {"open": {option(n, strike): {"size": size, "net": net, "fee": fee, "gross": gross, "week": 1}},
+                   "premium": gross, "fees": fee, "since": friday(n) - WEEK}}
+
+
+def put_income(world, ticks, **settings):
+    notes, statuses, commands = run(world, ticks, rule=make_duty.PUT_INCOME, **{**PI, **settings})
+    for state in statuses:
+        assert state in make_duty.STATUS, state
+    return notes, statuses, commands
+
+
+def opens(commands):
+    return [c for c in commands if c.startswith("derive.py open")]
+
+
+class PutIncome(unittest.TestCase):
+    def test_funded_deposits_says_ready_and_sells_week_one_within_its_caps(self):
+        world = {"t0": friday(0) - 6 * 86400, "free": None, "cash": 5100, "quote": offer(0), "fates": ["executed"],
+                 "answers": {"open": FILL}, "script": {4: {"positions": [short(0)], "free": 54, "locked": 4994}}}
+        notes, statuses, commands = put_income(world, 8)
+        self.assertEqual(kinds(commands), ["deposit", "open"])
+        self.assertEqual(commands[1], "derive.py open --instrument %s --size 4.54 --min-premium 37 "
+                                      "--max-collateral 4994 --idempotency-key trade:svc:0:0" % option(0))
+        self.assertIn("--collateral 5049.00 --roll weekly --otm-pct 10 --max-delta 0.1", world["quotes"][0])
+        self.assertEqual(notes[:2], [
+            "Derive ETH puts · Conservative: $5,049 is on Derive. Selling the first put now.",
+            "Week 1: sold 4.54 ETH $1,100 put, expiring Fri 4 Dec 08:00 UTC, for $39.21 after $2.56 in fees "
+            "(Derive's; no Virtuals platform fee). If ETH ends below $1,100 you pay the difference in cash."])
+        self.assertEqual(count(notes, "Placing"), 0)
+        self.assertEqual(count(notes, "done,"), 0)
+        self.assertIn("holding", statuses)
+        self.assertEqual(world["state"]["pi"]["open"][option(0)]["size"], 4.54)
+
+    def test_a_put_that_expires_worthless_is_told_with_its_total_and_the_next_sells_twenty_minutes_on(self):
+        world = {"t0": friday(0) - 6 * 86400, "free": None, "cash": 5100, "quote": offer(0),
+                 "fates": ["executed", "executed"], "answers": {"open": FILL},
+                 "script": {4: {"positions": [short(0)], "free": 54, "locked": 4994},
+                            6: {"t0": friday(0) + 600 - 6 * TICK, "positions": [], "free": 5090, "locked": 0,
+                                "settle": {option(0): "1480"}},
+                            8: {"quote": offer(1)}}}
+        notes, _, commands = put_income(world, 10)
         self.assertEqual(kinds(commands), ["deposit", "open", "open"])
-        self.assertTrue(commands[1].endswith(
-            "open --instrument ETH-20261204-1500-P --size 3.33 --min-premium 48.88 "
-            "--max-collateral 4995 --idempotency-key trade:svc:0:0"))
-        self.assertTrue(commands[2].endswith("--idempotency-key trade:svc:1:0"))
-        self.assertEqual(world["cmd_ticks"][2], 44)  # 08:20: twenty minutes after expiry
-        self.assertIn("--collateral 5048.01 --tenor weekly --otm-pct 8 --max-delta 0.15", world["quotes"][0])
-        self.assertIn("Its new put is on its way", world["seen"])  # the put not yet in the account
-        self.assertIn("Holding $1,500 put, 4 Dec", world["seen"])
-        self.assertIn("Its last put is settling", world["seen"])
-        self.assertEqual(count(notes, "Placing: sell 3.33 ETH $1,500 put, 4 Dec for at least $48.88, "
-                                      "about 34% a year"), 2)
-        self.assertEqual(count(notes, "Top it up"), 0)  # its collateral is locked, not short
+        self.assertEqual(world["cmd_ticks"], [0, 2, 8])
+        self.assertIn("Week 1: ETH settled at $1,480, above your $1,100 put. You kept $39.21. So far: +$39.21 on "
+                      "$5,000 (1 of 1 weeks kept). The next put sells in about 10 minutes.", notes)
+        self.assertIn("Week 2: rolled into the $1,100 put to 11 Dec for $39.21 after fees.", notes)
+        self.assertEqual(count(notes, "ETH settled at"), 1)
+        self.assertEqual(world["state"]["pi"]["kept"], 1)
 
-    def test_collateral_still_locked_means_still_settling(self):
-        world = {"t0": self.EXPIRY + 3600, "free": 54, "cash": 0, "quote": self.QUOTE, "fates": [],
-                 "locked": 4995, "state0": FUNDED, "script": {3: {"locked": 0, "free": 5040}}}
-        notes, statuses, commands = run(world, 5, rule=make_duty.AUTO_ROLL, **self.SETTINGS)
-        self.assertEqual(world["seen"][:3], ["Its last put is settling"] * 3)
-        self.assertEqual(world["cmd_ticks"], [3])
+    def test_the_at_risk_note_comes_once_and_an_assignment_costs_exactly_k_minus_s_times_the_size(self):
+        world = {"t0": friday(0) - 60 * 3600, "free": 54, "cash": 0, "locked": 4994, "positions": [short(0)],
+                 "state0": seeded(0), "spot": 1118, "quote": offer(1), "fates": ["executed"],
+                 "script": {4: {"t0": friday(0) - 40 * 3600 - 4 * TICK},
+                            8: {"t0": friday(0) + 600 - 8 * TICK, "positions": [], "free": 4821, "locked": 0,
+                                "settle": {option(0): "1050"}}}}
+        notes, _, commands = put_income(world, 11)
+        alert = ("ETH is $1,118, 2% above your $1,100 put that settles Friday 08:00 UTC. Below it, you pay the "
+                 "difference from the $4,994 locked. I'm holding it to expiry; ask me if you'd rather buy it back "
+                 "now.")
+        self.assertEqual(count(notes, "ETH is $1,118"), 1)
+        self.assertIn(alert, notes)
+        self.assertIn("Week 1: ETH settled at $1,050, under your $1,100 put. You paid $227 in cash (4.54 ETH x $50); "
+                      "after the $39.21 premium, this week is -$187.79. So far: -$187.79. Derive settles in cash: "
+                      "you hold USDC, not ETH. Loss limit $500; the next put sells with $4,812.21.", notes)
+        self.assertEqual(world["state"]["pi"]["paid"], 227.0)
+        self.assertLess(notes.index(alert), next(i for i, n in enumerate(notes) if "settled at" in n))
+        self.assertEqual(len(opens(commands)), 1)
 
-    def test_its_rule_passes_the_builders_checks(self):
-        make_duty.check_rule(make_duty.AUTO_ROLL)
+    def test_a_put_below_the_floor_is_held_with_one_note_until_it_pays_enough(self):
+        world = {"t0": friday(0) - 6 * 86400, "free": 5000, "cash": 0, "quote": offer(0, apr=6.0),
+                 "state0": {**FUNDED, "ready": True}, "fates": ["executed"], "answers": {"open": FILL},
+                 "script": {5: {"quote": offer(0, apr=12.0)}}}
+        notes, statuses, commands = put_income(world, 8)
+        hold = ("This week's put is on hold: the rule's put pays 6% a year, under the 8% floor. Nothing is "
+                "locked; I keep checking and sell when it pays more.")
+        self.assertEqual(count(notes, hold), 1)
+        self.assertEqual(count(notes, "on hold"), 1)
+        self.assertEqual(world["cmd_ticks"], [5])
+        self.assertEqual(kinds(commands), ["open"])
+        self.assertEqual(statuses[:5], ["on_hold"] * 5)
+        self.assertIn("Week 1: sold", notes[-1])
+        self.assertNotIn("hold", world["state"])
 
+    def test_put_income_never_stops_on_a_count_of_trades(self):
+        world = {"t0": friday(0) - 6 * 86400, "free": 5000, "cash": 0, "quote": offer(0), "fates": ["executed"],
+                 "answers": {"open": FILL}, "state0": {**FUNDED, "ready": True, "done": 20}}
+        notes, _, commands = put_income(world, 3, ROLLS=13)
+        self.assertEqual(len(opens(commands)), 1)
+        self.assertNotIn("DONE", notes)
+        self.assertNotIn("trade(s) made", " ".join(notes))
+
+    def test_a_week_on_hold_does_not_run_past_the_end_date(self):
+        start = friday(0) - 6 * 86400
+        world = {"t0": start, "free": 5000, "cash": 0,
+                 "quote": {**offer(0), "tradeable": False, "reasons": ["no live bid"]},
+                 "state0": {**FUNDED, "ready": True}}
+        notes, statuses, commands = put_income(world, 40, END_AT=start + 5 * TICK)
+        self.assertEqual(opens(commands), [])
+        self.assertIn("on_hold", statuses)
+        self.assertIn("It reached its end date: no new puts.", " ".join(notes))
+        self.assertEqual(kinds(commands)[:1], ["withdraw"])
+
+    def test_a_quote_that_is_not_tradeable_is_held_with_its_own_reason(self):
+        world = {"t0": friday(0) - 6 * 86400, "free": 5000, "cash": 0,
+                 "quote": {**offer(0), "tradeable": False, "reasons": ["no live bid on %s - nobody is buying "
+                                                                       "this option right now" % option(0)]},
+                 "state0": {**FUNDED, "ready": True}}
+        notes, statuses, commands = put_income(world, 4)
+        self.assertEqual(count(notes, "This week's put is on hold: no live bid on %s - nobody is buying this option "
+                                      "right now. Nothing is locked" % option(0)), 1)
+        self.assertEqual(commands, [])
+        self.assertEqual(set(statuses), {"on_hold"})
+
+    def test_an_owner_close_is_not_a_trade_says_once_when_nobody_fills_and_pauses_until_friday(self):
+        held = option(0, 1400)
+        world = {"t0": friday(0) - 44 * 3600, "free": 54, "cash": 0, "locked": 5600,
+                 "positions": [short(0, 1400, 4.0, 148.54)], "state0": seeded(0, 1400, 4.0, 148.54, 0.0),
+                 "quote": offer(1), "fates": ["dropped", "executed", "executed"],
+                 "answers": {"close": {"total_cost_usd": 31.2}, "open": FILL},
+                 "script": {7: {"positions": [], "locked": 0, "free": 5648},
+                            9: {"t0": friday(0) + 1200 - 9 * TICK}}}
+        notes, statuses, commands = put_income(world, 11, CLOSE_INSTRUMENT=held, CLOSE_MAX_COST=35)
+        self.assertEqual(kinds(commands), ["close", "close", "open"])
+        self.assertEqual(world["cmd_ticks"], [0, 6, 9])
+        self.assertTrue(commands[0].startswith("derive.py close --instrument %s --size 4 --max-cost 35 "
+                                               "--idempotency-key close:%s:0" % (held, held)))
+        self.assertTrue(commands[1].endswith("--idempotency-key close:%s:1" % held))
+        self.assertEqual(count(notes, "nobody sold %s back at $35.00 or less yet" % held), 1)
+        self.assertIn("Bought back your $1,400 put for $31.20 (it brought in $148.54): +$117.34 on it. No new put "
+                      "until Friday 08:20 UTC unless you stop me.", notes)
+        self.assertEqual(world["state"]["pi_pause"], friday(0) + 1200)
+        self.assertEqual(world["state"]["closed"], [held])
+        self.assertEqual(world["state"]["done"], 2)
+        self.assertIn("Paused after your close", world["seen"])
+        self.assertEqual(count(notes, "settled at"), 0)
+        self.assertIn("Week 2: rolled into", notes[-1])
+        self.assertIn("holding", statuses)
+
+    def test_the_loss_limit_ends_new_puts_sends_everything_home_and_sums_up(self):
+        world = {"t0": friday(0) - 2 * 3600, "free": 6, "cash": 0, "locked": 4994, "positions": [short(0)],
+                 "state0": seeded(0), "fates": ["executed"],
+                 "script": {2: {"t0": friday(0) + 600 - 2 * TICK, "positions": [], "free": 4100, "locked": 0,
+                                "settle": {option(0): "900"}}}}
+        notes, _, commands = put_income(world, 90)
+        self.assertIn("Week 1: ETH settled at $900, under your $1,100 put. You paid $908 in cash (4.54 ETH x $200); "
+                      "after the $39.21 premium, this week is -$868.79. So far: -$868.79. Derive settles in cash: "
+                      "you hold USDC, not ETH. Loss limit $500 reached, so no new puts after a final check.", notes)
+        self.assertIn("Losses reached $900, past your $500 limit: no new puts. Nothing is open; sending $4,100 home.",
+                      notes)
+        self.assertEqual(kinds(commands), ["withdraw", "bevo-wallet"])
+        self.assertEqual(notes[-1], "DONE")
+        self.assertRegex(notes[-2], r"^1 week: 0 kept, 1 paid out\. Premium \$41\.77, paid \$908, fees \$2\.56: "
+                                    r"-\$868\.79\. \$4,0\d\d\.\d\d went back to your AI Wallet\.$")
+        self.assertNotIn("main wallet", " ".join(notes))
+
+    def test_stopping_mid_put_still_tells_the_outcome_then_sends_everything_home(self):
+        world = {"t0": friday(0) - 3600, "free": 6, "cash": 0, "locked": 4994, "positions": [short(0)],
+                 "state0": seeded(0), "fates": ["executed"],
+                 "script": {3: {"t0": friday(0) + 600 - 3 * TICK, "positions": [], "locked": 0, "free": 5040,
+                                "settle": {option(0): "1480"}}}}
+        notes, statuses, commands = put_income(world, 14, STOP=True)
+        self.assertEqual(notes[0], "You stopped it: no new puts. Your $1,100 put to 4 Dec is still open; once it "
+                                   "settles, everything goes home.")
+        outcome = ("Week 1: ETH settled at $1,480, above your $1,100 put. You kept $39.21. So far: +$39.21 on "
+                   "$5,000 (1 of 1 weeks kept).")
+        self.assertEqual(notes[1], outcome)
+        self.assertEqual(kinds(commands), ["withdraw", "bevo-wallet"])
+        self.assertEqual(notes[-1], "DONE")
+        self.assertRegex(notes[-2], r"^1 week: 1 kept, 0 paid out\. Premium \$41\.77, paid \$0, fees \$2\.56: "
+                                    r"\+\$39\.21\. \$[\d,]+\.\d\d went back to your AI Wallet\.$")
+        self.assertIn("finishing", statuses)
+
+    def test_an_open_that_exits_three_is_counted_never_resent_and_still_reported_at_expiry(self):
+        world = {"t0": friday(0) - 6 * 86400, "free": 5000, "cash": 0, "quote": offer(0), "fates": ["unknown"],
+                 "state0": {**FUNDED, "ready": True},
+                 "script": {3: {"positions": [short(0, cost=41.77)], "free": 6, "locked": 4994},
+                            4: {"t0": friday(0) + 600 - 4 * TICK, "positions": [], "free": 5040, "locked": 0,
+                                "settle": {option(0): "1480"}}}}
+        notes, _, commands = put_income(world, 5)
+        self.assertEqual(len(opens(commands)), 1)
+        self.assertEqual(count(notes, "may have gone through"), 1)
+        self.assertEqual(world["state"]["done"], 1)
+        self.assertEqual(count(notes, "You kept $41.77"), 1)
+        self.assertNotIn("key", world["state"])
+
+    def test_a_restart_mid_week_repeats_no_note_and_keeps_the_ledger(self):
+        world = {"t0": friday(0) - 40 * 3600, "free": 54, "cash": 0, "locked": 4994, "positions": [short(0)],
+                 "state0": seeded(0), "spot": 1118, "quote": offer(1), "fates": [], "settle": {}}
+        notes, _, _ = put_income(world, 3)
+        self.assertEqual(count(notes, "ETH is $1,118"), 1)
+        world["script"] = {5: {"t0": friday(0) + 600 - 5 * TICK, "positions": [], "free": 5040, "locked": 0,
+                               "settle": {option(0): "1480"}}}
+        again, _, _ = run(world, 3, rule=make_duty.PUT_INCOME, keep=True, **PI)
+        self.assertEqual(count(again, "ETH is $1,118"), 0)
+        self.assertEqual(count(again, "ETH settled at"), 1)
+        last, _, _ = run(world, 2, rule=make_duty.PUT_INCOME, keep=True, **{**PI, "STOP": True})
+        self.assertEqual(count(last, "ETH settled at"), 0)
+        book = world["state"]["pi"]
+        self.assertEqual((book["kept"], book["open"], book["done"]), (1, {}, [option(0)]))
+
+    def test_a_settlement_unpublished_for_six_hours_is_told_once_then_the_outcome_follows(self):
+        world = {"t0": friday(0) - 3600, "free": 6, "cash": 0, "locked": 4994, "positions": [short(0)],
+                 "state0": seeded(0), "fates": [], "quote": offer(1),
+                 "script": {1: {"t0": friday(0) + 600 - TICK}, 75: {"positions": [], "locked": 0, "free": 5040,
+                                                                    "settle": {option(0): "1480"}}}}
+        notes, _, _ = put_income(world, 80)
+        late = [i for i, n in enumerate(notes) if "has not published ETH's settlement price" in n]
+        done = [i for i, n in enumerate(notes) if "ETH settled at" in n]
+        self.assertEqual((len(late), len(done)), (1, 1))
+        self.assertLess(late[0], done[0])
+        self.assertIn("Week 1: Derive has not published ETH's settlement price for your $1,100 put yet.", notes[late[0]])
+
+    def test_a_partial_fill_uses_the_filled_size_and_the_net_premium(self):
+        partial = {"filled_size": 2.0, "net_usd": 17.0, "premium_usd": 18.0, "fee_usd": 1.0}
+        world = {"t0": friday(0) - 6 * 86400, "free": 5000, "cash": 0, "quote": offer(0), "fates": ["executed"],
+                 "answers": {"open": partial}, "state0": {**FUNDED, "ready": True},
+                 "script": {1: {"positions": [short(0, size=2.0, cost=18.0)], "free": 2800, "locked": 2200},
+                            2: {"t0": friday(0) + 600 - 2 * TICK, "positions": [], "free": 4900, "locked": 0,
+                                "settle": {option(0): "1050"}}}}
+        notes, _, _ = put_income(world, 3)
+        self.assertEqual(notes[0], "Week 1: sold 2 ETH $1,100 put, expiring Fri 4 Dec 08:00 UTC, for $17 after $1 in "
+                                   "fees. If ETH ends below $1,100 you pay the difference in cash. Only 2 of the "
+                                   "4.54 asked for filled.")
+        self.assertIn("You paid $100 in cash (2 ETH x $50); after the $17 premium, this week is -$83.", notes[1])
+        self.assertEqual(world["state"]["pi"]["paid"], 100.0)
+
+    def test_a_platform_fee_is_named_when_there_is_one(self):
+        taxed = {**FILL, "platform_fee_usd": 0.35, "venue_fee_usd": 2.21}
+        world = {"t0": friday(0) - 6 * 86400, "free": 5000, "cash": 0, "quote": offer(0), "fates": ["executed"],
+                 "answers": {"open": taxed}, "state0": {**FUNDED, "ready": True}}
+        notes, _, _ = put_income(world, 1)
+        self.assertIn("for $39.21 after $2.56 in fees (Derive's $2.21, Virtuals platform fee $0.35).", notes[0])
+
+    def test_four_kept_weeks_give_a_yearly_pace_with_its_condition_in_the_summary(self):
+        book = {"open": {}, "done": [], "premium": 200.0, "fees": 12.0, "paid": 0.0, "bought": 0.0, "kept": 4,
+                "owed": 0, "closed": 0, "since": friday(0) - 28 * 86400}
+        world = {"t0": friday(0), "free": 5200, "cash": 0, "fates": ["executed"], "state0": {
+            **FUNDED, "ready": True, "pi": book}}
+        notes, _, _ = put_income(world, 40, STOP=True)
+        self.assertRegex(notes[-2], r"^4 weeks: 4 kept, 0 paid out\. Premium \$200, paid \$0, fees \$12: \+\$188, "
+                                    r"about 49% a year at that pace\. ")
+
+    def test_every_status_state_has_a_line_and_the_new_ones_fit_the_board(self):
+        program = make_duty.read(make_duty.PROGRAM)
+        self.assertEqual(set(re.findall(r'bevo\.status\("(\w+)"', program)), set(make_duty.STATUS))
+        holding = make_duty.STATUS["holding"].format(count="Day 365", put="$100,000 put 25 Dec", pnl="-$12,345")
+        waiting = make_duty.STATUS["on_hold"].format(why="no tradeable quote", retry="08:25")
+        self.assertEqual(waiting, "On hold: no tradeable quote · retry 08:25")
+        for line in (holding, waiting, make_duty.STATUS["holding"], make_duty.STATUS["on_hold"]):
+            self.assertLessEqual(len(line), 46, line)
+
+    def test_no_program_parses_a_commands_output_or_gives_status_a_next_keyword(self):
+        for risk in ("conservative", "aggressive"):
+            with self.subTest(risk=risk):
+                text = make_duty.read(make_duty.PROGRAM) + make_duty.PUT_INCOME
+                self.assertNotIn("subprocess", text)
+                self.assertEqual(re.findall(r"json\.loads\((?!os\.environ)[^)]*", text), [])
+                self.assertEqual(re.findall(r"bevo\.status\([^)]*\bnext=", text), [])
+
+    def test_its_holding_line_shows_the_week_put_and_result(self):
+        world = {"t0": friday(0) - 3 * 86400, "free": 54, "cash": 0, "locked": 4994,
+                 "positions": [short(0, pnl=-12.4)], "state0": seeded(0), "fates": []}
+        _, statuses, _ = put_income(world, 2)
+        self.assertEqual(statuses, ["holding", "holding"])
+        self.assertEqual(world["values"][0]["count"], "Wk 1 of 13")
+        self.assertEqual(make_duty.STATUS["holding"], "{count} · {put} · {pnl}")
+
+    def daily_world(self, **more):
+        return {"t0": friday(0) - 6 * 86400, "free": None, "cash": 5100, "quote": offer(0), "fates": ["executed"],
+                "answers": {"open": FILL}, **more}
+
+    def test_a_daily_roll_quotes_on_it_and_words_each_note_by_the_day(self):
+        world = self.daily_world(script={4: {"positions": [short(0)], "free": 54, "locked": 4994}})
+        notes, statuses, commands = put_income(world, 8, ROLL="daily", ROLLS=90)
+        self.assertIn("--collateral 5049.00 --roll daily --otm-pct 10 --max-delta 0.1", world["quotes"][0])
+        self.assertTrue(notes[1].startswith("Day 1: sold 4.54 ETH $1,100 put, expiring Fri 4 Dec 08:00 UTC"), notes[1])
+        self.assertEqual(next(v["count"] for v in world["values"] if "count" in v), "Day 1 of 90")
+
+    def test_a_daily_put_kept_or_assigned_and_a_daily_hold_say_day_and_today(self):
+        world = {"t0": friday(0) + 600, "free": 4821, "cash": 0, "locked": 0, "positions": [], "state0": seeded(0),
+                 "settle": {option(0): "1480"}, "quote": offer(1), "fates": []}
+        notes, _, _ = put_income(world, 2, ROLL="daily", ROLLS=90)
+        self.assertIn("Day 1: ETH settled at $1,480, above your $1,100 put. You kept $39.21. So far: +$39.21 on "
+                      "$5,000 (1 of 1 days kept). The next put sells in about 10 minutes.", notes)
+        world = {"t0": friday(0) + 600, "free": 4821, "cash": 0, "locked": 0, "positions": [], "state0": seeded(0),
+                 "settle": {option(0): "1050"}, "quote": offer(1), "fates": []}
+        notes, _, _ = put_income(world, 2, ROLL="daily", ROLLS=90)
+        self.assertIn("Day 1: ETH settled at $1,050, under your $1,100 put. You paid $227 in cash (4.54 ETH x $50); "
+                      "after the $39.21 premium, today's put is -$187.79. So far: -$187.79. Derive settles in cash: "
+                      "you hold USDC, not ETH. Loss limit $500; the next put sells with $4,812.21.", notes)
+        held = {"t0": friday(0) - 6 * 86400, "free": 5000, "cash": 0, "quote": offer(0, apr=6.0),
+                "state0": {**FUNDED, "ready": True}, "fates": []}
+        notes, _, _ = put_income(held, 2, ROLL="daily", ROLLS=90)
+        self.assertEqual(notes, ["Today's put is on hold: the rule's put pays 6% a year, under the 8% floor. "
+                                 "Nothing is locked; I keep checking and sell when it pays more."])
+
+    def test_a_monthly_roll_words_each_note_by_the_month(self):
+        world = self.daily_world(script={4: {"positions": [short(0)], "free": 54, "locked": 4994}})
+        notes, _, _ = put_income(world, 8, ROLL="monthly", ROLLS=4)
+        self.assertIn("--roll monthly", world["quotes"][0])
+        self.assertTrue(notes[1].startswith("Month 1: sold 4.54 ETH"), notes[1])
+        self.assertEqual(next(v["count"] for v in world["values"] if "count" in v), "Mo 1 of 4")
+        done = {"t0": friday(0) + 600, "free": 4821, "cash": 0, "locked": 0, "positions": [], "state0": seeded(0),
+                "settle": {option(0): "1480"}, "quote": offer(1), "fates": []}
+        notes, _, _ = put_income(done, 2, ROLL="monthly", ROLLS=4)
+        self.assertIn("Month 1: ETH settled at $1,480, above your $1,100 put. You kept $39.21. So far: +$39.21 on "
+                      "$5,000 (1 of 1 months kept).", notes[0])
+        held = {"t0": friday(0) - 6 * 86400, "free": 5000, "cash": 0, "quote": offer(0, apr=6.0),
+                "state0": {**FUNDED, "ready": True}, "fates": []}
+        notes, _, _ = put_income(held, 1, ROLL="monthly", ROLLS=4)
+        self.assertTrue(notes[0].startswith("This month's put is on hold: "), notes[0])
+
+    def test_a_long_run_keeps_the_board_line_short(self):
+        world = {"t0": friday(0) - 3 * 86400, "free": 54, "cash": 0, "locked": 4994,
+                 "positions": [short(0, pnl=-12.4)], "state0": {**seeded(0), "done": 365}, "fates": []}
+        put_income(world, 1, ROLL="daily", ROLLS=365)
+        self.assertEqual(world["values"][0]["count"], "Day 365")
+        line = make_duty.STATUS["holding"].format(**world["values"][0])
+        self.assertLessEqual(len(line), 46, line)
+        worst = make_duty.STATUS["holding"].format(count="Day 99 of 99", put="$100,000 put 25 Dec", pnl="-$12,345")
+        self.assertLessEqual(len(worst), 46, worst)
+
+    def test_the_yearly_pace_waits_for_the_rolls_the_period_needs(self):
+        def wrap(kept, roll):
+            book = {"open": {}, "done": [], "premium": 200.0, "fees": 12.0, "paid": 0.0, "bought": 0.0, "kept": kept,
+                    "owed": 0, "closed": 0, "since": friday(0) - 28 * 86400}
+            world = {"t0": friday(0), "free": 5200, "cash": 0, "fates": ["executed"], "state0": {
+                **FUNDED, "ready": True, "pi": book}}
+            return put_income(world, 40, STOP=True, ROLL=roll, ROLLS=10)[0][-2]
+        self.assertNotIn("a year", wrap(4, "daily"))
+        self.assertTrue(wrap(4, "daily").startswith("4 days: 4 kept"))
+        self.assertIn("a year at that pace", wrap(28, "daily"))
+        self.assertTrue(wrap(28, "daily").startswith("28 days: 28 kept"))
+        self.assertNotIn("a year", wrap(1, "monthly"))
+        self.assertTrue(wrap(1, "monthly").startswith("1 month: 1 kept"))
+        self.assertIn("a year at that pace", wrap(2, "monthly"))
+        self.assertTrue(wrap(2, "monthly").startswith("2 months: 2 kept"))
+
+    def test_closing_early_pauses_until_the_next_window_by_roll(self):
+        def close(roll):
+            world = {"t0": friday(0) - 3 * 86400, "free": 54, "cash": 0, "locked": 4994,
+                     "positions": [short(0)], "state0": seeded(0), "fates": ["executed"],
+                     "answers": {"close": {"total_cost_usd": 19.5}}}
+            notes, _, _ = put_income(world, 2, ROLL=roll, ROLLS=13, CLOSE_INSTRUMENT=option(0), CLOSE_MAX_COST=20)
+            return next(n for n in notes if n.startswith("Bought back"))
+        tail = " No new put until %s 08:20 UTC unless you stop me."
+        self.assertTrue(close("weekly").endswith(tail % "Friday"))
+        self.assertTrue(close("monthly").endswith(tail % "Friday"))
+        self.assertTrue(close("daily").endswith(tail % "Tuesday"))
+
+    def test_its_rule_never_sends_a_note_or_a_status_itself(self):
+        for banned in ("bevo.notify", "bevo.status", "bevo.done", "main wallet", "guaranteed", "low risk"):
+            self.assertNotIn(banned, make_duty.PUT_INCOME)
+        self.assertIsNone(re.search(r"\bsafe\b", make_duty.PUT_INCOME))
+
+
+class OwnerClose(unittest.TestCase):
+    NAME = "ETH-20261204-1500-P"
+
+    def world(self, **more):
+        return {"free": 1000, "cash": 0, "px": 1480, "met": lambda w: False, "positions": [PUT | {"instrument": self.NAME}],
+                "state0": FUNDED, **more}
+
+    def test_a_custom_rule_closes_the_short_at_the_ceiling_and_it_is_no_trade(self):
+        world = self.world(fates=["executed"], answers={"close": {"total_cost_usd": 19.5}})
+        notes, _, commands = run(world, 4, CLOSE_INSTRUMENT=self.NAME, CLOSE_MAX_COST=20)
+        self.assertEqual(commands, ["derive.py close --instrument %s --size 3.33 --max-cost 20 "
+                                    "--idempotency-key close:%s:0" % (self.NAME, self.NAME)])
+        self.assertEqual(notes[0], "ETH puts: bought back %s." % self.NAME)
+        world = self.world(sdk=True, copy=REPORT, fates=["executed"])
+        run(world, 4, CLOSE_INSTRUMENT=self.NAME, CLOSE_MAX_COST=20)
+        self.assertEqual(world["reports"], [REPORT])
+        self.assertNotIn("done", world["state"])
+        self.assertEqual(world["state"]["closed"], [self.NAME])
+
+    def test_the_status_says_it_is_closing_while_nobody_fills_it(self):
+        world = self.world(fates=["dropped"] * 3)
+        _, statuses, _ = run(world, 1, CLOSE_INSTRUMENT=self.NAME, CLOSE_MAX_COST=20)
+        self.assertEqual(statuses, ["closing"])
+
+    def test_it_runs_while_the_duty_winds_down_and_before_the_finish(self):
+        world = self.world(fates=["executed", "executed"], answers={"close": {"total_cost_usd": 19.5}})
+        notes, _, commands = run(world, 3, STOP=True, CLOSE_INSTRUMENT=self.NAME, CLOSE_MAX_COST=20, **HOME)
+        self.assertTrue(commands[0].startswith("derive.py close"))
+
+    def test_nobody_filling_it_is_said_once_and_tried_again_every_thirty_minutes(self):
+        world = self.world(fates=["dropped"] * 3)
+        notes, _, commands = run(world, 14, CLOSE_INSTRUMENT=self.NAME, CLOSE_MAX_COST=20)
+        self.assertEqual(world["cmd_ticks"], [0, 6, 12])
+        self.assertEqual([c.rsplit(":", 1)[1] for c in commands], ["0", "1", "2"])
+        self.assertEqual(count(notes, "nobody sold %s back at $20.00 or less yet" % self.NAME), 1)
+        self.assertNotIn("closed", world["state"])
+
+    def test_nothing_is_sent_for_an_instrument_that_is_not_held_or_a_missing_ceiling(self):
+        _, _, commands = run(self.world(fates=["executed"]), 3, CLOSE_INSTRUMENT="ETH-20261211-1500-P",
+                             CLOSE_MAX_COST=20)
+        self.assertEqual(commands, [])
+        _, _, commands = run(self.world(fates=["executed"]), 3, CLOSE_INSTRUMENT=self.NAME)
+        self.assertEqual(commands, [])
+
+    def test_an_unclear_close_is_counted_and_never_sent_again(self):
+        world = self.world(fates=["unknown"])
+        notes, _, commands = run(world, 4, CLOSE_INSTRUMENT=self.NAME, CLOSE_MAX_COST=20)
+        self.assertEqual(len(commands), 1)
+        self.assertEqual(count(notes, "may have gone through"), 1)
+
+
+class RuleHooks(unittest.TestCase):
+    def test_a_rule_without_hooks_behaves_as_before(self):
+        world = {"free": 1000, "cash": 0, "px": 1480, "met": lambda w: True, "fates": ["executed"]}
+        notes, statuses, _ = run(world, 3)
+        self.assertEqual(count(notes, "Placing: sell a 0.5 ETH $1,500 put"), 1)
+        self.assertEqual(count(notes, "done, sell a 0.5 ETH $1,500 put. Trade 1 of 1."), 1)
+        self.assertNotIn("holding", statuses)
+        self.assertNotIn("on_hold", statuses)
+
+    def test_a_failing_observe_never_stops_the_duty(self):
+        rule = PROGRAM_RULE + "\ndef observe():\n    raise RuntimeError('broken')\n"
+        world = {"free": 1000, "cash": 0, "px": 1480, "met": lambda w: True, "fates": ["executed"]}
+        notes, _, commands = run(world, 3, rule=rule)
+        self.assertEqual(len(commands), 1)
+        self.assertEqual(count(notes, "done,"), 1)
+
+    def test_observe_notes_are_sent_every_run_including_the_wind_down(self):
+        rule = PROGRAM_RULE + "\ndef observe():\n    return [('looking %d' % WORLD['tick'], 'p')]\n"
+        world = {"free": 300, "cash": 0, "px": 1480, "met": lambda w: False, "fates": ["executed"]}
+        notes, _, _ = run(world, 4, rule=rule, STOP=True, **HOME)
+        self.assertEqual([n for n in notes if n.startswith("looking")], ["looking 0", "looking 1", "looking 2",
+                                                                       "looking 3"][:count(notes, "looking")])
+        self.assertGreaterEqual(count(notes, "looking"), 2)
+
+    def test_receipt_words_the_note_after_a_fill(self):
+        rule = PROGRAM_RULE + "\ndef receipt(argv, answer):\n    return 'custom %s %s' % (argv[0], answer['filled_size'])\n"
+        world = {"free": 1000, "cash": 0, "px": 1480, "met": lambda w: True, "fates": ["executed"]}
+        notes, _, _ = run(world, 3, rule=rule)
+        self.assertIn("custom open 0.5", notes)
+        self.assertEqual(count(notes, "done,"), 0)
+
+    def test_a_failing_receipt_falls_back_to_the_standard_note(self):
+        rule = PROGRAM_RULE + "\ndef receipt(argv, answer):\n    raise ValueError('no')\n"
+        world = {"free": 1000, "cash": 0, "px": 1480, "met": lambda w: True, "fates": ["executed"]}
+        notes, _, _ = run(world, 3, rule=rule)
+        self.assertEqual(count(notes, "done, sell a 0.5 ETH $1,500 put. Trade 1 of 1."), 1)
+
+
+class PartCollateralPreset(PutIncomePreset):
+    def test_the_preset_writes_full_cover_when_none_is_named(self):
+        args, _ = self.limits()
+        code, answer, err = self.run_it("--risk", "conservative", *args)
+        self.assertEqual(code, 0, err)
+        params = json.loads(answer["duty_create"]["params"])
+        self.assertEqual((params["COLLATERAL_PCT"], params["RISK"]), (100, "conservative"))
+        self.assertNotIn("flagship", make_duty.read(answer["saved"]).lower())
+
+    def test_a_share_is_custom_named_in_the_spec_and_passed_to_quote_and_open(self):
+        args, _ = self.limits()
+        base = ["--name", "Derive ETH put income", "--preset", "put-income", "--set-aside", "5000", "--need", "150",
+                "--risk", "conservative", "--collateral-pct", "30", *args]
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = make_duty.main(base + ["--spec", "weekly puts, 30% collateral, I know Derive can close it out"])
+        self.assertEqual(code, 0, err.getvalue())
+        answer = json.loads(out.getvalue())
+        params = json.loads(answer["duty_create"]["params"])
+        self.assertEqual((params["COLLATERAL_PCT"], params["RISK"]), (30, "custom"))
+        saved = make_duty.read(answer["saved"])
+        self.assertIn('part = ["--collateral-pct", "%g" % PCT] if PCT < 100 else []', saved)
+        self.assertIn('"--max-delta", "%g" % ODDS, *part)', saved)
+        self.assertIn('"--max-collateral", "%g" % q["collateral"]["amount"], *part]', saved)
+        code, _, err = self.run_it("--risk", "conservative", "--collateral-pct", "30", *args)
+        self.assertEqual(code, 2)
+        self.assertIn('"30%"', err)
+        code, _, err = self.run_it("--risk", "conservative", "--collateral-pct", "0", *args)
+        self.assertEqual(code, 2)
+
+    def test_a_rule_of_its_own_must_pass_the_share_on_its_open(self):
+        rule = os.path.join(self.home.name, "rule.py")
+        with open(rule, "w") as f:
+            f.write(RULE)
+        base = ["--name", "ETH puts", "--spec", "sell a put at 40% collateral", "--wallet-label", "eth-puts",
+                "--set-aside", "1000", "--need", "750", "--rule", rule]
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = make_duty.main(base + ["--collateral-pct", "40"])
+        self.assertEqual(code, 2)
+        self.assertIn("without --collateral-pct", err.getvalue())
+        with open(rule, "w") as f:
+            f.write(RULE.replace('str(q["collateral"]["amount"])]', 'str(q["collateral"]["amount"]), "--collateral-pct", "40"]'))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = make_duty.main(base + ["--collateral-pct", "40"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(json.loads(out.getvalue())["duty_create"]["params"])["COLLATERAL_PCT"], 40)
+
+
+class MarginWatch(unittest.TestCase):
+    PART = {"COLLATERAL_PCT": 30, "RISK": "custom"}
+
+    def held(self, **more):
+        return {"t0": friday(0) - 3 * 86400, "free": 10, "cash": 0, "locked": 1498, "positions": [short(0)],
+                "state0": seeded(0), "quote": offer(1), "spot": 2000, **more}
+
+    def test_full_cover_reads_and_does_as_before(self):
+        world = self.held()
+        notes, statuses, commands = put_income(world, 3)
+        self.assertTrue(all("--collateral-pct" not in r for r in world["reads"]))
+        self.assertNotIn("margin_low", statuses)
+
+    def test_under_derives_margin_it_says_so_once_and_never_funds_itself(self):
+        world = self.held(margin={"usdc": 1500, "marginHeadroomUsd": -40.0, "underLiquidation": False})
+        notes, statuses, commands = put_income(world, 4, **self.PART)
+        self.assertTrue(all(r[r.index("--collateral-pct") + 1] == "30" for r in world["reads"]))
+        self.assertEqual(count(notes, "under Derive's margin"), 1)
+        self.assertIn("Top it up by $810", next(n for n in notes if "under Derive's margin" in n))
+        self.assertIn("margin_low", statuses)
+        self.assertEqual(commands, [])
+        world["margin"]["marginHeadroomUsd"] = 5.0
+        put_income(world, 1, keep=True, **self.PART)
+        world["margin"]["marginHeadroomUsd"] = -40.0
+        notes, _, _ = put_income(world, 1, keep=True, **self.PART)
+        self.assertEqual(count(notes, "under Derive's margin"), 1)
+
+    def test_an_unread_margin_with_a_put_open_is_said_once_and_trades_nothing(self):
+        world = self.held(margin={"usdc": 1500})
+        notes, statuses, commands = put_income(world, 3, **self.PART)
+        self.assertEqual(count(notes, "did not give its margin"), 1)
+        self.assertEqual(opens(commands), [])
+
+    def test_a_close_out_is_said_once_then_it_finishes_and_never_settles_it(self):
+        world = self.held(margin={"usdc": 1500, "marginHeadroomUsd": 50.0, "underLiquidation": False},
+                          fates=["executed"], settle={option(0): "1480"},
+                          liquidations=[{"subaccountId": 1, "instruments": [option(0)], "at": friday(0) - 86400}],
+                          script={2: {"positions": [], "free": 1300, "locked": 0},
+                                  4: {"t0": friday(0) + 3600 - 4 * TICK}})
+        notes, statuses, commands = put_income(world, 9, **self.PART)
+        self.assertEqual(count(notes, "closed out"), 1)
+        self.assertIn("closed_out", statuses)
+        self.assertEqual(kinds(commands)[:1], ["withdraw"])
+        self.assertEqual(opens(commands), [])
+        self.assertEqual(count(notes, "settled at"), 0)
+        self.assertEqual(world["state"]["pi"]["closed_out"], 1)
+        self.assertNotIn(option(0), world["state"]["pi"]["open"])
+        self.assertIn("liquidation record names it", next(n for n in notes if "closed out" in n))
+
+    def test_derive_s_liquidation_flag_alone_is_a_close_out(self):
+        world = self.held(margin={"usdc": 1500, "marginHeadroomUsd": -50.0, "underLiquidation": True},
+                          fates=["executed"])
+        notes, statuses, commands = put_income(world, 3, **self.PART)
+        self.assertEqual(count(notes, "closed out"), 1)
+        self.assertIn("closed_out", statuses)
+        self.assertNotIn("liquidation_reads", world)
+
+    def test_a_put_bought_back_from_chat_is_never_a_close_out_and_the_duty_keeps_running(self):
+        world = self.held(margin={"usdc": 1500, "marginHeadroomUsd": 50.0, "underLiquidation": False},
+                          settle={option(0): "1480"}, liquidations=[],
+                          script={2: {"positions": [], "free": 5000, "locked": 0},
+                                  4: {"t0": friday(0) + 3600 - 4 * TICK}})
+        notes, statuses, commands = put_income(world, 9, **self.PART)
+        self.assertEqual(count(notes, "on margin before it expired"), 0)
+        self.assertEqual(count(notes, "bought back outside this duty"), 1)
+        self.assertIn("not closed out by Derive. It keeps running", next(n for n in notes if "outside" in n))
+        self.assertNotIn("closed_out", statuses)
+        self.assertNotIn("closed_out", world["state"])
+        self.assertNotIn("finishing", world["state"])
+        self.assertNotIn("withdraw", kinds(commands))
+        self.assertNotIn("DONE", notes)
+        self.assertEqual(count(notes, "settled at"), 0)
+        self.assertEqual((world["state"]["pi"]["closed_out"], world["state"]["pi"]["closed"]), (0, 1))
+        self.assertNotIn(option(0), world["state"]["pi"]["open"])
+        self.assertEqual(len(world["liquidation_reads"]), 1)
+
+    def test_derive_s_record_unread_holds_with_one_note_and_never_finishes(self):
+        world = self.held(margin={"usdc": 1500, "marginHeadroomUsd": 50.0, "underLiquidation": False},
+                          script={2: {"positions": [], "free": 5000, "locked": 0}})
+        notes, statuses, commands = put_income(world, 6, **self.PART)
+        self.assertEqual(count(notes, "liquidation record could not be read"), 1)
+        self.assertNotIn("closed_out", statuses)
+        self.assertNotIn("finishing", world["state"])
+        self.assertEqual(commands, [])
+        self.assertGreaterEqual(len(world["liquidation_reads"]), 2)
+        self.assertIn(option(0), world["state"]["pi"]["open"])
+        world["liquidations"] = []
+        notes, statuses, commands = put_income(world, 1, keep=True, **self.PART)
+        self.assertEqual(count(notes, "bought back outside this duty"), 1)
+        self.assertNotIn("finishing", world["state"])
+        self.assertNotIn(option(0), world["state"]["pi"]["open"])
+
+
+@unittest.skipUnless(os.environ.get("DERIVE_LIVE") == "1", "DERIVE_LIVE=1 reads Derive's public API")
+class PutIncomeLiveReads(unittest.TestCase):
+    def read(self, *args):
+        run_ = subprocess.run([sys.executable, os.path.join(SCRIPTS, "derive.py"), *args], capture_output=True,
+                              text=True, timeout=120)
+        if run_.returncode == 1 and "lists no strike" in run_.stderr:
+            self.skipTest(run_.stderr.strip())
+        self.assertEqual(run_.returncode, 0, run_.stderr)
+        return json.loads(run_.stdout)
+
+    def test_each_version_quotes_a_weekly_put_by_its_own_numbers(self):
+        import quote
+        for risk, table in quote.STRATEGIES.items():
+            q = self.read("quote", "--product", "cash_secured_put", "--underlying", "ETH", "--collateral", "5000",
+                          "--risk", risk)
+            self.assertEqual(q["strategy"]["risk"], risk)
+            self.assertGreaterEqual(q["pct_otm"], table["min_below_pct"] - 0.01)
+            self.assertLessEqual(abs(q["delta"]), table["max_delta"])
+            self.assertIsInstance(q["strategy"]["below_floor"], bool)
+
+    def test_the_reads_the_rule_makes_answer_in_the_shapes_it_expects(self):
+        name = self.read("minimum", "--underlying", "ETH", "--risk", "conservative")["instrument"]
+        self.assertGreater(float(self.read("ticker", "--instrument", name)["index"]), 0)
+        self.assertIn("price", self.read("settlement", "--instrument", name))
 
 if __name__ == "__main__":
     unittest.main()

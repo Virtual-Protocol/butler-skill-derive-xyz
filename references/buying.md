@@ -12,22 +12,45 @@ If the asset does not end past the strike, the option expires worthless and the 
 cost is gone. That cost is also the most they can lose: nothing is borrowed and
 nothing is locked beyond it.
 
-## The first-time check
+## The quote
 
-On an owner's first bought option ever, quote first, as always: these three questions
-come at the end of the offer, together with the yes to the number below, in the same
-reply. Never ask them before quoting, and never instead of the offer. A no or a vague
-answer to any of them ends it; one reply that says yes to all of them is all the yeses.
+A buy reads this file only. `--budget` is the most they will spend, fees included; a size
+they named is `--size`. "The smallest" (or "the least I can buy") is `--size min`, Derive's
+smallest size for that option (0.1 ETH), never `--budget`, which buys as much as the budget
+reaches; their "at most $5" is then `--max-cost 5`.
 
-- "You can lose everything you pay for this. Clear?"
-- "It only makes money if ETH ends past the breakeven on the expiry date, and it is
-  worth a little less every day ETH stands still. Clear?"
-- "You can sell it back before then, but only for what the market pays at the time,
-  often less than you paid. Clear?"
+```sh
+python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --side buy --product call --underlying ETH --budget 200
+python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --side buy --product call --underlying ETH --budget 200 --tenor monthly --otm-pct 5
+python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --side buy --product put --underlying ETH --size 1 --delta 0.30
+python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --side buy --product put --underlying ETH --budget 50 --expiry 2026-11-13 --strike 2100
+```
 
-And before every buy, an explicit yes to the number: "You can lose the whole
-$199.54 - yes?" A yes to the idea is not a yes to the amount. The figure goes in the
-question itself, card or text; "the entire amount spent is gone" is not a number.
+The strike is the rule's (5% past today's price, monthly) unless they named one. Every
+quote carries `tradeable`, and `reasons` (Derive's own limit: nothing can be filed),
+`safeguards` (`waivable: true`: held until their yes, then quoted again with `--waive <ids>`;
+`references/helper.md` § Safeguards) and `warnings` (said as written, never stopping it).
+
+## The one yes
+
+One question decides a buy, on every buy, asked after the offer: `route_question` as
+written, then the yes to the number. "Which route? A plain yes buys now from the order
+book, at the ask. You can lose the whole $199.54 - yes?" A yes to the idea is not a yes to
+the amount. The figure goes in the question itself, card or text; "the entire amount spent
+is gone" is not a number. Their plain yes is the yes to file: quote again (SKILL.md step 5)
+and file the route they picked.
+
+A yes with no route takes the one `route_question` names: the order book at market, or the
+order manager when `worked.recommended`. It is the route in the offer they answered: a
+re-quote before filing that flips `recommended` never changes it. Say which as it is filed.
+When `route_question` names none (their ceiling is under today's price), a plain yes files
+nothing: ask which.
+
+There is no first-time check and no other question. What a buyer must know is said in the
+offer itself, as statements, every time: the whole cost can be lost; it pays only past the
+breakeven on the expiry date, and is worth a little less each day the asset stands still;
+selling it back early pays only what the market bids then, often less than was paid. Never
+ask anything before quoting, and never add "Clear?" questions to the offer.
 
 ## Choosing is theirs
 
@@ -67,8 +90,8 @@ Every number is a **field on the buy quote**. Never compute one.
 Four beats, in this order:
 
 1. **It is a bet: today's price, the ceiling, and the most it can lose.** "This is not
-   yield. About $190.03 at today's price ($189.38 premium plus $0.65 in fees). The order
-   allows 5% for the price moving before it fills, so you pay at most $199.54; you can
+   yield. About $190.03 at today's price ($189.38 premium plus $0.65 in fees). It buys at
+   the ask, a little past it if the price moves, and never over $199.54 in all; you can
    set a different ceiling. You can lose all of what you pay."
 2. **What it pays.** "If ETH is above $2,600 on 30 October, the call pays $2.95 for
    every dollar above that."
@@ -76,20 +99,34 @@ Four beats, in this order:
    $2,664, and each day ETH stands still it is worth a little less."
 4. **The date.** "It settles on 30 October at <`expiry`'s time>; you can sell it back
    before then."
+5. **Three ways to buy it, numbered,** when the quote has `worked`:
+   - **Order book**: now, at the ask, or limit (a price they name: `resting.md`).
+   - **RFQ**: the market makers quote; it fills only if a quote beats the book and their
+     ceiling (`rfq.md`). At `min_size`, add that makers may not quote one so small.
+   - **Order manager**: it rests at Derive's fair price for up to an hour and reprices as
+     the market moves; `worked.saves_up_to_usd` (`saves_up_to_pct`) saved, as an
+     estimate; unfilled by then, it buys at the ask, never over the ceiling
+     (`order-manager.md`).
+
+   In that order, unless `worked.recommended` is true: then the order manager first,
+   marked recommended with its reason in a few words (the ask is
+   `worked.ask_over_fair_pct` above Derive's fair price). Never mark it otherwise.
 
 For a put, the same with "below": "If ETH is below $2,350 on 30 October, the put pays
 $3.45 for every dollar below that; it only beats its cost below about $2,295."
 
 ## The ceiling
 
-`max_cost_usd` is `total_cost_usd` plus room, so a small move between the quote and
-the fill does not stop it. The order fills at the best ask up to the ceiling; if the
-price holds, they pay about `total_cost_usd`. `cost_line` says the room and that they
-can set a different ceiling: say both, once, and do not ask about it. A yes to the
+`max_cost_usd` is `total_cost_usd` plus room. The order is priced from the book (a little
+past the best ask); the ceiling is a check and a clamp only. A ceiling the ask is already
+past is refused before any card, and nothing is filed. If the price holds, they pay about
+`total_cost_usd`. `cost_line` says it buys at the ask, never over the ceiling, and that
+they can set a different ceiling: say both, once, and do not ask about it. A yes to the
 amount is a yes to `max_cost_usd`.
 
-If they name their own ceiling ("no more than $195", "no room"), it replaces
-`max_cost_usd` everywhere: in the yes, in funding, and in `--max-cost`. Naming it is
+If they name their own ceiling ("no more than $195", "no room"), quote again with
+`--max-cost <THEIRS>`: the new `max_cost_usd` is theirs, and so is `worked.params`'s bound.
+It replaces the suggested one everywhere: in the yes, in funding, and in `--max-cost`. Naming it is
 not the yes: ask again with it, "You can lose the whole $195 - yes?", and file only
 after that yes. Never pick a different ceiling for them.
 
@@ -133,6 +170,12 @@ An option the owner **bought** shows in `account` positions with a
 positive `size`; a sold note shows negative, and closing that one is a buy-back
 (`references/selling.md`).
 
+Quote it with its instrument and size from `positions`:
+
+```sh
+python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --side close --instrument ETH-20261030-2600-C --size 2.95
+```
+
 **The size is theirs, up to what they hold.** Read `positions` first. Asked to close
 more than the position ("sell 5 of my ETH calls" with 0.16 held), say so and ask:
 "You hold 0.16 of that call, not 5. Sell all 0.16?" Never shrink the size quietly,
@@ -148,13 +191,38 @@ suggestion: "The least you'd take? I'd suggest $169.79, so a small move doesn't 
 it." File only the floor they agreed, and quote again after their answer: the card
 needs a quote under 60 seconds old.
 
-If it does not fill, nobody bought at that floor; the price moved. Say exactly that,
-never "no liquidity", and re-quote before offering again, never re-filing the same
-floor. Offer RFQ with that re-quote (`references/rfq.md`). With `no live bid`, nobody is bidding for this option right now: holding it to
-expiry costs nothing, and the lifecycle duty reports the outcome.
+If a floor is refused with `nobody on Derive's book pays your floor now`, nothing was
+filed: say what the book pays against their floor, as written. If it does not fill,
+nobody bought at that floor; the price moved. Say exactly that, never "no liquidity",
+and re-quote before offering again, never re-filing the same floor. Offer RFQ with that
+re-quote (`references/rfq.md`), or a market order (below). With `no live bid`, nobody is
+bidding for this option right now: holding it to expiry costs nothing, and the owner
+hears the outcome from the portfolio sync.
+
+When `min_proceeds_usd` is `null`, Derive's fee at its ceiling takes everything the bid
+pays: the quote holds a `fees` safeguard, and only a market order (below) sells it, after
+the owner waives that safeguard. Say its text as written.
 
 A close sells only what they hold (`reduce_only` on the venue). Nothing is filed or
-deleted after it: the lifecycle duty watches whatever the account still holds.
+deleted after it: the portfolio sync reads whatever the account still holds.
+
+## Market order
+
+Only on their words "market order", or offered after a `nobody on Derive's book`
+refusal or a `null` `min_proceeds_usd`. It fills now at the book, nothing past
+`market.worst_price`, and the rest is cancelled. Say `market.line` as written. A buy's yes:
+"You can lose the whole $`market.max_cost_usd` - yes?". A loss they already accepted in their
+own words is the yes: file it, and say the figure once. It is never put in a duty.
+
+```sh
+python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" buy --instrument <instrument> --size <size> --order market --max-cost <market.max_cost_usd> --idempotency-key <KEY>:buy
+python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" close --instrument <instrument> --size <size> --order market --idempotency-key <KEY>:close
+python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" close --instrument <instrument> --size <size> --order market --max-cost <market.max_cost_usd> --idempotency-key <KEY>:close
+python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" open --instrument <instrument> --size <size> --order market --max-collateral <collateral.amount> --idempotency-key <KEY>:open
+```
+
+The first is a buy; the second a sell-back (no floor); the third a buy-back; the last an
+open. The card shows the book price and the fee.
 
 ## At expiry
 
@@ -163,22 +231,39 @@ the money pays automatically into the Derive account: (settle - strike) x size f
 call, (strike - settle) x size for a put. Nothing has to be done to collect it. It
 stays in the account until withdrawn. One that ends out of the money pays nothing.
 
-The lifecycle duty (SKILL.md step 7) tells the owner the day before and again with the
-outcome, for every option the account holds. Nothing is filed for it per buy.
+The portfolio sync tells the owner the day before and again with the outcome, for every
+option the account holds. Nothing is filed for it per buy.
 
 A bought option pays cash and buys nothing, so it is never `derive-put-delivery`.
 
 ## Say to the owner
 
 "This is a bet, not yield. 2.95 ETH calls at $2,600: about $190.03 at today's price
-($189.38 premium plus $0.65 in fees). The order allows 5% for the price moving before
-it fills, so you pay at most **$199.54**; you can set a different ceiling. If ETH is not
+($189.38 premium plus $0.65 in fees). It buys at the ask, a little past it if the price
+moves, and never over **$199.54** in all; you can set a different ceiling. If ETH is not
 above about $2,664 on 30 October you lose all of it, and it is worth a little less each
-day ETH stands still. You can lose the whole $199.54 - yes?"
+day ETH stands still. You can sell it back before then, but only for what the market pays
+at the time. You can lose the whole $199.54 - yes?"
 
-A quote with a warning and `rfq_offer`, the first-time check included: both are said
-before the questions, never dropped for them. "… The best ask is only 25 contracts and
-this buy is 40, so it may fill part-way. I can also ask the market makers for a price
-instead of taking the order book (RFQ): they get 20 seconds to quote inside your limit,
-and if none does, nothing trades. Order book or RFQ? Either way, you can lose the whole
-$2,034.90 - yes?"
+With `worked` (a $500 ETH call):
+
+```text
+5.48 ETH calls at $1,750 (5% above today's price), expiring 25 Dec. This is a bet: about
+$475.77 at today's price; at most $499.56 if the price moves (you can set your own), with
+$5.59 in fees: $3.24 to Derive, $2.35 Virtuals platform fee. Pays $5.48 for every $1 ETH is
+above $1,750 on 25 Dec; profit above ~$1,837, and worth a little less each day ETH stands
+still. Settles 25 Dec, 08:00 UTC; you can sell it back before then, for what the market pays.
+
+Three ways to buy it on Derive:
+
+1. Order book: now, at the ask, or limit (your price).
+2. RFQ: I ask the market makers; it fills only if a quote beats the book and your limit.
+3. Order manager: I rest orders at Derive's fair price for up to 1 hour and reprice as
+   ETH moves. Est. $16.02 (3.4%) saved. Unfilled by then, it buys at the ask, never
+   over $499.56.
+
+Which route? A plain yes buys now from the order book, at the ask.
+You can lose the whole $499.56 - yes?
+```
+
+A quote with a warning: each is said before the question, never dropped for it.

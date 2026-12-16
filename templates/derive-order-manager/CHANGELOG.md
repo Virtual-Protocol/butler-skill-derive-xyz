@@ -2,6 +2,20 @@
 
 A template takes its skill's version (`derive-order-manager@<derive-xyz version>`).
 
+## derive-xyz 0.3.1
+
+- **Copy trading.** Each fill's `copy` report goes to `bevo.copy_report`, and it calls
+  `bevo.ready()` once a run when it has started working; an SDK without either works the same.
+- **It deposits with `derive.py deposit`**, run again under its key until that says it is sent: the
+  skill bridges the wallet's USDC to itself first, then sends it.
+- **`DERIVE_PY`**, the full path of the skill's `derive.py`, as a quote's `worked.params` now
+  give it. A duty filed with `DERIVE_SCRIPTS` alone runs `DERIVE_SCRIPTS/derive.py` as before.
+
+## derive-xyz 0.3.0
+
+- Unchanged: it works full cover only. The skill's part collateral (`--collateral-pct`) is not
+  passed to it.
+
 ## derive-xyz 0.1.0
 
 - **From options-trading's `options-order-manager@3`, unchanged in how it works the order.**
@@ -15,7 +29,7 @@ A template takes its skill's version (`derive-order-manager@<derive-xyz version>
 ## 3
 
 - **Trades with the skill's own scripts, not Butler's options rail.** `acp options` and
-  `/options/*` are leaving bevo-server. Each command is `derive.py <op> ... --wallet <its
+  `/options/*` are leaving Butler. Each command is `derive.py <op> ... --wallet <its
   wallet> --auto-execute --idempotency-key K`, run again within the same minute: run 1
   files its approval card, which its own wallet signs at once, run 2 trades. How a command
   ended is that command's own answer (a rerun of its key says it again; exit 3, unknown, is
@@ -34,9 +48,9 @@ A template takes its skill's version (`derive-order-manager@<derive-xyz version>
   Derive deposit address (`public/register_deposit_address`, keyless; PRIME's once the
   wallet has it, else the address its first deposit opens PRIME with, so the wallet keeps
   one PRIME) and files one `acp trade` of its USDC there, hands-free from its own wallet:
-  bevo-server runs a duty's own-wallet trade to another address as it runs its sends
-  (needs that server change). It keeps $0.50 so gathering is never cut short, and deposits
-  only $11 or more. Supersedes `options-order-manager@1`.
+  Butler runs a duty's own-wallet trade to another address as it runs its sends
+  (needs that server change). It deposits all of its wallet's cash, to the cent, and only
+  $11 or more. Supersedes `options-order-manager@1`.
 
 ## 1
 

@@ -1,11 +1,30 @@
 # Selling a put for income
 
 A note is one **cash-secured put**, sold short and **fully collateralised** in USDC
-(strike x size): the owner agrees to buy the asset at a lower price if it falls
+(strike x size; part collateral only on the owner's ask, § Part collateral): the owner agrees to buy the asset at a lower price if it falls
 there, and keeps the premium either way.
 
 This is not lending and not a vault. The owner is **selling someone else insurance**
 and keeping the fee. The premium is certain. What they own at expiry is not.
+
+## The quote
+
+A sale reads this file only. No amount from them: `minimum`, say what it needs, and ask.
+No asset named: `screen`, name the ones that are `tradeable`, and ask.
+
+```sh
+python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" minimum --underlying ETH
+python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" screen --collateral 5000
+python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --product cash_secured_put --underlying ETH --collateral 5000
+python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --product cash_secured_put --underlying ETH --collateral 5000 --tenor monthly --otm-pct 10
+python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --product cash_secured_put --underlying ETH --collateral 5000 --delta 0.20
+python3 "${BEVO_SKILLS_DIR:-$HOME/skills}/derive-xyz/scripts/derive.py" quote --product cash_secured_put --underlying ETH --collateral 5000 --expiry 2026-11-27 --strike 2100
+```
+
+The strike is the rule's (10% below today's price, monthly) unless they named one. Every
+quote carries `tradeable`, and `reasons` (Derive's own limit: nothing can be filed),
+`safeguards` (`waivable: true`: held until their yes, then quoted again with `--waive <ids>`;
+`references/helper.md` § Safeguards) and `warnings` (said as written, never stopping it).
 
 ## Does it fit?
 
@@ -27,21 +46,15 @@ and keeping the fee. The premium is certain. What they own at expiry is not.
   named is not offered; an expiry without that strike is refused with the strikes it
   lists, so say those and ask.
 
-## The first-time check
+## The one yes
 
-On an owner's first note ever, quote first, as always: these three questions come at
-the end of the offer, together with the ownership question, in the same reply. Never
-ask them before quoting, and never instead of the offer.
+One question decides a sale, on every sale: the ownership question, asked after the offer
+(§ The shape). Their plain yes to it is the yes to file: quote again (SKILL.md step 5) and
+file. A no or a vague answer ends it.
 
-- "If ETH falls hard, you end up paying the strike for it, at a loss. Clear?"
-- "Your money is locked until the expiry date. Getting out early means buying the
-  note back, and that can cost more than you were paid. Clear?"
-- "The premium is yours whatever happens. The collateral is not. Clear?"
-
-Nothing is filed, not even the deposit, until all four are a plain yes. A no or a vague
-answer to any of them ends it. One reply that says yes to all of them in their own words
-("I know the risks, happy to own ETH at that strike - go ahead") is the four yeses: quote
-again (SKILL.md step 5) and file.
+There is no first-time check and no other question. What a seller must know is said in
+the offer itself, as statements, every time. Never ask anything before quoting, and never
+add "Clear?" questions to the offer.
 
 ## Saying a note out loud
 
@@ -74,13 +87,15 @@ Four beats, in this order. The bad case comes first, with a dollar figure from
    fee, and it is yours whatever happens."
 3. **The good case.** "If ETH is above $2,200 on 30 October, you keep the $2.12 and
    your $286 is free again."
-4. **What is locked.** "Your $286 cannot be touched until 30 October."
+4. **What is locked.** "Your $286 cannot be touched until 30 October. Getting out early
+   means buying it back, which can cost more than you were paid."
 
 `apr_pct`, if said at all, comes after all four, with its condition (below).
 
 Then the ownership question, **on its own**, in the asset's terms, after the offer
 and before any card: "Happy to own 0.13 ETH at $2,200 on 30 October?" A yes to the
-yield is not a yes to this; never fold it into "shall I go ahead?".
+yield is not a yes to this; never fold it into "shall I go ahead?". It ends the reply:
+no "What you can do" list after it, and no other strike, expiry, asset or venue.
 
 ## A no to owning it
 
@@ -130,23 +145,55 @@ end the offer with it, as written (`references/helper.md`).
 An owner who hears "16% a year" without hearing that the spread took part of the
 premium has been told half of it.
 
+## Part collateral
+
+Only when the owner asks to post less than strike x size ("30% collateral", "leverage").
+Never offer it, never suggest a share. It is their choice once they have heard this, in
+their words, before any quote at that share:
+
+- **Derive may close it out.** Under its margin, Derive closes the put at a loss before
+  expiry; nothing waits for settlement.
+- **The worst case is the whole Derive account, not the posted amount.** In chat the put
+  posts from the AI Wallet's Derive account: a close-out can take the cover of every other
+  put there and all its free USDC. Say it in those words.
+- **The income looks bigger than it is.** `apr_on_collateral_pct` is on the posted USDC;
+  `apr_pct` (on the full strike x size) is the one to compare.
+
+Then quote with `--collateral-pct N`. `collateral` gains `pct` and `full_usd`; `margin` gives
+Derive's `initial_usd` and `maintenance_usd`, `min_collateral_usd` / `min_collateral_pct`
+(Derive's initial margin x `buffer`, 1.5) and `wipeout_price` (where the loss eats the posted
+USDC and the premium); `bad_case.over_collateral_usd` is how much of the 25%-fall loss is past
+what was posted. Under that suggested floor, or with Derive's margin unread, the quote only
+warns (`warnings`): say it, and that 100% always works; the choice stays theirs and Derive
+decides on the order. No order manager, no resting or market order. `minimum
+--collateral-pct N` gives the least we suggest posting at that share.
+
+File with `--collateral-pct <collateral.pct>` (SKILL.md step 5). Run 1 answers `disclosure`
+and `margin` (Derive's margin for the whole subaccount after the sale, `venue.md` § Margin):
+say both as written before they approve; neither stops the order. The card's Collateral row
+reads "posted, N% of $X; Derive may close it out". On the position card a put under full
+cover reads "Collateral posted $P (N% of $X)": the USDC Derive holds in that subaccount, shared
+across its puts by strike x size.
+`account --collateral-pct N` reads their puts at that share, with `marginHeadroomUsd`,
+`maintenanceHeadroomUsd` and `underLiquidation`.
+
 ## Settlement and delivery
 
 **Derive settles in cash.** An in-the-money put reduces USDC by (strike - settlement
 price) x size; it does not deliver ETH. "You now own ETH at $2,300" is true only after
-a separate spot buy has filled. `derive-lifecycle` (SKILL.md step 7) never buys: it
-only reports, with `movesFunds: false`, so the owner gets no spending-limit card.
+a separate spot buy has filled. The portfolio sync's expiry notices never buy: they
+only report.
 
 Only when the owner asked before the open to end up owning the asset, file
-`derive-put-delivery` in SKILL.md step 7 (`recipe_search` gives its ref), and add that instrument to the lifecycle
-duty's `EXCEPT` (`duty_update` its params, keeping the names already there) so only one
-duty reports on the put. It watches the same way and buys the asset if the put is assigned:
+`derive-put-delivery` (SKILL.md Duty usage; `recipe_search` gives its ref) with `REPORTS_POSITIONS`
+set to `[INSTRUMENT]`, so the portfolio sync sends no notice for that put and only one
+duty reports on it. It watches the same way and buys the asset if the put is assigned:
 
 ```json
 {"recipe": "derive-put-delivery", "title": "Watch {INSTRUMENT}, buy {UNDERLYING} if assigned",
  "triggers": [{"kind": "timer", "intervalSeconds": 900}],
  "spendBasis": {"perTrade": "COLLATERAL_USD", "times": 1},
- "params": {"DERIVE_SCRIPTS": "<SKILL.md Duty usage>", "INSTRUMENT": "<instrument>", "UNDERLYING": "<prefix>",
+ "params": {"DERIVE_SCRIPTS": "<SKILL.md Duty usage>", "LANGUAGE": "<SKILL.md Duty usage>", "INSTRUMENT": "<instrument>", "UNDERLYING": "<prefix>",
  "TOKEN_ID": "<pin>", "STRIKE": <strike>, "SIZE": <filled_size>,
  "PREMIUM_USD": <net_usd>, "COLLATERAL_USD": <collateral, in dollars>}}
 ```
@@ -185,6 +232,9 @@ back, the asset is falling toward the strike and they would rather pay than buy 
 there, or they need the USDC. Buying back after a sharp fall usually locks in a loss
 that expiry might not have; say so, and let them choose.
 
+A market order buys it back now when the ceiling will not: `buying.md` § Market order (the
+bad case and the ownership question come first).
+
 ## The wheel
 
 After a put is assigned, the classic next note is a covered call on the asset. Not
@@ -192,8 +242,8 @@ here yet: v1 offers puts only, Derive settles in cash, and a call needs the asse
 inside the Derive account. The next note is another put. Offer it as a choice, not a
 sequence: an owner who has just taken a loss may want to stop.
 
-Never roll without a fresh yes, but through an auto-roll duty the owner set up for it
-(`duty.md`, Auto-roll).
+Never roll without a fresh yes, but through a put income duty the owner set up for it
+(`duty.md`, Put income).
 
 ## Sizes
 
@@ -208,8 +258,8 @@ the quote warns when fees pass 15% of it.
 "If ETH falls 25% to $1,844 by 30 October, you still pay $2,200 each for 0.13 ETH and
 are down about $44, even after the premium. In return you are paid **$2.12** now, after
 a $0.60 fee. If ETH is above $2,200 then, you keep it and your $286 is free again;
-until then it is locked." Then, on its own: "Happy to own 0.13 ETH at $2,200 on 30
-October?"
+until then it is locked, and getting out early means buying it back, which can cost more
+than you were paid." Then, on its own: "Happy to own 0.13 ETH at $2,200 on 30 October?"
 
 A no to that, and nothing after it: "Then a put is not for this money - every one is a
 promise to buy. I won't file anything."

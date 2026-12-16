@@ -78,6 +78,9 @@ class World:
                 return {"result": {"wallet": body["wallet"], "subaccount_ids": self.derive_ids}}
             if method == "private/get_subaccount":
                 assert headers["X-DeriveWallet"] == WALLET, headers
+                assert headers["X-DeriveTimestamp"] == str(NOW_SEC * 1000), headers
+                assert venue.recover_address(venue.eip191_digest(headers["X-DeriveTimestamp"]),
+                                            headers["X-DeriveSignature"]) == fake_vault.address_of(1), headers
                 return {"result": self.subaccounts[body["subaccount_id"]]}
             if method == "private/get_open_orders":
                 return {"result": {"orders": []}}
@@ -99,8 +102,7 @@ class Case(unittest.TestCase):
                       mock.patch.object(account.time, "time", lambda: NOW_SEC)):
             patch.start()
             self.addCleanup(patch.stop)
-        self.vault.put(WALLET, {"key": "0x1", "session_key": "0x" + "ab" * 20, "expiry_sec": NOW_SEC + 80 * DAY,
-                                "header": {"timestamp": "1", "signature": "0xsig"}})
+        self.vault.put(WALLET, {"key": "0x1", "session_key": fake_vault.address_of(1), "expiry_sec": NOW_SEC + 80 * DAY})
 
     def run_main(self, *argv):
         out, err = io.StringIO(), io.StringIO()
@@ -224,19 +226,21 @@ class DeriveAccount(Case):
         out = account.read(WALLET)
         self.assertEqual((out["available"], out["action"]), (False, "setup"))
         self.assertNotIn("account", out)
-        self.assertIn("`setup`", out["lines"][0])
+        self.assertIn("a deposit or the first trade sets one up", out["lines"][0])
         self.assertFalse(any("private/" in str(c[0]) for c in self.world.calls))
         self.assertEqual([c[0] for c in self.vault.calls if c[0] == "set"], [])
 
     def test_an_expiring_key_is_not_read_with(self):
-        self.vault.put(WALLET, {"key": "0x1", "session_key": "0x" + "ab" * 20, "expiry_sec": NOW_SEC + 60,
-                                "header": {"timestamp": "1", "signature": "0xsig"}})
+        self.vault.put(WALLET, {"key": "0x1", "session_key": fake_vault.address_of(1), "expiry_sec": NOW_SEC + 60})
         self.assertEqual(account.read(WALLET)["action"], "setup")
 
     def test_the_vault_key_signs_the_reads(self):
         account.read_derive(WALLET)
         sent = [c[2] for c in self.world.calls if "private/get_subaccount" in c[0]]
-        self.assertEqual(sent[0]["X-DeriveSignature"], "0xsig")
+        stamp = sent[0]["X-DeriveTimestamp"]
+        self.assertEqual(stamp, str(NOW_SEC * 1000))
+        self.assertEqual(venue.recover_address(venue.eip191_digest(stamp), sent[0]["X-DeriveSignature"]),
+                         fake_vault.address_of(1))
 
     def test_an_unreadable_ethereum_balance_is_null_not_zero(self):
         self.world.fail = {"publicnode.com", "llamarpc.com", "cloudflare-eth.com"}
@@ -317,6 +321,53 @@ class Compact(unittest.TestCase):
         rows = [line for line in text.splitlines() if '"instrument"' in line]
         self.assertEqual(len(rows), 3)
         self.assertTrue(all(line.strip().startswith("{") for line in rows))
+
+
+class PartCollateral(Case):
+    def margins(self):
+        self.world.subaccounts[10].update(initial_margin="250", maintenance_margin="300", is_under_liquidation=False)
+
+    def test_at_a_share_puts_lock_that_share_and_free_is_capped_by_derives_headroom(self):
+        self.margins()
+        a = account.read_derive(WALLET, pct=30)["account"]
+        p, s = a["accounts"]
+        self.assertEqual((p["lockedForPutsUsd"], p["freeForNewPutsUsd"]), (48, 250))
+        self.assertEqual({k: p[k] for k in ("collateralPct", "fullCoverUsd", "marginHeadroomUsd",
+                                            "maintenanceHeadroomUsd", "underLiquidation")},
+                         {"collateralPct": 30, "fullCoverUsd": 160, "marginHeadroomUsd": 250,
+                          "maintenanceHeadroomUsd": 300, "underLiquidation": False})
+        self.assertEqual((s["freeForNewPutsUsd"], s["marginHeadroomUsd"], s["underLiquidation"]), (20.55, None, None))
+        self.assertEqual((a["collateralPct"], a["fullCoverUsd"], a["marginHeadroomUsd"], a["underLiquidation"]),
+                         (30, 160, None, None))
+        self.world.subaccounts[11]["initial_margin"] = "-5"
+        self.world.subaccounts[10]["is_under_liquidation"] = True
+        a = account.read_derive(WALLET, pct=30)["account"]
+        self.assertEqual((a["marginHeadroomUsd"], a["underLiquidation"]), (245, True))
+        self.assertEqual(a["accounts"][1]["freeForNewPutsUsd"], -5)
+
+    def test_full_cover_reads_exactly_as_before(self):
+        self.margins()
+        self.assertEqual(account.read_derive(WALLET), account.read_derive(WALLET, pct=100))
+        a = account.read_derive(WALLET)["account"]
+        for view in [a] + a["accounts"]:
+            self.assertFalse({"collateralPct", "fullCoverUsd", "marginHeadroomUsd", "underLiquidation"} & set(view))
+        self.assertEqual(a["accounts"][0]["freeForNewPutsUsd"], 186.5)
+
+    def test_the_two_views_free_the_same_usdc(self):
+        for raw in (self.world.subaccounts[10], self.world.subaccounts[11]):
+            mine = derive.subaccount_view({**raw, "open_orders": raw.get("open_orders") or []})
+            theirs = account.derive_subaccount_view({**raw, "open_orders": raw.get("open_orders") or []})
+            self.assertEqual((mine["free_usd"], mine["locked_for_puts_usd"]),
+                             (theirs["freeForNewPutsUsd"], theirs["lockedForPutsUsd"]))
+
+    def test_the_command_takes_the_share(self):
+        self.margins()
+        code, body, err = self.run_main("--collateral-pct", "30", "--full")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(body["account"]["collateralPct"], 30)
+        code, _, err = self.run_main("--collateral-pct", "0")
+        self.assertEqual(code, 2)
+        self.assertIn("1% to 100%", err)
 
 if __name__ == "__main__":
     unittest.main()

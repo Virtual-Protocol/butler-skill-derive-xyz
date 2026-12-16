@@ -9,7 +9,7 @@ running duty.py offline.
 
 `run(...)` installs a fresh fake as `bevo`, steps the clock through `times` (the
 first is the program's start, the rest are ticks), routes every `derive.py`
-command (trades, `account`, `ticker`, `deposit --plan`) and its own `acp trade` into a small
+command (trades, `account`, `ticker`, `deposit`, whose `acp trade` the skill files) into a small
 simulated Derive account (`Venue`), and returns the fake.
 
 The venue answers as derive.py does from a duty's own wallet: the first run of a key
@@ -20,9 +20,11 @@ immediate-or-cancel order fills against the scripted book, and an RFQ fills only
 the scripted maker quote is inside the bound.
 """
 
+import ast
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -34,6 +36,42 @@ ROOT = Path(__file__).resolve().parent.parent
 START = 1795000000  # 2026-11-17T09:46:40Z
 PUT = "ETH-20261204-3000-P"
 CALL = "ETH-20261204-3500-C"
+
+
+def _words():
+    """duty.py's WORDS, read without running it."""
+    for node in ast.parse((ROOT / "duty.py").read_text()).body:
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "WORDS":
+            return ast.literal_eval(node.value)
+    raise AssertionError("duty.py has no WORDS")
+
+
+WORDS = _words()
+NOTES = WORDS["en"]
+SEPARATOR = " · "
+
+
+def fill(template, values):
+    """The container's fill: a " · " part that names a missing value is left out, and numbers
+    are written en-US with at most 2 decimals."""
+    out = []
+    for part in template.split(SEPARATOR):
+        missing = False
+
+        def value(match):
+            nonlocal missing
+            v = values.get(match.group(1))
+            if v is None or v == "":
+                missing = True
+                return ""
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                return format(v, ",") if float(v).is_integer() else format(round(v, 2), ",")
+            return str(v)
+
+        text = re.sub(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", value, part)
+        if not missing and text.strip():
+            out.append(text.strip())
+    return SEPARATOR.join(out)
 
 
 class BevoError(Exception):
@@ -95,6 +133,12 @@ class Venue:
         self.now = 0
         #: Seconds of real time the commands have taken, for the duty's own stopwatch.
         self.clock = 0.0
+        #: A `copy` report each fill answers with, as derive.py does inside a duty.
+        self.report = None
+        self.bridge_runs = 0
+        self.deposit_runs = []
+        #: Exit codes the next deposit runs end with, before any answers as usual.
+        self.deposit_codes = []
 
     def quote(self):
         live = [b for at, b in self.book if at <= self.now]
@@ -226,7 +270,8 @@ class Venue:
         self.fill(side, size, price)
         self.ledger[key] = {"state": "executed", "out": {
             "venue": "derive", "order_id": "t-%d" % len(self.ledger), "filled_size": size,
-            "premium_usd": round(price * size, 2), "fee_usd": round(fee, 6)}}
+            "premium_usd": round(price * size, 2), "fee_usd": round(fee, 6),
+            **({"copy": dict(self.report, quantity=size)} if self.report else {})}}
 
     def deposit_plan(self, argv):
         """`derive.py deposit --plan`: PRIME's address, or the one whose first deposit opens it."""
@@ -281,12 +326,20 @@ class FakeBevo:
         self.now = self.times[0]
         self.logs, self.notes, self.pushes, self.fails, self.statuses = [], [], [], [], []
         self.finished = None
-        self.skill_calls = []
+        self.skill_calls, self.named = [], []
 
     def log(self, message):
         self.logs.append(str(message))
 
-    def notify(self, text, quiet=False, push=None):
+    def render(self, name, values):
+        """A named note, rendered the way the container renders it, in English."""
+        self.named.append(name)
+        note = NOTES[name]
+        return fill(note["text"], values), fill(note.get("push") or "", values) or None
+
+    def notify(self, text, quiet=False, push=None, **values):
+        if values:
+            text, push = self.render(text, values)
         self.notes.append(str(text))
         self.pushes.append(push)
         return {"ok": True}
@@ -294,7 +347,10 @@ class FakeBevo:
     def fail(self, reason):
         self.fails.append(str(reason))
 
-    def done(self, summary=None, **_values):
+    def done(self, summary=None, **values):
+        if values:
+            summary, push = self.render(summary, values)
+            self.pushes.append(push)
         self.finished = str(summary)
         raise SystemExit(0)
 
@@ -304,7 +360,11 @@ class FakeBevo:
     def key(self, *parts):
         return ":".join(str(p) for p in parts)
 
+    ME = None
+
     def read(self, path, params=None):
+        if path == "/me" and self.ME:
+            return self.ME
         if path in self.unreadable:
             raise BevoError("unreadable")
         if path == "/wallets":
@@ -320,12 +380,9 @@ class FakeBevo:
 
     def spawned(self, argv, **_kwargs):
         argv = list(argv)
-        if argv[:2] == ["acp", "trade"]:
-            args = argv[1:]
-            key = args[args.index("--idempotency-key") + 1]
-            del args[args.index("--idempotency-key"):args.index("--idempotency-key") + 2]
-            self.venue.run(args, key)
-            return subprocess.CompletedProcess(argv, 0, "{}", "")
+        if argv[:1] == ["acp"] or argv[:1] == ["bevo-wallet"]:
+            # Its own code files no money move: the deposit goes through derive.py.
+            raise AssertionError("the duty ran %r itself" % (argv,))
         if argv[1:2] != [self.SCRIPT]:
             raise AssertionError("unexpected command %r" % (argv,))
         command, args = argv[2], argv[3:]
@@ -335,15 +392,31 @@ class FakeBevo:
         if command == "ticker":
             return subprocess.CompletedProcess(argv, 0, json.dumps(self.venue.ticker()), "")
         if command == "account":
-            assert "--full" in args and args[args.index("--wallet") + 1] == WALLET
+            assert "--full" in args and "--wallet" not in args, args
             return subprocess.CompletedProcess(argv, 0, json.dumps(self.venue.account()), "")
         if command == "deposit":
-            assert "--plan" in args and args[args.index("--wallet") + 1] == WALLET and "--auto-execute" in args
-            return subprocess.CompletedProcess(argv, 0, json.dumps(self.venue.deposit_plan(args)), "")
-        assert args[args.index("--wallet") + 1] == WALLET and "--auto-execute" in args
+            # derive.py works out the address (as --plan would) and files the acp trade itself.
+            assert "--plan" not in args and "--wallet" not in args, args
+            key = args[args.index("--idempotency-key") + 1]
+            # Its own wallet's deposit is a bridge to itself, then a send: `bridge_runs` runs of the
+            # same key answer that the bridge is still landing before the send goes.
+            self.venue.deposit_runs.append(key)
+            if self.venue.deposit_codes:
+                code = self.venue.deposit_codes.pop(0)
+                return subprocess.CompletedProcess(argv, code, "", {1: "error: Derive did not answer",
+                                                                    2: "refused: the route lands short",
+                                                                    3: "anomaly: outcome not recorded"}[code])
+            if self.venue.deposit_runs.count(key) <= self.venue.bridge_runs:
+                return subprocess.CompletedProcess(argv, 0, json.dumps({"venue": "derive", "filed": True,
+                                                                        "stage": "bridging"}), "")
+            plan = self.venue.deposit_plan(args)["plan"]
+            self.venue.run(["trade", "--token-in", "usdc", "--chain-in", "8453", "--amount-in", plan["amount_in"],
+                            "--token-out", "usdc", "--chain-out", str(plan["chain_out"]), "--recipient",
+                            plan["recipient"], "--slippage", plan["slippage"], "--json"], key)
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"venue": "derive", "filed": True}), "")
+        # Its code never names a wallet: derive.py finds the one bound to the duty itself.
+        assert "--wallet" not in args and "--auto-execute" not in args, args
         args = [command] + args
-        del args[args.index("--wallet"):args.index("--wallet") + 2]
-        args.remove("--auto-execute")
         key = None
         if "--idempotency-key" in args:
             key = args[args.index("--idempotency-key") + 1]
@@ -371,10 +444,24 @@ def params(**overrides):
     return base
 
 
-def run(times, venue=None, settings=None, state=None, unreadable=()):
+class CopySdk(FakeBevo):
+    """An SDK with copy trading's two calls."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.reports, self.readies = [], 0
+
+    def copy_report(self, report):
+        self.reports.append(report)
+
+    def ready(self):
+        self.readies += 1
+
+
+def run(times, venue=None, settings=None, state=None, unreadable=(), sdk=FakeBevo):
     venue = venue or Venue()
     venue.now = times[0]
-    fake = FakeBevo(times, venue, state or {}, unreadable)
+    fake = sdk(times, venue, state or {}, unreadable)
     sys.modules["bevo"] = fake
     spec = importlib.util.spec_from_file_location("duty_under_test", ROOT / "duty.py")
     module = importlib.util.module_from_spec(spec)
@@ -453,9 +540,9 @@ class TheExample(unittest.TestCase):
     def test_the_receipt_gives_the_average_against_filling_at_once(self):
         self.assertEqual(self.fake.venue.position, -2.0)
         self.assertIn("Sold 2 of 2 %s" % PUT, self.fake.finished)
-        self.assertIn("Average $51.62 each before fees, $4.62 each better than filling at once ($47.00); "
-                      "about $9.35 better in all, fees included. Filled: 1.5 by a maker's quote, 0.5 on its "
-                      "resting order.",
+        self.assertIn("Average $51.62 each before fees · +$4.62 each against filling at once at $47.00 · "
+                      "+$9.35 in all, fees included · 1.5 filled by a maker's quote · 0.5 filled on its "
+                      "resting order",
                       self.fake.finished)
 
     def test_one_approval_and_no_card(self):
@@ -477,14 +564,14 @@ class Receipt(unittest.TestCase):
         fake = run([at(m) for m in range(21, 25)], venue, {"INSTRUMENT": "ETH-20261204-1300-P", "ACTION": "buy",
                    "SIZE": 0.1, "WORST_PRICE": 6.0, "FEE_USD": 0.56, "WORK_MINUTES": 20, "STEP_MINUTES": 5,
                    "MIN_SIZE": 0.01, "FILL_NOW_PRICE": 6.0}, state=fake.state)
-        self.assertIn("Bought 0.1 of 0.1 ETH-20261204-1300-P. Average about $5.60 each before fees, "
-                      "$0.40 each better than filling at once ($6.00); about $0.05 better in all, fees "
-                      "included. Filled: 0.1 by a maker's quote.", fake.finished)
+        self.assertIn("Bought 0.1 of 0.1 ETH-20261204-1300-P · Average ~$5.60 each before fees · "
+                      "+$0.40 each against filling at once at $6.00 · +$0.05 in all, fees included · "
+                      "0.1 filled by a maker's quote", fake.finished)
 
     def test_a_resting_fill_is_priced_at_its_own_limit(self):
         venue = Venue(hits=[(at(5), 2.0)])
         fake = run(minutes(8), venue)
-        self.assertIn("Average $52.00 each before fees, $5.00 each better", fake.finished)
+        self.assertIn("Average $52.00 each before fees · +$5.00 each against", fake.finished)
 
 
 class TheMakers(unittest.TestCase):
@@ -559,8 +646,8 @@ class TheMakers(unittest.TestCase):
         venue = self.venue(book=[(0, dict(self.BOOK, ask=6.4)), (at(9), dict(self.BOOK, ask=5.7, mark=5.5))],
                            makers=[(at(9), 5.9)])
         fake = run(minutes(12), venue, dict(self.LIVE, WORK_MINUTES=8, STEP_MINUTES=None))
-        self.assertIn("Average about $5.70 each", fake.finished)
-        self.assertIn("Filled: 0.1 from the book.", fake.finished)
+        self.assertIn("Average ~$5.70 each", fake.finished)
+        self.assertIn("0.1 filled from the book", fake.finished)
 
     def test_a_maker_who_beats_a_book_that_reached_the_target_is_taken_first(self):
         venue = Venue(book=[(0, BOOK), (at(5), book(bid=52.5, ask=54.0))], makers=[(at(5), 52.9)])
@@ -588,7 +675,7 @@ class NeverPastTheWorstPrice(unittest.TestCase):
             if argv[0] != "cancel":
                 self.assertGreaterEqual(per_contract(argv) + 1e-9, 47 - 1.5 / 2, argv)
         self.assertEqual(venue.position, 0)
-        self.assertIn("nothing filled, no one would buy at $47.00 or better by the deadline", fake.finished)
+        self.assertIn("nothing filled, so nothing was traded · No one would take the other side at $47.00 or better by the deadline", fake.finished)
 
     def test_the_target_walks_toward_the_bid_and_stops_at_the_worst(self):
         venue = Venue(book=[(0, book(mark=52.0, bid=44.0))])
@@ -615,7 +702,7 @@ class FollowsTheMarket(unittest.TestCase):
         self.assertEqual([m for m, _ in orders(fake, "take")], [5])
         self.assertEqual(venue.position, -2.0)
         self.assertIn("Sold 2 of 2", fake.finished)
-        self.assertIn("Filled: 2 from the book.", fake.finished)
+        self.assertIn("2 filled from the book", fake.finished)
 
     def test_a_mark_that_moves_more_than_1pct_is_followed(self):
         venue = Venue(book=[(0, BOOK), (at(10), book(mark=50.0))])
@@ -695,7 +782,7 @@ class PartFills(unittest.TestCase):
         venue = Venue(hits=[(at(5), 0.7)])
         fake = run(minutes(8), venue)
         self.assertEqual(venue.position, -0.7)
-        self.assertIn("ETH put order: 0.7 of 2 filled so far.", fake.notes)
+        self.assertIn("ETH put order · %s: 0.7 of 2 filled so far." % PUT, fake.notes)
         self.assertEqual(len(orders(fake, "rest")), 1)
         self.assertEqual(fake.statuses[-1], ("working", {"filled": "0.7", "size": "2", "price": 52.0}))
 
@@ -720,7 +807,7 @@ class Close(unittest.TestCase):
         self.assertTrue(all("--max-cost" in a for _, a in orders(fake, "rfq")))
         self.assertEqual(venue.position, 0)
         self.assertIn("Bought 2 of 2", fake.finished)
-        self.assertIn("Average $52.50 each before fees, $3.50 each better than filling at once ($56.00)",
+        self.assertIn("Average $52.50 each before fees · +$3.50 each against filling at once at $56.00",
                       fake.finished)
 
     # Live (2026-11-20): a 0.1 ETH 1,400 put sold back at the deadline for $0.81.
@@ -731,12 +818,12 @@ class Close(unittest.TestCase):
                                        "WORST_PRICE": 7.9, "FEE_USD": 0.56, "WORK_MINUTES": 6,
                                        "STEP_MINUTES": 2, "MIN_SIZE": 0.01, "FILL_NOW_PRICE": 7.9})
         self.assertEqual(venue.position, 0)
-        self.assertIn("Sold 0.1 of 0.1 ETH-20261204-1400-P. Average about $8.10 each", fake.finished)
+        self.assertIn("Sold 0.1 of 0.1 ETH-20261204-1400-P · Average ~$8.10 each", fake.finished)
 
     def test_a_close_with_nothing_held_finishes_at_once(self):
         fake = run(minutes(2), Venue(), {"ACTION": "close"})
         self.assertEqual(fake.placed(), [])
-        self.assertIn("there is no %s position to close" % PUT, fake.finished)
+        self.assertIn("There is no %s position to close" % PUT, fake.finished)
 
 
 class Deadline(unittest.TestCase):
@@ -762,20 +849,20 @@ class Funding(unittest.TestCase):
         venue = Venue(free=0.0, cash=15.0)
         fake = run(minutes(3), venue, {"ACTION": "buy", "SIZE": 0.1, "WORST_PRICE": 56, "FEE_USD": 0.6})
         self.assertEqual(orders(fake, "deposit")[0][1], [
-            "trade", "--token-in", "usdc", "--chain-in", "8453", "--amount-in", "14", "--token-out", "usdc",
+            "trade", "--token-in", "usdc", "--chain-in", "8453", "--amount-in", "15", "--token-out", "usdc",
             "--chain-out", "1", "--recipient", PRIME_ADDRESS, "--slippage", "0.5", "--json"])
         self.assertEqual(venue.registered[0], [
-            "--amount", "14", "--idempotency-key", "om:duty-1:%s:deposit:0"
-            % fake.state["order"], "--plan", "--auto-execute", "--wallet", WALLET])
-        self.assertTrue(fake.notes[0].startswith("ETH put order: working your order to buy 0.1"))
+            "--amount", "15", "--idempotency-key", "om:duty-1:%s:deposit:0"
+            % fake.state["order"]])
+        self.assertTrue(fake.notes[0].startswith("ETH put order · Working your order to buy 0.1"))
 
     def test_a_first_deposit_opens_prime_and_every_later_one_pays_prime(self):
         venue = Venue(free=0.0, cash=15.0, subaccount=None)
         fake = run(minutes(3), venue, {"ACTION": "buy", "SIZE": 0.1, "WORST_PRICE": 56, "FEE_USD": 0.6})
         self.assertIn(OPENING_ADDRESS, orders(fake, "deposit")[0][1])
 
-    def test_under_derives_minimum_plus_its_margin_it_deposits_nothing(self):
-        venue = Venue(free=0.0, cash=11.4)
+    def test_under_derives_minimum_it_deposits_nothing(self):
+        venue = Venue(free=0.0, cash=10.99)
         fake = run(minutes(3), venue, {"ACTION": "buy", "SIZE": 0.1, "WORST_PRICE": 56, "FEE_USD": 0.6})
         self.assertEqual(orders(fake, "deposit"), [])
         self.assertEqual(venue.registered, [])
@@ -784,6 +871,64 @@ class Funding(unittest.TestCase):
         fake = run(minutes(45), Venue(free=0.0), {"ACTION": "buy"})
         self.assertEqual(fake.placed(), [])
         self.assertEqual(len([n for n in fake.notes if "has not started" in n]), 1)
+
+
+    def test_a_deposit_still_bridging_is_run_again_under_its_key_until_it_is_sent(self):
+        venue = Venue(free=0.0, cash=15.0)
+        venue.bridge_runs = 2
+        fake = run(minutes(5), venue, {"ACTION": "buy", "SIZE": 0.1, "WORST_PRICE": 56, "FEE_USD": 0.6})
+        key = "om:duty-1:%s:deposit:0" % fake.state["order"]
+        self.assertEqual(venue.deposit_runs, [key] * 3)
+        self.assertEqual(len(orders(fake, "deposit")), 1)
+        self.assertNotIn("deposit_pending", fake.state)
+        self.assertTrue(fake.notes[0].startswith("ETH put order · Working your order to buy 0.1"))
+
+
+    def test_an_unclear_deposit_run_keeps_its_key_and_a_refused_one_drops_it(self):
+        for code, keys in ((1, 2), (3, 2)):
+            venue = Venue(free=0.0, cash=15.0)
+            venue.bridge_runs, venue.deposit_codes = 1, []
+            fake = run([START, START + 60], venue, {"ACTION": "buy", "SIZE": 0.1, "WORST_PRICE": 56, "FEE_USD": 0.6})
+            venue.deposit_codes = [code]
+            fake = run(minutes(3, START + 60), venue, {"ACTION": "buy", "SIZE": 0.1, "WORST_PRICE": 56,
+                                                       "FEE_USD": 0.6}, state=fake.state)
+            key = "om:duty-1:%s:deposit:0" % fake.state["order"]
+            self.assertEqual(venue.deposit_runs[:3], [key] * 3, code)
+            self.assertEqual(len(orders(fake, "deposit")), 1, code)
+        venue = Venue(free=0.0, cash=15.0)
+        venue.bridge_runs, venue.deposit_codes = 1, []
+        fake = run([START, START + 60], venue, {"ACTION": "buy", "SIZE": 0.1, "WORST_PRICE": 56, "FEE_USD": 0.6})
+        self.assertIn("deposit_pending", fake.state)
+        venue.deposit_codes = [2]
+        fake = run([START + 120, START + 180], venue, {"ACTION": "buy", "SIZE": 0.1, "WORST_PRICE": 56,
+                                                      "FEE_USD": 0.6}, state=fake.state)
+        self.assertNotIn("deposit_pending", fake.state)
+        self.assertEqual(orders(fake, "deposit"), [])
+
+
+class CopyTrading(unittest.TestCase):
+    REPORT = {"schema": 1, "venue": "derive-xyz", "verb": "open", "side": "short"}
+
+    def venue(self):
+        venue = Venue(book=[(0, BOOK)], makers=[(0, 51.0)])
+        venue.report = self.REPORT
+        return venue
+
+    def test_each_fill_s_report_is_passed_on_and_ready_is_said_once(self):
+        fake = run(minutes(5), self.venue(), sdk=CopySdk)
+        self.assertTrue(fake.reports)
+        self.assertEqual(fake.reports[0]["venue"], "derive-xyz")
+        self.assertEqual(fake.readies, 1)
+
+    def test_an_older_sdk_works_the_order_the_same(self):
+        old = run(minutes(5), self.venue())
+        new = run(minutes(5), self.venue(), sdk=CopySdk)
+        self.assertEqual(old.placed(), new.placed())
+        self.assertEqual(old.finished, new.finished)
+
+    def test_nothing_is_said_ready_before_it_starts(self):
+        fake = run(minutes(3), Venue(free=0.0), {"ACTION": "buy"}, sdk=CopySdk)
+        self.assertEqual(fake.readies, 0)
 
 
 class Stops(unittest.TestCase):
@@ -797,7 +942,7 @@ class Stops(unittest.TestCase):
         fake = run(minutes(20), venue)
         self.assertEqual(fake.placed(), [])
         self.assertEqual(len(venue.filed), 1)
-        self.assertIn("stopped: its own wallet's cards are not being signed hands-free", fake.finished)
+        self.assertIn("this order stopped. Its own wallet's cards are not being signed hands-free", fake.finished)
 
     def test_a_wallet_with_no_trading_key_sets_it_up_once_then_trades(self):
         venue = Venue(logged_in=False)
@@ -816,11 +961,19 @@ class EveryCommand(unittest.TestCase):
     def test_runs_twice_under_one_key_from_its_own_wallet_and_a_rerun_answers_the_same(self):
         fake = run(minutes(2), Venue())
         trades = [c for c in fake.skill_calls if c[0] not in ("account", "ticker", "deposit")]
-        self.assertEqual(trades[0][-5:], ["--wallet", WALLET, "--auto-execute", "--idempotency-key",
-                                          trades[0][-1]])
+        self.assertEqual(trades[0][-2:], ["--idempotency-key", trades[0][-1]])
+        self.assertNotIn("--wallet", trades[0])
         self.assertEqual(trades[0], trades[1])
         self.assertEqual(len(fake.placed()), len(fake.venue.ledger))
 
+
+    def test_derive_py_is_run_by_its_full_path_which_names_the_skill(self):
+        with mock.patch.object(FakeBevo, "SCRIPT", "/opt/skills/derive-xyz/scripts/derive.py"):
+            fake = run(minutes(2), Venue(), {"DERIVE_SCRIPTS": "/elsewhere",
+                                             "DERIVE_PY": "/opt/skills/derive-xyz/scripts/derive.py"})
+        self.assertTrue(fake.placed())
+        recipe = json.loads((ROOT / "recipe.json").read_text())
+        self.assertIn("DERIVE_PY", recipe["params"]["properties"])
 
     def test_scripts_follow_derive_scripts_when_given(self):
         with mock.patch.object(FakeBevo, "SCRIPT", "/opt/derive/derive.py"):
@@ -837,18 +990,18 @@ class NothingLeftResting(unittest.TestCase):
         self.assertEqual(venue.orders, {})
         self.assertEqual([a[0] for _, a in fake.placed() if _ >= 8], ["cancel"])
         self.assertIn("Sold 0.7 of 2", fake.finished)
-        self.assertIn("Stopped: you stopped it.", fake.finished)
+        self.assertIn(" · You stopped it at ", fake.finished)
 
     def test_stop_is_the_same_order_not_a_new_one(self):
         first = run(minutes(3), Venue())
         fake = run([at(4), at(5)], first.venue, {"STOP": "true"}, state=first.state)
         self.assertEqual(fake.state["order"], first.state["order"])
-        self.assertIn("nothing filled, you stopped it", fake.finished)
+        self.assertIn("nothing filled, so nothing was traded · You stopped it at ", fake.finished)
 
     def test_stop_before_it_started_trades_nothing(self):
         fake = run(minutes(2), Venue(free=0.0), {"STOP": True})
         self.assertEqual(fake.placed(), [])
-        self.assertIn("nothing filled, you stopped it", fake.finished)
+        self.assertIn("nothing filled, so nothing was traded · You stopped it at ", fake.finished)
 
     def test_a_remainder_under_the_minimum_is_cancelled_before_it_finishes(self):
         venue = Venue(hits=[(at(5), 1.95)])
@@ -891,6 +1044,49 @@ class NewSettings(unittest.TestCase):
         first = run(minutes(3), venue)
         again = run([at(4), at(5)], venue, state=first.state)
         self.assertEqual(len(orders(again, "rest")), 1)
+
+
+
+class Languages(unittest.TestCase):
+    """Every note in en, ko and zh, from duty.py's own reviewed table: the same notes, the same
+    values, and a push that fits the lock screen."""
+
+    #: The longest values a note is filled with.
+    LONG = {"option": "BTC-20261231-100000-P", "asset": "BTC", "wallet": "weekly-btc-puts",
+            "duty": "weekly-btc-puts", "hours": 168, "size": "12.34", "done": "12.34",
+            "until": "23:59 UTC", "stopped_at": "23:59 UTC", "other": "weekly-btc-puts"}
+
+    def test_every_language_words_every_note_with_the_same_values(self):
+        names = lambda text: set(re.findall(r"\{(\w+)\}", text or ""))
+        for lang, notes in WORDS.items():
+            self.assertEqual(set(notes), set(NOTES), lang)
+            for name, note in notes.items():
+                for field in ("text", "push"):
+                    self.assertEqual(names(note.get(field)), names(NOTES[name].get(field)), (lang, name, field))
+
+    def test_a_push_fits_the_lock_screen_with_the_longest_values(self):
+        for lang, notes in WORDS.items():
+            for name, note in notes.items():
+                if note.get("push"):
+                    values = {k: self.LONG.get(k, "-$123,456.78") for k in re.findall(r"\{(\w+)\}", note["push"])}
+                    self.assertLessEqual(len(fill(note["push"], values)), 80, (lang, name))
+
+    def test_every_note_is_sent_and_only_through_the_table(self):
+        source = (ROOT / "duty.py").read_text()
+        self.assertEqual(set(re.findall(r'\btell(?:_done)?\("([a-z_]+)"', source)), set(NOTES))
+        self.assertEqual(re.findall(r"bevo\.(?:notify|done)\(", source), ["bevo.notify(", "bevo.done("])
+
+    def test_korean_as_filed(self):
+        venue = Venue(free=0.0, cash=15.0)
+        fake = run(minutes(3), venue, {"ACTION": "buy", "SIZE": 0.1, "WORST_PRICE": 56, "FEE_USD": 0.6,
+                                       "LANGUAGE": "ko"})
+        self.assertTrue(fake.notes[0].startswith("ETH put order · %s 0.1계약 매수 주문을 진행해요." % PUT), fake.notes)
+        self.assertTrue(fake.pushes[0].startswith("%s 0.1계약 매수 중, 최고 $56.00, " % PUT), fake.pushes)
+
+    def test_chinese_from_the_app_language_when_none_was_filed(self):
+        with mock.patch.object(FakeBevo, "ME", {"user": {"locale": "zh-CN"}}):
+            fake = run(minutes(20), Venue(unsigned=True))
+        self.assertTrue(fake.finished.startswith("ETH put order · %s：此订单已停止。" % PUT), fake.finished)
 
 
 if __name__ == "__main__":

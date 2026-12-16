@@ -5,11 +5,11 @@ duty starts at Derive's own mark instead and gives ground toward the book slowly
 over WORK_MINUTES, never past WORST_PRICE (the fill-now price the owner agreed to).
 
 It trades hands-free from the duty's own Butler wallet with the derive-xyz skill's
-`derive.py` (`--wallet`, `--auto-execute`): each order's approval is a card from that
-wallet, which signs it at once, so the owner approves once, the funding card, and no
+`derive.py`, which finds the wallet bound to this duty itself: each order's approval is a card
+from that wallet, which signs it at once, so the owner approves once, the funding card, and no
 card after that. Its trading key is set up the same way the first time its wallet has a
-Derive account. Whatever lands in that wallet it deposits on Derive first
-(`derive.py deposit --plan`, then its own `acp trade`).
+Derive account. Whatever lands in that wallet it deposits on Derive first with
+`derive.py deposit`, run again under the same key until the skill has moved it there.
 
 Every minute, the first of these that applies, and then the next while the minute lasts
 (a cancel, the makers and a new resting order fit in one):
@@ -46,10 +46,11 @@ order in its account that is not the one it is working, and STOP ends an order e
 it cancels what rests and sends the receipt for what filled.
 
 It finishes with the receipt. What it bought or sold stays in its wallet's account, where
-the owner's `derive-lifecycle` duty watches it to expiry with every other option.
+the skill's portfolio sync tells the owner of its expiry with every other option.
 
 Settings: INSTRUMENT, ACTION, SIZE, WORST_PRICE, FEE_USD, WORK_MINUTES, STEP_MINUTES,
-TAKE_SAVING, SIZE_STEP, MIN_SIZE, TICK_SIZE, MAKER_FEE_RATE, FILL_NOW_PRICE, STOP, DERIVE_SCRIPTS.
+TAKE_SAVING, SIZE_STEP, MIN_SIZE, TICK_SIZE, MAKER_FEE_RATE, FILL_NOW_PRICE, STOP, DERIVE_PY,
+DERIVE_SCRIPTS.
 """
 
 import bevo
@@ -62,7 +63,195 @@ import subprocess
 import time
 
 PARAMS = json.loads(os.environ.get("PARAMS", "{}"))
-NAME = os.environ.get("BEVO_SERVICE_NAME") or "Your options order"
+
+
+#: What this duty tells its owner, in each language it can speak, written and reviewed with the
+#: skill. A value is never translated: the option's Derive name, prices, sizes and the owner's own
+#: labels go in as they are.
+WORDS = {
+    "en": {
+        "started_sell": {
+            "text": "{duty} · Working your order to sell {size} {option}, starting at Derive's mark and never under ${worst} each, until {until}.",
+            "push": "Selling {size} {option}, never under ${worst}, until {until}"
+        },
+        "started_buy": {
+            "text": "{duty} · Working your order to buy {size} {option}, starting at Derive's mark and never over ${worst} each, until {until}.",
+            "push": "Buying {size} {option}, never over ${worst}, until {until}"
+        },
+        "progress": {
+            "text": "{duty} · {option}: {done} of {size} filled so far.",
+            "push": "{option}: {done} of {size} filled so far"
+        },
+        "unfunded": {
+            "text": "{duty} · {option}: this order has not started. It needs ${need} free on Derive and its wallet is empty. Approve its funding card, or top it up.",
+            "push": "{option} order not started: needs ${need} on Derive"
+        },
+        "nothing_filled": {
+            "text": "{duty} · {option}: nothing filled, so nothing was traded · There is no {absent} position to close · No one would take the other side at ${unmatched} or better by the deadline · You stopped it at {stopped_at}."
+        },
+        "sold": {
+            "text": "{duty} · Sold {done} of {size} {option} · Average {avg} each before fees · {better} each against filling at once at ${fill_now} · {net} in all, fees included · {maker} filled by a maker's quote · {rested} filled on its resting order · {book} filled from the book · No one would take the other side at ${unmatched} or better by the deadline · You stopped it at {stopped_at}."
+        },
+        "bought": {
+            "text": "{duty} · Bought {done} of {size} {option} · Average {avg} each before fees · {better} each against filling at once at ${fill_now} · {net} in all, fees included · {maker} filled by a maker's quote · {rested} filled on its resting order · {book} filled from the book · No one would take the other side at ${unmatched} or better by the deadline · You stopped it at {stopped_at}."
+        },
+        "stopped_key": {
+            "text": "{duty} · {option}: this order stopped. Its wallet could not set up Derive's trading key, and that will not change by itself · Derive said: {detail} · An order it placed on {resting} still rests on Derive, until the option expires or this duty runs again and cancels it."
+        },
+        "stopped_unsigned": {
+            "text": "{duty} · {option}: this order stopped. Its own wallet's cards are not being signed hands-free, and that will not change by itself · An order it placed on {resting} still rests on Derive, until the option expires or this duty runs again and cancels it."
+        },
+        "stopped_no_wallet": {
+            "text": "{duty} · {option}: this order stopped. It trades from a wallet of its own, and no EVM wallet is bound to it, so that will not change by itself · An order it placed on {resting} still rests on Derive, until the option expires or this duty runs again and cancels it."
+        },
+        "bad_settings": {
+            "text": "{duty} · This duty does nothing until its settings are fixed: {problem}.",
+            "push": "This duty's settings need fixing"
+        }
+    },
+    "ko": {
+        "started_sell": {
+            "text": "{duty} · {option} {size}계약 매도 주문을 진행해요. Derive 기준가에서 시작하고 계약당 ${worst} 아래로는 팔지 않으며, {until}까지 진행해요.",
+            "push": "{option} {size}계약 매도 중, 최저 ${worst}, {until}까지"
+        },
+        "started_buy": {
+            "text": "{duty} · {option} {size}계약 매수 주문을 진행해요. Derive 기준가에서 시작하고 계약당 ${worst} 위로는 사지 않으며, {until}까지 진행해요.",
+            "push": "{option} {size}계약 매수 중, 최고 ${worst}, {until}까지"
+        },
+        "progress": {
+            "text": "{duty} · {option}: 지금까지 {size}계약 중 {done}계약 체결됐어요.",
+            "push": "{option}: {size}계약 중 {done}계약 체결"
+        },
+        "unfunded": {
+            "text": "{duty} · {option}: 이 주문은 아직 시작하지 않았어요. Derive에 ${need}의 여유 자금이 필요한데 지갑이 비어 있어요. 자금 지원 카드를 승인하거나 지갑을 충전해 주세요.",
+            "push": "{option} 주문 대기: Derive에 ${need} 필요"
+        },
+        "nothing_filled": {
+            "text": "{duty} · {option}: 체결된 것이 없어 거래되지 않았어요 · 청산할 {absent} 포지션이 없어요 · 마감까지 ${unmatched} 또는 더 좋은 가격에 응한 상대가 없었어요 · {stopped_at}에 직접 중지하셨어요."
+        },
+        "sold": {
+            "text": "{duty} · {option} {size}계약 중 {done}계약 매도 · 수수료 전 계약당 평균 {avg} · 즉시 체결가 ${fill_now} 대비 계약당 {better} · 수수료 포함 총 {net} · 메이커 호가로 {maker}계약 체결 · 대기 주문으로 {rested}계약 체결 · 호가창에서 {book}계약 체결 · 마감까지 ${unmatched} 또는 더 좋은 가격에 응한 상대가 없었어요 · {stopped_at}에 직접 중지하셨어요."
+        },
+        "bought": {
+            "text": "{duty} · {option} {size}계약 중 {done}계약 매수 · 수수료 전 계약당 평균 {avg} · 즉시 체결가 ${fill_now} 대비 계약당 {better} · 수수료 포함 총 {net} · 메이커 호가로 {maker}계약 체결 · 대기 주문으로 {rested}계약 체결 · 호가창에서 {book}계약 체결 · 마감까지 ${unmatched} 또는 더 좋은 가격에 응한 상대가 없었어요 · {stopped_at}에 직접 중지하셨어요."
+        },
+        "stopped_key": {
+            "text": "{duty} · {option}: 이 주문이 중지됐어요. 지갑이 Derive 거래 키를 설정하지 못했고, 저절로 해결되지 않아요 · Derive 응답: {detail} · {resting}에 넣은 주문은 옵션이 만기되거나 이 임무가 다시 실행되어 취소할 때까지 Derive에 남아 있어요."
+        },
+        "stopped_unsigned": {
+            "text": "{duty} · {option}: 이 주문이 중지됐어요. 이 임무 지갑의 카드가 자동으로 서명되지 않고 있으며, 저절로 해결되지 않아요 · {resting}에 넣은 주문은 옵션이 만기되거나 이 임무가 다시 실행되어 취소할 때까지 Derive에 남아 있어요."
+        },
+        "stopped_no_wallet": {
+            "text": "{duty} · {option}: 이 주문이 중지됐어요. 자체 지갑으로 거래하는데 연결된 EVM 지갑이 없어 저절로 해결되지 않아요 · {resting}에 넣은 주문은 옵션이 만기되거나 이 임무가 다시 실행되어 취소할 때까지 Derive에 남아 있어요."
+        },
+        "bad_settings": {
+            "text": "{duty} · 설정을 고치기 전까지 이 임무는 아무것도 하지 않아요: {problem}.",
+            "push": "이 임무의 설정을 고쳐야 해요"
+        }
+    },
+    "zh": {
+        "started_sell": {
+            "text": "{duty} · 正在执行你的卖单：卖出 {size} 张 {option}，从 Derive 标记价开始，每张不低于 ${worst}，直到 {until}。",
+            "push": "卖出 {size} 张 {option}，不低于 ${worst}，至 {until}"
+        },
+        "started_buy": {
+            "text": "{duty} · 正在执行你的买单：买入 {size} 张 {option}，从 Derive 标记价开始，每张不高于 ${worst}，直到 {until}。",
+            "push": "买入 {size} 张 {option}，不高于 ${worst}，至 {until}"
+        },
+        "progress": {
+            "text": "{duty} · {option}：目前已成交 {done}/{size} 张。",
+            "push": "{option}：已成交 {done}/{size} 张"
+        },
+        "unfunded": {
+            "text": "{duty} · {option}：此订单尚未开始。它需要 Derive 上有 ${need} 可用资金，但其钱包为空。请批准其注资卡，或为其充值。",
+            "push": "{option} 订单未开始：Derive 上需要 ${need}"
+        },
+        "nothing_filled": {
+            "text": "{duty} · {option}：没有成交，因此未进行任何交易 · 没有可平仓的 {absent} 仓位 · 截止前没有人愿意以 ${unmatched} 或更优的价格成交 · 你在 {stopped_at} 停止了它。"
+        },
+        "sold": {
+            "text": "{duty} · 已卖出 {done}/{size} 张 {option} · 扣费前每张均价 {avg} · 相比立即成交价 ${fill_now} 每张 {better} · 含费用合计 {net} · 做市商报价成交 {maker} 张 · 挂单成交 {rested} 张 · 订单簿成交 {book} 张 · 截止前没有人愿意以 ${unmatched} 或更优的价格成交 · 你在 {stopped_at} 停止了它。"
+        },
+        "bought": {
+            "text": "{duty} · 已买入 {done}/{size} 张 {option} · 扣费前每张均价 {avg} · 相比立即成交价 ${fill_now} 每张 {better} · 含费用合计 {net} · 做市商报价成交 {maker} 张 · 挂单成交 {rested} 张 · 订单簿成交 {book} 张 · 截止前没有人愿意以 ${unmatched} 或更优的价格成交 · 你在 {stopped_at} 停止了它。"
+        },
+        "stopped_key": {
+            "text": "{duty} · {option}：此订单已停止。其钱包无法设置 Derive 交易密钥，这不会自行恢复 · Derive 返回：{detail} · 它在 {resting} 上的挂单仍留在 Derive，直到期权到期或此任务再次运行并将其取消。"
+        },
+        "stopped_unsigned": {
+            "text": "{duty} · {option}：此订单已停止。其自有钱包的卡片未被自动签署，这不会自行恢复 · 它在 {resting} 上的挂单仍留在 Derive，直到期权到期或此任务再次运行并将其取消。"
+        },
+        "stopped_no_wallet": {
+            "text": "{duty} · {option}：此订单已停止。它使用自有钱包交易，但没有绑定 EVM 钱包，这不会自行恢复 · 它在 {resting} 上的挂单仍留在 Derive，直到期权到期或此任务再次运行并将其取消。"
+        },
+        "bad_settings": {
+            "text": "{duty} · 在修正设置之前，此任务不会执行任何操作：{problem}。",
+            "push": "此任务的设置需要修正"
+        }
+    }
+}
+
+SEPARATOR = " · "
+PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_language = None
+
+
+def speaks():
+    """The language this duty speaks for good: LANGUAGE as filed (the chat's), else the owner's
+    app language, else English."""
+    asked = str(PARAMS.get("LANGUAGE") or "").strip().lower()[:2]
+    if asked in WORDS:
+        return asked
+    try:
+        me = bevo.read("/me") or {}
+        locale = str((me.get("user") or me).get("locale") or "").strip().lower()[:2]
+    except Exception:  # noqa: BLE001 - not knowing the app's language is English, never a failed run
+        locale = ""
+    return locale if locale in WORDS else "en"
+
+
+def shown(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return str(value)
+    if float(value).is_integer():
+        return format(int(value), ",")
+    return format(round(value, 2), ",")
+
+
+def fill(template, values):
+    """`{name}` filled from `values`. A " · " part naming a value that is unknown (None or "") is
+    left out, not guessed: the way Butler fills a template."""
+    parts = []
+    for part in template.split(SEPARATOR):
+        names = PLACEHOLDER.findall(part)
+        if any(values.get(name) in (None, "") for name in names):
+            continue
+        text = PLACEHOLDER.sub(lambda m: shown(values[m.group(1)]), part).strip()
+        if text:
+            parts.append(text)
+    return SEPARATOR.join(parts)
+
+
+def worded(name, values):
+    global _language
+    if _language is None:
+        _language = speaks()
+    entry = WORDS[_language].get(name) or WORDS["en"][name]
+    return fill(entry["text"], values), fill(entry.get("push") or "", values) or None
+
+
+def tell(name, quiet=False, **values):
+    """One note to the owner, in the duty's language, with the line its lock screen shows."""
+    text, push = worded(name, values)
+    return bevo.notify(text, quiet=quiet, push=push)
+
+
+def tell_done(name, **values):
+    """The note a finished duty ends with. Its push is Butler's own "done" line, in the duty's
+    language, so these notes have none."""
+    bevo.done(worded(name, values)[0])
+#: The owner's own name for this duty: a value, so never translated, and left out when unset.
+NAME = os.environ.get("BEVO_SERVICE_NAME") or None
 
 INSTRUMENT = str(PARAMS.get("INSTRUMENT") or "").strip().upper()
 ACTION = str(PARAMS.get("ACTION") or "").strip().lower()
@@ -110,12 +299,12 @@ MAX_CHAIN = 3
 CHAIN_SECONDS = 40
 #: Derive keeps a deposit that lands under $10; the extra dollar covers the bridge.
 MIN_DEPOSIT_USD = 11
-#: What a deposit leaves in the wallet, so the trade that gathers its cash is never cut short.
-DEPOSIT_MARGIN = 0.5
 DEPOSIT_WAIT = 600
 UNFUNDED_AFTER = 1800
-#: The derive-xyz skill's scripts, given at filing: a duty's HOME is its run directory.
-SKILL = str(PARAMS.get("DERIVE_SCRIPTS") or "")
+#: The derive-xyz skill's derive.py, given at filing (a duty's HOME is its run directory): its
+#: full path, which is how a published duty is known to trade through the skill, or the scripts
+#: folder alone, as duties filed before DERIVE_PY have it.
+DERIVE_PY = str(PARAMS.get("DERIVE_PY") or os.path.join(str(PARAMS.get("DERIVE_SCRIPTS") or ""), "derive.py"))
 #: A command runs again at once while its card waits: its own wallet signs it hands-free, so
 #: the run that trades follows the one that filed it within seconds.
 RUNS = 4
@@ -148,8 +337,14 @@ def say(text):
     bevo.log(" ".join(str(text).split()))
 
 
-def money(value):
-    return "$" + format(round(float(value), 2), ",.2f")
+def cents(value):
+    """A dollar value for a note: the note writes the "$"."""
+    return format(round(float(value), 2), ",.2f")
+
+
+def signed(value):
+    """A difference with its sign, "+$4.62" or "-$1.10": no word to translate."""
+    return ("+$" if value >= 0 else "-$") + cents(abs(value))
 
 
 def units(value):
@@ -211,7 +406,7 @@ def skill(command, *args, timeout=170):
     """One `derive.py` command: (exit code, its JSON answer or {}, what it said on stderr).
     The code is None when it did not finish."""
     try:
-        run = subprocess.run(["python3", os.path.join(SKILL, "derive.py"), command, *args],
+        run = subprocess.run(["python3", DERIVE_PY, command, *args],
                              capture_output=True, text=True, timeout=timeout, check=False)
     except (OSError, subprocess.SubprocessError) as exc:
         return None, {}, str(exc)
@@ -231,8 +426,7 @@ def derive(key, *argv):
     for attempt in range(RUNS):
         if attempt:
             time.sleep(3)
-        code, out, why = skill(*argv, "--wallet", S["wallet"], "--auto-execute",
-                               *(["--idempotency-key", key] if key else []))
+        code, out, why = skill(*argv, *(["--idempotency-key", key] if key else []))
         if code == 0 and not out.get("waiting_for"):
             return "done", out
         if code == 2:
@@ -283,7 +477,7 @@ def read_market():
 def read_account(again=True):
     """Its own wallet's Derive account, or None when it cannot be read. A wallet whose account
     exists needs its trading key to read it, set up here hands-free the first time."""
-    code, body, why = skill("account", "--full", "--wallet", S["wallet"], timeout=120)
+    code, body, why = skill("account", "--full", timeout=120)
     if body.get("action") == "setup" and again:
         fate, said = derive(None, "setup")
         if fate == "done":
@@ -292,7 +486,7 @@ def read_account(again=True):
         if fate == "refused":
             S["login_refusals"] = int(S.get("login_refusals") or 0) + 1
             if S["login_refusals"] >= MAX_LOGIN_REFUSALS:
-                stop_fatal("its wallet could not set up Derive's trading key (%s)" % said)
+                stop_fatal("key", said)
         say("setting up its Derive trading key: %s" % said)
         return None
     account = body.get("account")
@@ -449,15 +643,17 @@ def settle():
     fate, answer = derive(fly["key"], *fly["argv"])
     if fate in ("waiting", "unread"):
         if fate == "waiting" and time.time() - float(fly.get("since") or time.time()) > SIGN_WAIT:
-            stop_fatal("its own wallet's cards are not being signed hands-free")
+            stop_fatal("unsigned")
         say("%s: %s; the same command goes again next run" % (fly["op"], answer))
         return True
     if fly["op"] == "rest" and fate == "done":
+        report(answer)  # the part that filled at once, if any
         resting = answer.get("resting") if isinstance(answer.get("resting"), dict) else {}
         if resting.get("order_id"):
             S["rest_id"], S["rest_price"] = str(resting["order_id"]), fly["price"]
             S["last_rest_price"] = fly["price"]
     elif fly["op"] in ("rfq", "take") and fate == "done":
+        report(answer)
         size = float(answer.get("filled_size") or 0)
         if answer.get("premium_usd") is not None and size:
             S["taken_usd"] = float(S.get("taken_usd") or 0) + float(answer["premium_usd"])
@@ -481,12 +677,17 @@ def settle():
     return False
 
 
-def stop_fatal(why):
-    say("stopped: %s" % why)
-    rest_note = (" An order it placed still rests on Derive, until the option expires or this "
-                 "duty runs again and cancels it." if S.get("rest_id") else "")
+def stop_fatal(reason, detail=None):
+    """Stop for good on something that will not change by itself: "key", "unsigned" or "no_wallet"."""
+    say("stopped: %s%s" % (reason, " (%s)" % detail if detail else ""))
+    resting = INSTRUMENT if S.get("rest_id") else None
     bevo.status("stopped")
-    bevo.done("%s stopped: %s, and that will not change by itself.%s" % (NAME, why, rest_note))
+    if reason == "key":
+        tell_done("stopped_key", duty=NAME, option=INSTRUMENT, detail=detail, resting=resting)
+    elif reason == "unsigned":
+        tell_done("stopped_unsigned", duty=NAME, option=INSTRUMENT, resting=resting)
+    else:
+        tell_done("stopped_no_wallet", duty=NAME, option=INSTRUMENT, resting=resting)
 
 
 def track_orders(account):
@@ -529,17 +730,47 @@ def calm(market, now):
     return now >= float(S.get("calm_from") or 0)
 
 
-def deposit_plan(amount, key):
-    """Where its own wallet's USDC must land on Derive (`derive.py deposit --plan`): PRIME's own
-    deposit address once the wallet has it, else the address whose first deposit opens it, never
-    a second. The plan, or None when it could not be worked out."""
-    code, found, why = skill("deposit", "--amount", str(amount),
-                             "--idempotency-key", key, "--plan", "--auto-execute", "--wallet", S["wallet"])
-    plan = found.get("plan")
-    if not isinstance(plan, dict) or not ADDRESS.match(str(plan.get("recipient") or "")):
-        say("could not work out its Derive deposit: %s" % (why or found.get("card_line") or code))
-        return None
-    return plan
+def deposit(amount, key):
+    """Its own wallet's USDC onto Derive by `derive.py deposit`, which works out PRIME's address
+    (or the one whose first deposit opens it, never a second) and moves it there itself: first to
+    its own wallet on Ethereum, then, run again under the same key once that has landed, on to
+    Derive. "sent" once it is on its way to Derive, "bridging" while the first step lands,
+    "unclear" when the run gave no clear answer (it may have filed: the same key goes again,
+    never a new one), or "refused", said once, when nothing was filed."""
+    code, found, why = skill("deposit", "--amount", ("%.2f" % amount).rstrip("0").rstrip("."),
+                             "--idempotency-key", key)
+    if code == 2:
+        say("could not deposit on Derive: %s" % (why or found.get("card_line") or code))
+        return "refused"
+    if code != 0:
+        say("its deposit's next step is unclear (%s); the same key goes again" % (why or code))
+        return "unclear"
+    return "bridging" if found.get("stage") in ("bridging", "waiting") else "sent"
+
+
+READY = []  # this run has told the Butler it can trade
+
+
+def ready():
+    """Once a run, once it is working: a copy of it follows only a duty that said so. An older SDK
+    has no `ready`, and then nothing is said."""
+    if READY:
+        return
+    READY.append(True)
+    try:
+        bevo.ready()
+    except Exception as exc:  # noqa: BLE001 - never stops the duty (an older SDK has no ready)
+        say("ready not said: %s" % exc)
+
+
+def report(answer):
+    """A fill's `copy` report to the Butler: a doorbell that has it read the venue now (copy-watch),
+    which is what copies of this duty follow, not this body. Logged and skipped on an older SDK."""
+    if isinstance(answer, dict) and isinstance(answer.get("copy"), dict):
+        try:
+            bevo.copy_report(answer["copy"])
+        except Exception as exc:  # noqa: BLE001 - never stops the duty
+            say("copy report not sent: %s" % exc)
 
 
 def set_up(account, now):
@@ -550,32 +781,35 @@ def set_up(account, now):
     if free + 0.01 >= need_usd():
         start(account, now)
         return True
+    pending = S.get("deposit_pending")
+    if pending:
+        stage = deposit(pending["amount"], pending["key"])
+        if stage in ("sent", "refused"):
+            S.pop("deposit_pending", None)
+            S["deposit_at"] = now
+        if stage != "refused":
+            bevo.status("moving", amount=pending["amount"])
+            return False
     if now - float(S.get("deposit_at") or 0) >= DEPOSIT_WAIT:
         try:
             cash = bevo.balance().cash_usd
         except bevo.BevoError:
             cash = None
-        amount = int(cash - DEPOSIT_MARGIN) if cash is not None else 0
+        amount = math.floor(cash * 100) / 100 if cash is not None else 0
         n = int(S.get("deposits") or 0)
         key = bevo.key("om", bevo.SERVICE_ID, ORDER_TAG, "deposit", n)
-        plan = deposit_plan(amount, key) if amount >= MIN_DEPOSIT_USD else None
-        if plan:
-            # Its own wallet's USDC to its own Derive account's address: hands-free, as its sends are.
-            subprocess.run(["acp", "trade", "--token-in", "usdc", "--chain-in", "8453", "--amount-in",
-                            plan["amount_in"], "--token-out", "usdc", "--chain-out", str(plan["chain_out"]),
-                            "--recipient", plan["recipient"], "--slippage", plan["slippage"],
-                            "--idempotency-key", key, "--json"],
-                           capture_output=True, text=True, timeout=170, check=False)
+        stage = deposit(amount, key) if amount >= MIN_DEPOSIT_USD else None
+        if stage and stage != "refused":
             S["deposits"], S["deposit_at"] = n + 1, now
+            if stage != "sent":
+                S["deposit_pending"] = {"key": key, "amount": amount}
             bevo.status("moving", amount=amount)
             return False
         if amount >= MIN_DEPOSIT_USD:
             S["deposit_at"] = now  # tried: the next try is DEPOSIT_WAIT on
     if not S.get("deposits") and now - S["born"] >= UNFUNDED_AFTER and not S.get("unfunded_told"):
         S["unfunded_told"] = True
-        bevo.notify("%s has not started: it needs %s free on Derive and its wallet is empty. "
-                    "Approve its funding card, or top it up." % (NAME, money(need_usd())),
-                    push="%s is not funded" % NAME)
+        tell("unfunded", duty=NAME, option=INSTRUMENT, need=cents(need_usd()))
     bevo.status("setting_up", free=round(free, 2), need=round(need_usd(), 2))
     return False
 
@@ -586,12 +820,12 @@ def start(account, now):
     S["start_pos"] = held(account)
     S["told_filled"] = 0.0
     if ACTION == "close" and not S["start_pos"]:
-        finish(account, "there is no %s position to close" % INSTRUMENT)
-    verb = {"sell": "sell", "buy": "buy"}[side()]
-    limit = "never under" if side() == "sell" else "never over"
+        finish(account, absent=INSTRUMENT)
     until = datetime.datetime.fromtimestamp(S["deadline"], datetime.timezone.utc).strftime("%H:%M UTC")
-    bevo.notify("%s: working your order to %s %s %s, starting at Derive's mark and %s %s each, "
-                "until %s." % (NAME, verb, units(SIZE), INSTRUMENT, limit, money(WORST), until))
+    if side() == "sell":
+        tell("started_sell", duty=NAME, option=INSTRUMENT, size=units(SIZE), worst=cents(WORST), until=until)
+    else:
+        tell("started_buy", duty=NAME, option=INSTRUMENT, size=units(SIZE), worst=cents(WORST), until=until)
 
 
 def remaining(account):
@@ -602,7 +836,7 @@ def report_fill(account):
     done = filled(account)
     if done > float(S.get("told_filled") or 0) + 1e-9 and done < SIZE - 1e-9:
         S["told_filled"] = done
-        bevo.notify("%s: %s of %s filled so far." % (NAME, units(done), units(SIZE)), quiet=True)
+        tell("progress", quiet=True, duty=NAME, option=INSTRUMENT, done=units(done), size=units(SIZE))
 
 
 def price_fills(account):
@@ -627,41 +861,37 @@ def average(done):
     return (float(S.get("taken_usd") or 0) + float(S.get("rested_usd") or 0)) / size
 
 
-def filled_by():
-    """Where the fills came from, for the receipt."""
-    maker, rested = float(S.get("maker_size") or 0), float(S.get("rested_size") or 0)
-    book = float(S.get("taken_size") or 0) - maker
-    parts = [text % units(size) for size, text in (
-        (maker, "%s by a maker's quote"), (rested, "%s on its resting order"), (book, "%s from the book"))
-        if size > 1e-9]
-    return " Filled: %s." % ", ".join(parts) if parts else ""
-
-
-def finish(account, why=""):
+def finish(account, absent=None, unmatched=None, stopped_at=None):
+    """The receipt. Why it ended early, if it did: `absent` names the option it had nothing of
+    to close, `unmatched` the worst price nobody met by the deadline, `stopped_at` when the
+    owner stopped it."""
     price_fills(account)
     done = filled(account) if "start_pos" in S else 0.0
-    verb = "Sold" if side() == "sell" else "Bought"
-    if done <= 0:
-        line = "%s: nothing filled%s. Nothing was traded." % (NAME, ", " + why if why else "")
-    else:
-        line = "%s: %s %s of %s %s." % (NAME, verb, units(done), units(SIZE), INSTRUMENT)
-        price = average(done)
-        if price:
-            # The rail reports a fill's gross to the cent, which on a small order is not exact.
-            rough = float(S.get("taken_size") or 0) > 0 and 0.005 / done >= 0.01
-            line += " Average %s%s each before fees" % ("about " if rough else "", money(price))
-            if FILL_NOW:
-                better = (price - FILL_NOW) if side() == "sell" else (FILL_NOW - price)
-                line += ", %s each %s than filling at once (%s)" % (
-                    money(abs(better)), "better" if better >= 0 else "worse", money(FILL_NOW))
-                # Filling at once is one taker order for all of it; count the fees each way.
-                net = better * done + fee(done) - float(S.get("fees_usd") or 0)
-                line += "; about %s %s in all, fees included" % (money(abs(net)), "better" if net >= 0 else "worse")
-            line += "." + filled_by()
-        if why:
-            line += " Stopped: %s." % why
     bevo.status("done", filled=units(done), size=units(SIZE))
-    bevo.done(line)
+    if done <= 0:
+        tell_done("nothing_filled", duty=NAME, option=INSTRUMENT, absent=absent, unmatched=unmatched,
+                  stopped_at=stopped_at)
+    avg = better = net = fill_now = None
+    price = average(done)
+    if price:
+        # The rail reports a fill's gross to the cent, which on a small order is not exact.
+        rough = float(S.get("taken_size") or 0) > 0 and 0.005 / done >= 0.01
+        avg = ("~$" if rough else "$") + cents(price)
+        if FILL_NOW:
+            each = (price - FILL_NOW) if side() == "sell" else (FILL_NOW - price)
+            # Filling at once is one taker order for all of it; count the fees each way.
+            better, fill_now = signed(each), cents(FILL_NOW)
+            net = signed(each * done + fee(done) - float(S.get("fees_usd") or 0))
+    maker, rested = float(S.get("maker_size") or 0), float(S.get("rested_size") or 0)
+    book = float(S.get("taken_size") or 0) - maker
+    maker, rested, book = (units(n) if n > 1e-9 else None for n in (maker, rested, book))
+    if side() == "sell":
+        tell_done("sold", duty=NAME, option=INSTRUMENT, done=units(done), size=units(SIZE), avg=avg, better=better,
+                  fill_now=fill_now, net=net, maker=maker, rested=rested, book=book, unmatched=unmatched,
+                  stopped_at=stopped_at)
+    tell_done("bought", duty=NAME, option=INSTRUMENT, done=units(done), size=units(SIZE), avg=avg, better=better,
+              fill_now=fill_now, net=net, maker=maker, rested=rested, book=book, unmatched=unmatched,
+              stopped_at=stopped_at)
 
 
 def sweep(account, market):
@@ -683,8 +913,7 @@ def sweep(account, market):
         price = WORST
     argv = taker_argv(price, left)
     if stage >= 2 or not argv:
-        finish(account, "no one would %s at %s or better by the deadline" % (
-            "buy" if side() == "sell" else "sell", money(WORST)))
+        finish(account, unmatched=cents(WORST))
     send("rfq" if stage == 0 else "take", argv + (["--order", "rfq"] if stage == 0 else []), price, left,
          market["mark"])
 
@@ -772,7 +1001,7 @@ def run():
 def act():
     wallet = own_wallet()
     if wallet == "":
-        stop_fatal("it trades from a wallet of its own, and no EVM wallet is bound to it")
+        stop_fatal("no_wallet")
     if not wallet:
         bevo.status("unreadable")
         return
@@ -791,9 +1020,10 @@ def act():
         if open_orders(account) is None:
             bevo.status("unreadable")
             return
-        finish(account, "you stopped it")
+        finish(account, stopped_at=datetime.datetime.fromtimestamp(now, datetime.timezone.utc).strftime("%H:%M UTC"))
     if "started" not in S and not set_up(account, now):
         return
+    ready()
     market = read_market()
     if market is None:
         if S.get("rest_id") and now - float(S.get("market_at") or now) > STALE_SECONDS:
@@ -812,7 +1042,7 @@ if S.get("order") != ORDER_TAG:
 
 PROBLEM = problem()
 if PROBLEM and "started" not in S:
-    bevo.notify("%s does nothing until its settings are fixed: %s." % (NAME, PROBLEM))
+    tell("bad_settings", duty=NAME, problem=PROBLEM)
     bevo.status("paused_settings")
 
 for tick in bevo.ticks():
