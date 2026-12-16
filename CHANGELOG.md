@@ -6,6 +6,10 @@ The first release listed in the Butler skills registry. It holds everything belo
 on staging under pre-release numbers (0.2.0 to 0.3.3) that were never listed.
 
 - Comments, docs and tests describe Butler's server and runtime generically.
+- A copy duty is known by `BEVO_COPY_SKILLS`, the list the runtime gives it; `BEVO_COPY_SKILL` is no
+  longer read. The check read only that older variable, so a copy's `copy-setup` told the runtime
+  `bevo-copy ready` as if it were a leader. Copy trades and a copy's Stop were not affected: they
+  already run as copies.
 
 ## Pre-release builds (never listed)
 
