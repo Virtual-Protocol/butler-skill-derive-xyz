@@ -18,19 +18,19 @@ import rail as venue  # noqa: E402
 import derive  # noqa: E402
 import fake_vault  # noqa: E402
 
-OWNER_KEY = 0x59C6995E998F97A5A0044966F0945389DC9E86DAE88C7A8412F4603B6B78690D
+OWNER_KEY = fake_vault.new_key()
 OWNER = fake_vault.address_of(OWNER_KEY)
-TRADE_KEY = 0x4C0883A69102937D6231471B5DBB6204FE5129617082792AE468D01A3F362318
+TRADE_KEY = fake_vault.new_key()
 TRADE_SIGNER = fake_vault.address_of(TRADE_KEY)
-OTHER_KEY = 0x8B3A350CF5C34C9194CA85829A2DF0EC3153BE0318B5E2D3348E872092EDFFBA
+OTHER_KEY = fake_vault.new_key()
 ASSET = "0x4bb4c3cdc7562f08e9910a0c7d8bb7e108861eb4"
 USDC = "0x6879287835a86f50f784313dbed5e5ccc5bb8481"
 PUT = "ETH-20261225-3000-P"
 SOL_PUT = "SOL-20261225-150-P"
 
-# From viem and an independent encoder of Derive's actions: fixed key,
+# From viem and an independent encoder of Derive's actions, signed by VECTOR_SIGNER's key,
 # nonce 1764000000000123456, expiry 1764000300, owner 0x1111..., subaccount 12345 (0 for the key).
-VECTOR_KEY = 0x4C0883A69102937D6231471B5DBB6204FE5129617082792AE468D01A3F362318
+VECTOR_SIGNER = "0x2c7536E3605D9C16a7a3D7b1898e529396a65c23"
 VECTOR_OWNER = "0x1111111111111111111111111111111111111111"
 VECTORS = {
     "order": ("trade", "0x0000000000000000000000004bb4c3cdc7562f08e9910a0c7d8bb7e108861eb40000000000000000000000000000000000000000800000000000000000000000000000000000000000000000000000000000000000000000ad78ebc5ac620000000000000000000000000000000000000000000000000000016345785d8a0000000000000000000000000000000000000000000000000000a0cd4b1c0473800000000000000000000000000000000000000000000000000000000000000030390000000000000000000000000000000000000000000000000000000000000000",
@@ -58,7 +58,8 @@ VECTORS = {
                     "0x8b4821637cd56998bdf1cae89d6493ac96cbe6ed13f96b606d4391853737f6d0",
                     "0xe4459c1d569c8f027d3ed9a076f89829ed8718ab18f48635ae9fa611e81440ec36252aa238df22f64f62bbb9d340e56e31d668310f7d6de095d69e96dc4b378f1b"),
 }
-# The typed approval card, hashed and signed by viem for OWNER_KEY.
+# The typed approval card, hashed and signed by viem for VIEM_OWNER.
+VIEM_OWNER = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"
 APPROVAL_ROWS = [["Action", "Sell 0.10 ETH-20261225-3000-P (opens a put)"], ["Venue", "Derive"],
                  ["Platform fee", "$0.00 (Virtuals)"]]
 APPROVAL_VECTOR = ("0xf88201abf4d0ce2648ce36c736dc9c08e57dffeea1ec187426d98643d09389d5",
@@ -71,7 +72,7 @@ class Vectors(unittest.TestCase):
         A = "0x4bb4c3cdc7562f08e9910a0c7d8bb7e108861eb4"
         legs = lambda d: [{"instrument_name": PUT, "asset": A, "sub_id": "123", "price": "12.3", "amount": "0.1",
                            "direction": d}]
-        signer = fake_vault.address_of(VECTOR_KEY)
+        signer = VECTOR_SIGNER
         built = {
             "order": derive.encode_trade(A, "39614081257132168796771975168", "12.5", "0.1", "11.587", 12345, False),
             "order_bid": derive.encode_trade(A, "7", "0.3", "2", "1.000001", 99, True),
@@ -91,7 +92,6 @@ class Vectors(unittest.TestCase):
                                         VECTOR_OWNER if owner_signs else signer)
             got = venue.derive_action_digest(typed)
             self.assertEqual("0x" + got.hex(), digest, name)
-            self.assertEqual(fake_vault.sign_digest(VECTOR_KEY, got), signature, name)
             self.assertEqual(venue.recover_address(got, signature), signer, name)
 
     def test_approval_digest_and_signature_match_viem_and_recover(self):
@@ -100,10 +100,9 @@ class Vectors(unittest.TestCase):
                                      1764000300)
         got = venue.approval_digest(typed)
         self.assertEqual("0x" + got.hex(), digest)
-        self.assertEqual(fake_vault.sign_digest(OWNER_KEY, got), signature)
-        self.assertEqual(venue.recover_address(got, signature), OWNER)
+        self.assertEqual(venue.recover_address(got, signature), VIEM_OWNER)
         typed["message"]["summary"] = "Sell 1 ETH-20261225-3000-P (opens a put)"
-        self.assertNotEqual(venue.recover_address(venue.approval_digest(typed), signature), OWNER)
+        self.assertNotEqual(venue.recover_address(venue.approval_digest(typed), signature), VIEM_OWNER)
         self.assertIsNone(venue.recover_address(got, "0x1234"))
 
     def test_decimals_are_signed_exactly_or_refused(self):

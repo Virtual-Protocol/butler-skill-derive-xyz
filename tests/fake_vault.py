@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import os
+import secrets
 from unittest import mock
 
 import rail
@@ -14,6 +15,11 @@ KEYS_MAX = 4
 SIGNS_PER_MINUTE = 30
 MESSAGE_MAX_BYTES = 1024
 N = rail.N
+
+
+def new_key():
+    """A fresh private key for one test run, so no key is ever committed."""
+    return secrets.randbelow(N - 1) + 1
 
 
 def address_of(key):

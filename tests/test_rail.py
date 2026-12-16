@@ -394,7 +394,7 @@ class SessionScript(unittest.TestCase):
         self.assertFalse(self.vault_file.exists())
 
     def test_a_legacy_key_in_the_vault_is_lifted_and_never_read_back(self):
-        secret = 0x4C0883A69102937D6231471B5DBB6204FE5129617082792AE468D01A3F362318
+        secret = fake_vault.new_key()
         address = fake_vault.address_of(secret)
         value = {"session": {"key": hex(secret), "address": address, "expirySec": 4102444800,
                              "header": {"timestamp": "1", "signature": "0x"}}}
